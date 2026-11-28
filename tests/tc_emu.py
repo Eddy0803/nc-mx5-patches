@@ -113,14 +113,14 @@ def v1_upgrade_check():
     notes = TC.install(c, A=A); tv = TC.read_tables(c)
     check('v1 settings upgraded: on/off and a changed pedal kept, new settings at defaults, old tables erased',
           tv['EN'] == 1.0 and tv['PMIN'] == 55.0 and tv['SLIPKMH'] == TC.DEFAULTS['SLIPKMH'] and tv['LOCK'] == TC.DEFAULTS['LOCK']
-          and tv['VER'] == TC.VERSION and all(tv[k] == TC.DEFAULTS[k] for k in ('MAXACT', 'REST', 'DECAY', 'TRET', 'FULL', 'CUTST', 'THR'))
-          and c[0xFE39C] == 0xFF and c[0xFE39F] == 0xFF and c[0xFE3A3] == 0xFF and all(b == 0xFF for b in c[0xFE3B4:0xFE3B8]), str(notes))
+          and tv['VER'] == TC.VERSION and all(abs(tv[k] - TC.DEFAULTS[k]) < 1e-6 for k in ('MAXACT', 'REST', 'TRET', 'CUTST', 'THR', 'KP', 'KI', 'KD'))
+          and c[0xFE39C] == 0xFF and c[0xFE39F] == 0xFF and c[0xFE3A3] == 0xFF, str(notes))
 # upgrade from v2 (0.9.31-0.9.41): slip / condition / lockout settings kept, its Hold erased, the new settings at defaults
 c = bytearray(rom); c[TC.TBL['VER']] = 2; c[0xFE3A0:0xFE3B4] = bytes([0xFF]) * 0x14; c[0xFE39C] = 12
 c[TC.TBL['SLIPKMH']:TC.TBL['SLIPKMH'] + 4] = f2b(4.5); c[TC.TBL['LOCK']] = 33
 notes = TC.install(c, A=A); tv = TC.read_tables(c)
 check('v2 upgraded: slip and lockout settings kept, Hold erased, new settings at defaults', tv['SLIPKMH'] == 4.5 and tv['LOCK'] == 33
-      and tv['VER'] == TC.VERSION and c[0xFE39C] == 0xFF and all(tv[k] == TC.DEFAULTS[k] for k in ('MAXACT', 'REST', 'DECAY', 'TRET', 'FULL', 'CUTST', 'THR')), str(notes))
+      and tv['VER'] == TC.VERSION and c[0xFE39C] == 0xFF and all(abs(tv[k] - TC.DEFAULTS[k]) < 1e-6 for k in ('MAXACT', 'REST', 'TRET', 'CUTST', 'THR', 'KP', 'KI', 'KD')), str(notes))
 if DUAL: print('(v1 upgrade check: not applicable - v1 never existed on two-path calibrations)')
 else: v1_upgrade_check()
 
@@ -135,12 +135,12 @@ enc = lambda kmh: struct.pack('>H', max(0, min(0xFFFD, int(round(kmh * 100 + 100
 jit = [0]
 LVL, ACC, FLAG = 0xFFFFAC49, 0xFFFFAC48, 0xFFFFAC4B
 
-def tables(en=1.0, slipkmh=3.0, slippct=10.0, vmin=5.0, pmin=20.0, rpmmin=2000.0, lock=20, maxact=180, rest=30, decay=4,
-           tret=6.0, full=1.0, cutst=40.0, thr=25.0):
+def tables(en=1.0, slipkmh=3.0, slippct=10.0, vmin=5.0, pmin=20.0, rpmmin=2000.0, lock=20, maxact=180, rest=30,
+           tret=6.0, cutst=40.0, thr=25.0, kp=1.0, ki=0.1, kd=0.5):
     for k, v in (('EN', en), ('SLIPKMH', slipkmh), ('SLIPPCT', slippct), ('VMIN', vmin), ('PMIN', pmin), ('RPMMIN', rpmmin),
-                 ('TRET', tret), ('FULL', full), ('CUTST', cutst), ('THR', thr)):
+                 ('TRET', tret), ('CUTST', cutst), ('THR', thr), ('KP', kp), ('KI', ki), ('KD', kd)):
         rom[TC.TBL[k]:TC.TBL[k] + 4] = f2b(v)
-    for k, v in (('LOCK', lock), ('MAXACT', maxact), ('REST', rest), ('DECAY', decay)): rom[TC.TBL[k]] = v
+    for k, v in (('LOCK', lock), ('MAXACT', maxact), ('REST', rest)): rom[TC.TBL[k]] = v
     if nxt == TC.REVMATCH: rom[0xFE378:0xFE37A] = struct.pack('>H', 0)    # no clutch-hold delay for the rev-match check
 
 def reset():
@@ -184,31 +184,25 @@ check('grip, straight: no intervention (level 0, no cut, pedal untouched, timing
       sum(cuts(o)) == 0 and max(lvls(o)) == 0 and abs(o[-1][2] - 80.0) < 1e-4 and abs(spark() - 10.0) < 1e-6)
 o = run(200, 50, 50, 57.5, 57.5); check('rears 7.5 km/h faster at 50 (allowed 3 + 10% = 8): no intervention', max(lvls(o)) == 0)
 reset(); o = run(200, 46, 54, 47, 55); check('cornering: outer wheels 8 km/h faster than inner, each side gripping: none', max(lvls(o)) == 0)
-# small slip: timing and throttle only
-reset(); o = run(40, 50, 50, 60, 60); L = o[-1][1]                  # excess 2/8 = 25% -> level 64
-pull = 10.0 - spark()
-check('small slip (rears 10 at 50, 25% over): level ~25%, timing pull ~1.5 deg, throttle -6%, no cuts',
-      60 <= L <= 66 and sum(cuts(o)) == 0 and abs(pull - 6.0 * L / 255) < 1e-3 and abs(o[-1][2] - 80.0 * (1 - 0.25 * L / 255)) < 1e-3,
-      f'level {L}, pull {pull:.2f}, pedal {o[-1][2]:.2f}')
-# medium slip: some cuts
-reset(); o = run(170, 50, 50, 64.4, 64.4); L = o[-1][1]; f = cuts(o)    # excess 6.4/8 = 80% -> level ~204
-ratio = sum(f[50:]) / len(f[50:])
-check('medium slip (80% over): level ~80%, cuts about 1 call in 3, never two in a row', 195 <= L <= 210 and 0.25 < ratio < 0.42 and no_two(f),
-      f'level {L}, cut ratio {ratio:.2f}')
-# big slip: the most it ever does
-reset(); o = run(170, 50, 50, 80, 80); f = cuts(o); pull = 10.0 - spark()
-check('big slip (rears 30 faster): full level: cut exactly 1 call in 2, never a full cut',
-      o[-1][1] == 255 and abs(sum(f[20:]) / len(f[20:]) - 0.5) < 0.02 and no_two(f), f'ratio {sum(f[20:]) / len(f[20:]):.2f}')
-check('  ... timing pull 6 deg, throttle -25%', abs(pull - 6.0) < 1e-3 and abs(o[-1][2] - 60.0) < 1e-3, f'pull {pull:.2f}, pedal {o[-1][2]:.2f}')
+# a sustained slip above allowed winds the PID up to full intervention (closed loop holds slip near target - see sim below).
+# the actuators at full level are unchanged from v3: 1-in-2 spark cuts (never a full cut), capped timing pull and throttle.
+reset(); o = run(170, 50, 50, 80, 80); L = o[-1][1]; f = cuts(o); pull = 10.0 - spark()
+check('big slip (rears 30 faster): full level, cut exactly 1 call in 2, never a full cut',
+      L == 255 and abs(sum(f[20:]) / len(f[20:]) - 0.5) < 0.02 and no_two(f), f'ratio {sum(f[20:]) / len(f[20:]):.2f}')
+check('  ... at full level: timing pull 6 deg, throttle -25%', abs(pull - 6.0) < 1e-3 and abs(o[-1][2] - 60.0) < 1e-3,
+      f'pull {pull:.2f}, pedal {o[-1][2]:.2f}')
+reset(); o = run(60, 50, 50, 60, 60)
+check('a smaller slip (10 at 50, 25% over) also intervenes, never two cuts in a row', max(lvls(o)) > 0 and no_two(cuts(o)),
+      f'max level {max(lvls(o))}')
 reset(); f = cuts(run(20, 50, 50, 80, 50)); check('one rear spinning (left), other gripping: intervenes (per side)', sum(f) > 0)
 reset(); f = cuts(run(20, 50, 50, 50, 80)); check('right rear spinning: intervenes', sum(f) > 0)
-# recovery: eases off
-reset(); run(40, 50, 50, 80, 80); o = run(100, 50, 50, 50, 50); l = lvls(o)
-n0 = l.index(0) if 0 in l else None; f = cuts(o)
-last_cut = max([i for i, x in enumerate(f) if x] or [-1])
-check('slip ends: level eases off by 4 a call (0 after ~64 calls, ~0.35 s), cuts stop first, then timing, then throttle back',
-      n0 is not None and 60 <= n0 <= 66 and all(l[i] >= l[i + 1] for i in range(99)) and last_cut < n0 and abs(o[-1][2] - 80.0) < 1e-4,
-      f'level 0 after {n0} calls, last cut at {last_cut}')
+# release: the PID drops the level fast when grip returns (the fix for "cuts too long") - e goes negative, so P, D and
+# the unwinding integral all drive it down, instead of v3's fixed ease-off
+reset(); run(40, 50, 50, 80, 80); o = run(30, 50, 50, 50, 50); l = lvls(o); f = cuts(o)
+n0 = l.index(0) if 0 in l else None
+check('slip ends: PID releases to 0 within a few calls (not a slow ease-off), cuts stop at once, throttle/timing restored',
+      n0 is not None and n0 <= 5 and sum(f) == 0 and abs(o[-1][2] - 80.0) < 1e-4 and abs(spark() - 10.0) < 1e-6,
+      f'level 0 after {n0} calls')
 # never two cuts in a row, whatever the slip does
 import random; rnd = random.Random(7); reset(); f = []
 for i in range(1500):
@@ -235,18 +229,19 @@ reset(); run(5, 50, 50, 80, 80); o = run(150, 50, 50, 80, 80, frozen=True)
 check('wheel data frozen (CAN lost): stops within ~100 calls', o[-1][1] == 0 and o[-1][0] == 0)
 # bad tables / RAM
 for name, tb in [('Timing Pull NaN', dict(tret=float('nan'))), ('Throttle NaN', dict(thr=float('nan'))), ('Cut Start NaN', dict(cutst=float('nan'))),
-                 ('Full Slip NaN', dict(full=float('nan'))), ('Full Slip 0', dict(full=0.0))]:
+                 ('Kp NaN', dict(kp=float('nan'))), ('Ki NaN', dict(ki=float('nan'))), ('Kd NaN', dict(kd=float('nan')))]:
     tables(**tb); reset(); o = run(60, 50, 50, 80, 80); f = cuts(o); s = spark()
     check(f'{name}: still bounded (no NaN timing or pedal, never two cuts in a row)', s == s and 4.0 <= s <= 10.0 and all(x[2] == x[2] and 40.0 <= x[2] <= 80.0 for x in o)
           and no_two(f), f'timing {s:.2f}, pedal {o[-1][2]:.2f}')
 tables(tret=50.0, thr=90.0); reset(); o = run(60, 50, 50, 80, 80)
 check('Timing Pull 50 / Throttle 90 in the tables: capped at 10 deg / 50%', abs(10.0 - spark() - 10.0) < 1e-3 and abs(o[-1][2] - 40.0) < 1e-3)
-tables(decay=0); reset(); run(40, 50, 50, 80, 80); l = lvls(run(400, 50, 50, 50, 50))
-check('Decay 0 in the table: treated as 1, still eases off', l[-1] == 0 and l[100] > 0)
-tables(maxact=0xFF, rest=0xFF, decay=0xFF); reset(); o = run(600, 50, 50, 80, 80); act = [x[1] > 0 for x in o]
+tables(ki=0.0); reset(); hi = max(lvls(run(40, 50, 50, 80, 80))); l = lvls(run(60, 50, 50, 50, 50))
+check('Ki 0 (pure PD): still intervenes on slip and releases to 0 when grip returns', hi > 0 and l[-1] == 0, f'peak {hi}, end {l[-1]}')
+tables(maxact=0xFF, rest=0xFF); reset(); o = run(600, 50, 50, 80, 80); act = [x[1] > 0 for x in o]
 check('erased bytes (FF): Max Time 255, Rest 255 - still bounded', act.index(False) == 255 and not any(act[255:510]))
-tables(); reset(); ram[0xAC46:0xAC4D] = bytes([0xC8, 0xC8, 0x77, 0xF0, 0, 0, 0x99]); o = run(400, 50, 50, 80, 80)
-check('garbage counters at power-up: never two cuts in a row', no_two(cuts(o)))
+tables(); reset(); ram[0xAC46:0xAC4D] = bytes([0xC8, 0xC8, 0x77, 0xF0, 0, 0, 0x99]); ram[0xAC50:0xAC58] = bytes([0xFF]) * 8
+o = run(400, 50, 50, 80, 80)
+check('garbage counters and PID state at power-up: never two cuts in a row', no_two(cuts(o)))
 reset(); inputs(50, 50, 50, 50, pedal=37.5); tick()
 check('pedal copy still done underneath (engine-side pedal = real pedal)', abs(b2f(R(A['pedal_out'], 4)) - 37.5) < 1e-4, f'{b2f(R(A["pedal_out"], 4))}')
 if nxt == TC.REVMATCH and struct.unpack_from('>f', rom, 0xFE300)[0] > 0:

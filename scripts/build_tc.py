@@ -53,28 +53,31 @@ REVMATCH = 0xFE400                    # rev-match's code (build_revmatch.CODE)
 # TC code (shared state, so it runs from both lists at LFJ1EE's rate)
 ENTRY2, NEXT2 = 0xFE9C0, 0xFE3B8
 REVMATCH2 = 0xFE7C0                   # rev-match's second entry (build_revmatch.ENTRY2)
-TBL = {'EN': 0xFE380, 'SLIPKMH': 0xFE384, 'SLIPPCT': 0xFE388, 'VMIN': 0xFE390, 'PMIN': 0xFE394, 'RPMMIN': 0xFE398,
-       'LOCK': 0xFE39D, 'VER': 0xFE39E, 'MAXACT': 0xFE3A0, 'REST': 0xFE3A1, 'DECAY': 0xFE3A2, 'TRET': 0xFE3A4,
-       'FULL': 0xFE3A8, 'CUTST': 0xFE3AC, 'THR': 0xFE3B0, 'NEXT': 0xFE3BC}
+TBL = {'EN': 0xFE380, 'SLIPKMH': 0xFE384, 'SLIPPCT': 0xFE388, 'KP': 0xFE38C, 'VMIN': 0xFE390, 'PMIN': 0xFE394,
+       'RPMMIN': 0xFE398, 'LOCK': 0xFE39D, 'VER': 0xFE39E, 'MAXACT': 0xFE3A0, 'REST': 0xFE3A1, 'TRET': 0xFE3A4,
+       'CUTST': 0xFE3AC, 'THR': 0xFE3B0, 'KI': 0xFE3B4, 'KD': 0xFE3B8, 'NEXT': 0xFE3BC}
 TBL_START, TBL_END = 0xFE380, 0xFE3C0
-FLOATS = ('EN', 'SLIPKMH', 'SLIPPCT', 'VMIN', 'PMIN', 'RPMMIN', 'TRET', 'FULL', 'CUTST', 'THR')
-BYTES = ('LOCK', 'MAXACT', 'REST', 'DECAY')
-VERSION = 3
-SAME_LAYOUT = (2, 3)               # v2's slip, condition and lockout settings mean the same in v3 (v2's Hold is gone)
+FLOATS = ('EN', 'SLIPKMH', 'SLIPPCT', 'KP', 'VMIN', 'PMIN', 'RPMMIN', 'TRET', 'CUTST', 'THR', 'KI', 'KD')
+BYTES = ('LOCK', 'MAXACT', 'REST')
+VERSION = 4
+# v4 (closed-loop PID) keeps every v3 setting (same addresses; KP/KI/KD were free slots in v3 -> read NaN -> defaults).
+# v3's FULL / DECAY are gone (the PID replaces the open-loop level and ease-off). v2 keeps only its shared slip settings.
+SAME_LAYOUT = (3, 4)
 SPK, SPK_END = 0xFEA00, 0xFEC00     # timing hook + the scaled-intervention code
 CAP_TRET, CAP_THR = 10.0, 50.0
 assert SPK == IG.TC_SPARK
 DEFAULTS = {'EN': 0.0, 'SLIPKMH': 3.0, 'SLIPPCT': 10.0, 'VMIN': 5.0, 'PMIN': 20.0, 'RPMMIN': 2000.0, 'LOCK': 20,
-            'MAXACT': 180, 'REST': 30, 'DECAY': 4, 'TRET': 6.0, 'FULL': 1.0, 'CUTST': 40.0, 'THR': 25.0}
+            'MAXACT': 180, 'REST': 30, 'TRET': 6.0, 'CUTST': 40.0, 'THR': 25.0, 'KP': 1.0, 'KI': 0.1, 'KD': 0.5}
 LIMITS = {'EN': (0.0, 1.0), 'SLIPKMH': (0.0, 30.0), 'SLIPPCT': (0.0, 50.0), 'VMIN': (2.0, 100.0), 'PMIN': (0.0, 100.0),
           'RPMMIN': (1000.0, 7500.0), 'LOCK': (0, 255),
-          'MAXACT': (20, 255), 'REST': (5, 120), 'DECAY': (1, 50), 'TRET': (0.0, CAP_TRET), 'FULL': (0.2, 5.0),
-          'CUTST': (0.0, 95.0), 'THR': (0.0, CAP_THR)}              # = the NC Flash scalings' ranges
+          'MAXACT': (20, 255), 'REST': (5, 120), 'TRET': (0.0, CAP_TRET), 'CUTST': (0.0, 95.0), 'THR': (0.0, CAP_THR),
+          'KP': (0.1, 5.0), 'KI': (0.0, 2.0), 'KD': (0.0, 5.0)}              # = the NC Flash scalings' ranges
 V2_KEEP = ('EN', 'SLIPKMH', 'SLIPPCT', 'VMIN', 'PMIN', 'RPMMIN', 'LOCK')
 V1_DEFAULTS = {'PMIN': 40.0, 'RPMMIN': 2000.0}     # a v1 value different from these was set by the user: kept on upgrade
 STALE_CALLS = 100
 RAM_STATE = 0xFFFFAC40
-RAM = (0xFFFFAC40, 0xFFFFAC4D)
+RAM_ITERM, RAM_EPREV = 0xFFFFAC50, 0xFFFFAC54      # PID state: integral term (0..1), previous error (both f32)
+RAM = (0xFFFFAC40, 0xFFFFAC58)
 assert RAM_STATE + 11 == IG.TC_RAM_ACT and TBL['EN'] == IG.TC_TBL_EN
 
 
@@ -130,26 +133,36 @@ def assemble_spark(A=None):
     a.br('bra', 'SOFFNR'); W(0x8027)                  # (slot) rest = Rest calls
     a.L('SOFF'); W(0x8427); W(0x600C); W(0x2008); a.br('bt', 'SOFFNR')
     W(0x70FF); W(0x8027)                              # rest--
-    a.L('SOFFNR'); W(0xE000); W(0x8026); W(0x8028); W(0x8029); W(0x802B); W(0x802C)  # all 0
+    a.L('SOFFNR'); W(0xE000); W(0x8026); W(0x8028); W(0x8029); W(0x802B); W(0x802C)  # counters / level / flag all 0
+    W(0xF58D); a.lit('movl', 1, 'P_ITERM'); W(0xF15A); a.lit('movl', 1, 'P_EPREV'); W(0xF15A)  # PID state 0: no windup carry
     a.br('bra', 'SEND'); W(0x0009)
     # ---- SCALE (bra from TC's main code; r2 = &state, fr6 = slip*100, fr0 = allowed*100, PR on the stack)
     a.L('SCALE')
     W(0x8427); W(0x600C); W(0x2008); a.br('bf', 'SOFF')                # resting after a long intervention -> off
     a.lit('mova', 0, 'C_100'); W(0xF108); W(0xF105); a.br('bf', 'A1'); W(0xF01C)   # allowed at least 1 km/h
-    a.L('A1'); W(0xF26C); W(0xF203); W(0xF19D); W(0xF211)              # fr2 = slip / allowed - 1  (excess)
-    a.lit('movl', 1, 'P_FULL'); W(0xF118)
-    a.lit('mova', 0, 'C_01'); W(0xF308); W(0xF135); a.br('bt', 'A2'); W(0xF19D)    # Full Slip > 0.1, else 1
-    a.L('A2'); W(0xF213)                              # fr2 = excess / Full Slip
-    W(0xF38D); W(0xF235); a.br('bt', 'A3'); W(0xF23C) # < 0 (or NaN) -> 0
-    a.L('A3'); W(0xF39D); W(0xF235); a.br('bf', 'A4'); W(0xF23C)      # > 1 -> 1
-    a.L('A4'); a.lit('mova', 0, 'C_255'); W(0xF308); W(0xF232)
-    W(0xF23D); W(0x035A)                              # r3 = target level 0..255
-    W(0x8429); W(0x600C)                              # r0 = level
-    a.lit('movl', 1, 'P_DECAY'); W(0x6110); W(0x611C); W(0x2118); a.br('bf', 'D1'); W(0xE101)   # Decay (0 -> 1)
-    a.L('D1'); W(0x3018); W(0x4011); a.br('bt', 'D2'); W(0xE000)      # level - Decay, not below 0
-    a.L('D2'); W(0x3307); a.br('bf', 'D3'); W(0x6033) # level = max(target, level - Decay)
-    a.L('D3'); W(0x8029); W(0x802C)                   # store (AC49 level, AC4C for the timing hook)
-    W(0x2008); a.br('bt', 'SIDLE')                    # level 0 -> idle
+    a.L('A1'); W(0xF26C); W(0xF203); W(0xF19D); W(0xF211)              # fr2 = slip / allowed - 1  (error e; <0 = gripping)
+    # closed-loop PID: level/255 = clamp(Kp*e + iTerm + Kd*(e - e_prev), 0, 1), iTerm = clamp(iTerm + Ki*e, 0, 1).
+    # Only intervene while e > 0 (slip above allowed); e_prev and iTerm still track below it, so the derivative senses the
+    # rate of a slip onset at the threshold and the integral unwinds as grip returns, giving a fast release (no slow ease-off).
+    a.lit('movl', 1, 'P_EPREV'); W(0xF518); W(0xF12A)                 # fr5 = e_prev ; store e_prev = e
+    W(0xF42C); W(0xF451)                                              # fr4 = e ; fr4 -= e_prev -> de
+    a.lit('movl', 1, 'P_ITERM'); W(0xF118)                            # fr1 = iTerm
+    a.lit('movl', 1, 'P_KI'); W(0xF518); W(0xF522); W(0xF150)         # fr1 += Ki * e
+    W(0xF58D); W(0xF155); a.br('bt', 'I1'); W(0xF15C)                 # iTerm < 0 (or NaN) -> 0
+    a.L('I1'); W(0xF59D); W(0xF155); a.br('bf', 'I2'); W(0xF15C)      # iTerm > 1 -> 1
+    a.L('I2'); a.lit('movl', 1, 'P_ITERM'); W(0xF11A)                 # store iTerm
+    W(0xF58D); W(0xF255); a.br('bf', 'ELOW')                          # e <= 0 (or NaN) -> no intervention (level 0)
+    a.lit('movl', 1, 'P_KD'); W(0xF518); W(0xF452)                    # fr4 = Kd * de            (D term)
+    a.lit('movl', 1, 'P_KP'); W(0xF318); W(0xF322)                    # fr3 = Kp * e             (P term)
+    W(0xF310); W(0xF340)                                              # fr3 = P + I + D
+    W(0xF58D); W(0xF355); a.br('bt', 'O1'); W(0xF35C)                 # out < 0 (or NaN) -> 0
+    a.L('O1'); W(0xF59D); W(0xF355); a.br('bf', 'O2'); W(0xF35C)      # out > 1 -> 1
+    a.L('O2'); W(0xF334); a.br('bt', 'O3'); W(0xF38D)                 # NaN -> 0
+    a.L('O3'); a.lit('mova', 0, 'C_255'); W(0xF508); W(0xF352)        # fr3 = out * 255
+    W(0xF33D); W(0x005A); a.br('bra', 'LSTORE'); W(0x0009)            # r0 = level 0..255
+    a.L('ELOW'); W(0xE000)                                            # level = 0
+    a.L('LSTORE'); W(0x8029); W(0x802C)                               # store (AC49 level, AC4C for the timing hook)
+    W(0x2008); a.br('bt', 'SIDLE')                                   # level 0 -> idle
     # backstop: intervention longer than Max Time -> Rest
     W(0x8426); W(0x600C); W(0x7001)
     a.lit('movl', 1, 'P_MAXACT'); W(0x6110); W(0x611C); W(0x3016); a.br('bt', 'SREST')
@@ -180,8 +193,9 @@ def assemble_spark(A=None):
     a.L('TEND'); W(0x4F26); W(0x000B); W(0x0009)      # lds.l @r15+,pr ; rts
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([('P_IGRET', P(IG.assemble(A)[2])), ('P_LVL', P(RAM_STATE + 12)), ('C_INV255', F(1 / 255)), ('P_TRET', P(TBL['TRET'])),
-            ('C_CAPT', F(CAP_TRET)), ('C_100', F(100.0)), ('P_FULL', P(TBL['FULL'])), ('C_01', F(0.1)), ('C_255', F(255.0)),
-            ('P_DECAY', P(TBL['DECAY'])), ('P_MAXACT', P(TBL['MAXACT'])), ('P_CUTST', P(TBL['CUTST'])), ('C_001', F(0.01)),
+            ('C_CAPT', F(CAP_TRET)), ('C_100', F(100.0)), ('C_255', F(255.0)),
+            ('P_KP', P(TBL['KP'])), ('P_KI', P(TBL['KI'])), ('P_KD', P(TBL['KD'])), ('P_ITERM', P(RAM_ITERM)), ('P_EPREV', P(RAM_EPREV)),
+            ('P_MAXACT', P(TBL['MAXACT'])), ('P_CUTST', P(TBL['CUTST'])), ('C_001', F(0.01)),
             ('C_128', F(128.0)), ('P_THR', P(TBL['THR'])), ('C_CAPR', F(CAP_THR)), ('P_POUT', P(A['pedal_out'])),
             ('P_REST', P(TBL['REST']))])
     code = a.assemble()
@@ -326,17 +340,23 @@ def install(rom, table_values=None, keep_tables=True, A=None):
                 'second pedal-copy routine differs'
     vals = dict(DEFAULTS)
     if had and keep_tables:
-        cur = read_tables(rom)
-        if cur['VER'] in SAME_LAYOUT:                 # v2 / v3: keep every valid setting (v2's new ones: defaults)
-            for k in (FLOATS + BYTES if cur['VER'] == VERSION else V2_KEEP):
-                if cur[k] == cur[k] and LIMITS[k][0] <= cur[k] <= LIMITS[k][1]: vals[k] = cur[k]
-            notes = ['traction control already installed: code refreshed, settings kept' if cur['VER'] == VERSION else
-                     'traction control updated to scaled intervention (timing, then partial cuts, then throttle; never a full cut): slip settings kept']
+        cur = read_tables(rom); v = cur['VER']
+        if v == VERSION:                              # v4: refresh, keep every valid setting
+            keep = FLOATS + BYTES; notes = ['traction control already installed: code refreshed, settings kept']
+        elif v == 3:                                  # v3 -> v4: same addresses; Kp/Ki/Kd were empty slots -> defaults
+            keep = FLOATS + BYTES
+            notes = ['traction control upgraded to closed-loop PID: slip and intervention settings kept, PID gains (Kp/Ki/Kd) at defaults']
+        elif v == 2:                                  # v2: only its shared slip / condition / lockout settings
+            keep = V2_KEEP
+            notes = ['traction control updated to closed-loop PID: slip settings kept, new settings at defaults']
         else:                                         # v1 (rev-rise detection): keep what still means the same
+            keep = ()
             if cur['EN'] == cur['EN'] and 0 <= cur['EN'] <= 1: vals['EN'] = cur['EN']
             for k, d in V1_DEFAULTS.items():
                 if cur[k] == cur[k] and LIMITS[k][0] <= cur[k] <= LIMITS[k][1] and abs(cur[k] - d) > 1e-6: vals[k] = cur[k]
-            notes = ['traction control upgraded to wheel-slip detection (v2): on/off kept, new slip settings at their defaults']
+            notes = ['traction control upgraded to wheel-slip detection: on/off kept, new slip settings at their defaults']
+        for k in keep:
+            if cur[k] == cur[k] and LIMITS[k][0] <= cur[k] <= LIMITS[k][1]: vals[k] = cur[k]
     else:
         notes = [f'traction control installed (runs before {"rev-match" if nxt == REVMATCH else "the pedal copy"})']
     vals.update(table_values or {})

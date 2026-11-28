@@ -50,8 +50,12 @@ RETIRED_TABLES = {
     'TC - Cut Hold after slip ends, calls ~5.5 ms (limit 60) (custom patch)': 'fe39c',
     'TC - Max Gear Age, calls (limit 127) (custom patch)': 'fe39e',
     'TC - RPM per km/h, 1st to 6th, 0 = TC off in that gear (custom patch)': 'fe3a0',
+    # traction control v3 (open-loop scaled intervention, 0.9.42-0.9.43); v4 is closed-loop PID (Full Slip / Ease Off
+    # Rate replaced by Kp at fe38c, Ki at fe3b4, Kd at fe3b8)
+    'TC - Full Intervention at Slip, x the allowed slip over it (custom patch)': 'fe3a8',
+    'TC - Ease Off Rate, level steps per call (255 = full) (custom patch)': 'fe3a2',
 }
-RETIRED_SCALINGS = {'blip_len', 'igncut_flatrpm', 'ov_fuel', 'tc_accel', 'tc_alpha', 'tc_dt', 'tc_rate'}
+RETIRED_SCALINGS = {'blip_len', 'igncut_flatrpm', 'ov_fuel', 'tc_accel', 'tc_alpha', 'tc_dt', 'tc_rate', 'tc_full', 'tc_decay'}
 GROUPS = {'igncut': ('Engine Limiter - RPM Ignition Cut', 'Engine Limiter - Overheat Protection'),
           'revmatch': ('DBW - Downshift Rev Match', 'DBW - Upshift Hold', 'DBW - Rev Match / Upshift Hold - Shared',
                        'DBW - Anti-Stall'),

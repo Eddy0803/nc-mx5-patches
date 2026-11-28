@@ -1,9 +1,9 @@
-# Traction control (wheel slip, scaled intervention)
+# Traction control (wheel slip, closed-loop PID)
 
 **Status: 🧪 emulator-tested, not yet tested on a car.** It passes the emulator tests (`tests/tc_emu.py`), including a closed-loop wheelspin simulation. Test it yourself, carefully, before relying on it.
 
 ## What it does
-It compares each **rear** wheel with the **front** wheel on the same side. The fronts aren't driven, so they turn at road speed; a rear wheel turning faster than that is spinning. When a rear spins more than allowed, TC brings the torque down **in proportion to how much it spins**, the way motorsport ECUs (Syvecs, MoTeC) and modern supercars do it: timing first, then dropped sparks, then a little throttle. **It never does a full cut** and never cuts two calls in a row.
+It compares each **rear** wheel with the **front** wheel on the same side. The fronts aren't driven, so they turn at road speed; a rear wheel turning faster than that is spinning. When a rear spins more than allowed, a **closed-loop PID controller** brings the torque down to hold the slip at the allowed amount, the way motorsport ECUs (Syvecs, MoTeC) and modern supercars do it: timing first, then dropped sparks, then a little throttle. Because it is closed-loop, it eases off the moment grip returns instead of hanging on. **It never does a full cut** and never cuts two calls in a row.
 
 **Where the wheel speeds come from:** the ABS unit sends all four wheel speeds to the ECU over CAN (message `0x4B0`: front left, front right, rear left, rear right, each km/h × 100 + 10000). The factory software copies all four into RAM but only uses the rears; TC reads all four there. This was checked in the code of all 113 NC stock ROMs. NC Patcher shows the four speeds live (tab 1), so you can check them on your car first.
 
@@ -22,7 +22,12 @@ Every task call (~5.5 ms):
    | Intervenes when a rear is faster by more than | 5 km/h | 8 km/h | 13 km/h | 18 km/h |
 
    Some slip is normal and gives the best acceleration, which is why it isn't zero.
-3. **Intervention level, 0–100%:** how far the slip is over the allowed amount, divided by **Full Intervention at Slip**. With the default 1, a rear slipping twice the allowed amount gets 100%. The level **rises at once** when the slip grows and **eases off** at the **Ease Off Rate** (4 steps of 255 a call, about 0.35 s from full to nothing) when it falls, so the power comes back smoothly.
+3. **Intervention level, 0–100%, from a PID controller.** The error is how far the slip is over the allowed amount (as a fraction: 0 at the threshold, negative when gripping). While the error is positive the level is `Kp·error + integral + Kd·(rate of change)`, clamped to 0–100%:
+   - **Kp** (proportional, default 1.0) sets how hard it reacts. At 1.0 a rear slipping about twice the allowed amount reaches full intervention.
+   - **Ki** (integral, default 0.1 per call) slowly trims the level so the slip settles **onto** the target rather than hovering over it; it winds back down as grip returns, and is bounded so it can't run away.
+   - **Kd** (derivative, default 0.5) reacts to how fast the slip is building — it catches a wheel breaking loose quickly, and backs off the instant the slip is falling. This is what gives the **fast release**: when grip returns the error goes negative and the proportional, derivative and unwinding integral terms all drive the level to 0 within a call or two, instead of a slow fixed ease-off.
+
+   Below the allowed slip (error ≤ 0) the level is 0 — no intervention at all.
 4. **What the level does:**
 
    | Level | Timing | Sparks | Throttle |
@@ -57,11 +62,12 @@ In NC Patcher (tab 2): **Install / keep**, **Traction control on**, **Slip allow
 | `FE394` | Min Pedal % | 20 | 0–100 |
 | `FE398` | Min RPM | 2000 | 1000–7500 |
 | `FE39D` | Lockout after Clutch Release, calls | 20 (≈110 ms) | 0–255 |
-| `FE3A8` | Full Intervention at Slip, × the allowed slip over it | 1 | 0.2–5 |
+| `FE38C` | Kp, proportional gain | 1.0 | 0.1–5 |
+| `FE3B4` | Ki, integral gain per call | 0.1 | 0–2 |
+| `FE3B8` | Kd, derivative gain | 0.5 | 0–5 |
 | `FE3A4` | Timing Pull at full intervention, deg (limit 10 in code) | 6 | 0–10 |
 | `FE3AC` | Spark Cuts start at intervention % | 40 | 0–95 |
 | `FE3B0` | Throttle Reduction at full intervention, % (limit 50 in code) | 25 | 0–50 |
-| `FE3A2` | Ease Off Rate, level steps per call (255 = full) | 4 (≈0.35 s) | 1–50 |
 | `FE3A0` | Max Intervention Time, calls ~5.5 ms | 180 (≈1 s) | 20–255 |
 | `FE3A1` | Rest after Max Intervention Time, calls | 30 (≈165 ms) | 5–120 |
 
@@ -69,9 +75,10 @@ In NC Patcher (tab 2): **Install / keep**, **Traction control on**, **Slip allow
 
 ## Tuning
 - **It intervenes when you don't feel wheelspin:** raise Slip Allowed (km/h or %). Check the four wheel speeds in NC Patcher's live view first: they should match each other driving straight.
-- **It lets too much spin through:** lower Full Intervention at Slip (e.g. 0.6) so it reaches full strength sooner, or lower Spark Cuts start at.
-- **It feels too abrupt:** lower Timing Pull or Throttle Reduction, or raise Spark Cuts start at.
-- **The power comes back too slowly / too quickly:** lower / raise the Ease Off Rate.
+- **It lets too much spin through:** raise **Kp** (e.g. 1.5) so it reacts harder, or lower Spark Cuts start at. Raising **Kd** catches a fast break-loose sooner.
+- **It feels too abrupt / grabby:** lower **Kp** or **Kd**, lower Timing Pull or Throttle Reduction, or raise Spark Cuts start at.
+- **The slip settles above the target (never quite reined in):** raise **Ki** a little (e.g. 0.2). **It oscillates / hunts:** lower **Ki** and/or **Kd**.
+- **The power comes back too slowly:** that is mostly **Kd**'s job now (raise it); the closed loop already releases within a call or two of grip returning.
 - **Different-size front and rear tyres** (staggered wheels) change the "no slip" reading: a smaller rear tyre turns faster all the time. Check the live slip driving straight and raise Slip Allowed km/h past it.
 - **The dropped sparks** use the ignition cut's Dwell table (and its Retard on those calls).
 
@@ -83,14 +90,14 @@ In NC Patcher (tab 2): **Install / keep**, **Traction control on**, **Slip allow
 5. If anything feels wrong, set Enable to 0 in NC Flash.
 
 ## Emulator results
-- Grip (straight, and a corner with the outer wheels 8 km/h faster): nothing.
-- Small slip (25% over the allowed): timing and throttle only, no sparks dropped. 80% over: about 1 call in 3 dropped. Far over: exactly 1 in 2, the most it ever does.
-- 1,500 calls of random slip: never two cut calls in a row.
-- Slip ends: the level eases off over about 64 calls; the dropped sparks stop first, then the timing, then the throttle comes back.
+- Grip (straight, and a corner with the outer wheels 8 km/h faster), and a rear 7.5 km/h faster when 8 is allowed: nothing.
+- Slip over the allowed amount: the PID drives intervention; far over, it reaches full (1 call in 2 dropped, the most it ever does). Never two cut calls in a row, including 1,500 calls of random slip.
+- Slip ends: the PID releases to 0 within a few calls (not a slow ease-off); the dropped sparks stop at once, then the throttle and timing come back.
+- Pure PD (Ki 0): still intervenes and still releases. Bad gains (Kp/Ki/Kd NaN): still bounded.
 - Slip that never ends: 180 calls of intervention, then 30 calls of nothing.
 - Brake, clutch (and the lockout after it), low pedal, low rpm, fronts below 5 km/h, an invalid wheel speed, Enable 0: nothing, at once. Wheel data frozen: stops after 100 calls.
-- Erased or nonsense tables, garbage RAM at power-up: still bounded (no NaN timing or pedal).
-- **Simulated 1 s wet patch at full throttle (a rough model):** peak wheelspin 57 km/h without TC, 13.7 km/h with it, about twice the allowed slip at that speed, which is where it reaches full intervention. Lowering Full Intervention at Slip to 0.5 brings it to 10.7 km/h.
+- Erased or nonsense tables, garbage RAM and PID state at power-up: still bounded (no NaN timing or pedal).
+- **Simulated 1 s wet patch at full throttle (a rough model):** peak wheelspin 57 km/h without TC, about 8 km/h with it — held right at the allowed slip for that speed, releasing as soon as grip returns.
 
 ## How it hooks in
 - **Task slot:** the task-list literals that call the factory pedal copy (on LFJ1EE `0x11B00` and `0x134D4`) point to TC at `0xFE800`. TC first calls whatever they used to call, through the ROM pointer `0xFE3BC`: the factory pedal copy, or rev-match at `0xFE400`. Rev-match, upshift hold and anti-stall run exactly as before.
@@ -101,13 +108,16 @@ In NC Patcher (tab 2): **Install / keep**, **Traction control on**, **Slip allow
   python scripts/build_tc.py your.bin SLIPKMH=4 SLIPPCT=12    # change settings
   python scripts/build_tc.py your.bin remove                 # take it out again; writes "your - no tc.bin"
   ```
-- **RAM:** `FFFFAC40`–`AC4C`, zero and unused by stock and romdrop code (checked in RAM dumps, and in every calibration's code by `tools/port.py`): `AC40` wheel-data signature, `AC44` unchanged-calls counter, `AC46` intervention length, `AC47` rest, `AC48` spark-cut counter, `AC49` intervention level, `AC4A` lockout, `AC4B` **TC cut flag (1 = drop this call's spark)**, read by the ignition cut, `AC4C` level for the timing hook.
+- **RAM:** `FFFFAC40`–`AC57`, zero and unused by stock and romdrop code (checked in RAM dumps, and in every calibration's code by `tools/port.py`): `AC40` wheel-data signature, `AC44` unchanged-calls counter, `AC46` intervention length, `AC47` rest, `AC48` spark-cut counter, `AC49` intervention level, `AC4A` lockout, `AC4B` **TC cut flag (1 = drop this call's spark)**, read by the ignition cut, `AC4C` level for the timing hook, `AC50` PID integral term (f32), `AC54` previous error (f32). The two PID floats are cleared whenever TC is off, so no windup carries over.
 - **Timing hook:** the ignition cut's spark-advance literal points to TC's `0xFEA00`, which runs the ignition cut's retard and then takes TC's timing pull off. Reinstalling the ignition cut leaves it there; removing TC points it back.
-- **Flash:** code `0xFE800`–`0xFE9FF` and `0xFEA00`–`0xFEBFF`, tables `0xFE380`–`0xFE3BF` (`FE39E` holds the table layout version, 3). Outside the ROM checksums.
+- **Flash:** code `0xFE800`–`0xFE9FF` and `0xFEA00`–`0xFEBFF`, tables `0xFE380`–`0xFE3BF` (`FE39E` holds the table layout version, 4). Outside the ROM checksums.
 - **Calibrations:** available on the 81 calibrations with rev-match (same task slots; [calibrations.md](calibrations.md)). On the 29 two-path ones, the second task list calls TC's second entry `0xFE9C0`, which calls what that list ran before through `0xFE3B8`; both entries share the same state.
 
+## Upgrading from 0.9.42–0.9.43 (open-loop scaled intervention)
+Those versions set the intervention level straight from the instantaneous slip and gave it back at a fixed **Ease Off Rate**. Saving with 0.9.44 or later replaces that with the closed-loop **PID**: **all your settings are kept** (same addresses) — the **Full Intervention at Slip** and **Ease Off Rate** tables are gone, and the new **Kp / Ki / Kd** gains start at their defaults (1.0 / 0.1 / 0.5). Click **Show the new tables in NC Flash** again: it removes the two old tables and adds the three gains.
+
 ## Upgrading from 0.9.31–0.9.41
-Those versions cut every spark for as long as the slip lasted. Saving with 0.9.42 or later replaces that with the scaled intervention: **Enable, Slip Allowed, Min Speed, Min Pedal, Min RPM and Lockout are kept**, the old Cut Hold is removed, and the new settings start at their defaults. Click **Show the new tables in NC Flash** again to see them.
+Those versions cut every spark for as long as the slip lasted. Saving with 0.9.44 or later replaces that with the closed-loop PID: **Enable, Slip Allowed, Min Speed, Min Pedal, Min RPM and Lockout are kept**, the old Cut Hold is removed, and the new settings start at their defaults. Click **Show the new tables in NC Flash** again to see them.
 
 ## Upgrading from 0.9.29–0.9.30
 Those versions guessed at wheelspin from how fast the revs rose. Saving with 0.9.31 or later replaces that with wheel-slip detection: **Enable is kept**, a changed Min Pedal or Min RPM is kept, and the rest go to the new defaults (the old tables meant different things). Click **Show the new tables in NC Flash** again: it removes the old TC tables and adds the new ones.
