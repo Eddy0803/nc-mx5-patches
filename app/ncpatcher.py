@@ -685,7 +685,7 @@ class App(tk.Tk):
 
     # slider = the recommended range; NC Flash's table takes 0-500 ms (the code's own limits)
     CD_MIN_MS, CD_MAX_MS, CD_DEFAULT_MS = 50, 400, 150
-    DECEL_MAX = 20                                               # slider top, km/h/s (0 = blip on every braked downshift)
+    DECEL_MAX = 40                                               # slider top, km/h/s (0 = blip on every braked downshift)
 
     def decel_moved(self, v):
         x = round(float(v)); self.rv_decel.set(x)
