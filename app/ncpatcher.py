@@ -288,7 +288,7 @@ class App(tk.Tk):
         T.apply(self, SCALE)
         self.q = queue.Queue()
         self.lock = threading.Lock()
-        self.pt = None; self.ecu = None; self.ecu_cal = None; self.live_on = False
+        self.pt = None; self.ecu = None; self.ecu_cal = None
         self.snaps = {}
         nb = ttk.Notebook(self); nb.pack(fill='both', expand=True, padx=px(6), pady=px(6))
         self.nb = nb
@@ -355,7 +355,6 @@ class App(tk.Tk):
         widget.configure(state='normal'); widget.insert('end', text + '\n'); widget.see('end'); widget.configure(state='disabled')
 
     def quit_app(self):
-        self.live_on = False
         try:
             if self.pt: self.pt.close()
         except Exception:
@@ -880,24 +879,6 @@ class App(tk.Tk):
         self.tcs_lbl = ttk.Label(k, text='', wraplength=px(840)); self.tcs_lbl.grid(row=2, column=0, columnspan=4, sticky='w', **PAD)
         autowrap(self.tcs_lbl, k)
         self.tcs_snaps = {'tcs_on': [], 'tcs_off': []}; self.tcs_seq = []; self.tcs_found = None
-        # live
-        h = ttk.LabelFrame(t, text='Live values'); h.pack(fill='x', padx=px(8), pady=px(6))
-        self.live_var = tk.BooleanVar()
-        self.live_chk = ttk.Checkbutton(h, text='Show live values', variable=self.live_var, command=self.toggle_live, state='disabled')
-        self.live_chk.grid(row=0, column=0, sticky='w', **PAD)
-        self.live_lbls = {}
-        for i, k in enumerate(('RPM', 'Speed km/h', 'Pedal %', 'Clutch', 'Brake', 'TCS')):
-            ttk.Label(h, text=k).grid(row=1, column=i, **PAD)
-            self.live_lbls[k] = ttk.Label(h, text='-', style='Big.TLabel'); self.live_lbls[k].grid(row=2, column=i, **PAD)
-        # the four wheel speeds the ABS unit sends the ECU (CAN 0x4B0); the factory software only uses the rear two
-        for i, k in enumerate(self.WHEELS + ('Rear slip %',)):
-            ttk.Label(h, text=k).grid(row=3, column=i, **PAD)
-            self.live_lbls[k] = ttk.Label(h, text='-', style='Big.TLabel'); self.live_lbls[k].grid(row=4, column=i, **PAD)
-        wh = ttk.Label(h, text='Wheel speeds (km/h) as the ABS unit sends them to the ECU. Rear slip = how much faster the rear '
-                               'wheels turn than the front ones (0% = grip; it rises when the rears spin, and goes negative when '
-                               'they lock under braking). Check all four match the speedo when driving straight.',
-                       style='Hint.TLabel', wraplength=px(840))
-        wh.grid(row=5, column=0, columnspan=6, sticky='w', **PAD); autowrap(wh, h)
         self.found = {}; self.guide_target = None; self.A3 = None
         self.refresh_devices()
         self.guide('start')
@@ -983,7 +964,6 @@ class App(tk.Tk):
 
     def connect(self):
         if self.pt:
-            self.live_on = False; self.live_var.set(False)
             with self.lock:
                 try: self.pt.close()
                 except Exception: pass
@@ -1068,12 +1048,10 @@ class App(tk.Tk):
         s = 'normal' if on else 'disabled'
         for b in list(self.snap_btns.values()) + list(self.tcs_btns.values()): b.config(state=s)
         if not on: self.btn_tcs_find.config(state='disabled'); self.btn_tcs_use.config(state='disabled')
-        self.live_chk.config(state=s if (on and getattr(self, 'A3', None)) else 'disabled')
         if not on: self.btn_analyse.config(state='disabled'); self.btn_confirm.config(state='disabled')
 
     def capture(self, which):
         if not self.ecu: return
-        self.live_on = False; self.live_var.set(False)
         for b in list(self.snap_btns.values()) + list(self.tcs_btns.values()): b.config(state='disabled')
         self.prog3['value'] = 0
         btn = self.snap_btns.get(which) or self.tcs_btns[which]
@@ -1191,44 +1169,6 @@ class App(tk.Tk):
                                  'again. Then use the overrun "sport mode" option in tab 2.', foreground=T.OK)
         if self.rom_path and self.A and self.A['cal'].upper() == self.ecu_cal.upper():
             self.load_rom(self.rom_path)                             # the file already in tab 2 picks it up
-
-    WHEELS = ('Front left', 'Front right', 'Rear left', 'Rear right')
-
-    @classmethod
-    def wheel_values(cls, raw):
-        """8 bytes of the CAN 0x4B0 buffer (or None) -> label texts for the four wheels and the rear slip"""
-        if not raw or len(raw) < 8:
-            return {k: '-' for k in cls.WHEELS + ('Rear slip %',)}
-        kmh = [core.AD.wheel_kmh(struct.unpack_from('>H', raw, 2 * i)[0]) for i in range(4)]
-        out = {k: ('-' if v is None else f'{v:.1f}') for k, v in zip(cls.WHEELS, kmh)}
-        if None in kmh:
-            out['Rear slip %'] = '-'
-        else:
-            front, rear = (kmh[0] + kmh[1]) / 2, (kmh[2] + kmh[3]) / 2
-            out['Rear slip %'] = f'{(rear - front) / front * 100:+.0f}' if front >= 5 else '-'    # meaningless when (nearly) stopped
-        return out
-
-    def toggle_live(self):
-        self.live_on = self.live_var.get()
-        if self.live_on: self.work(self.live_loop)
-
-    def live_loop(self):
-        A = core.with_switches(self.A3)[0]          # the clutch / brake checked on the car, if any
-        while self.live_on and self.ecu:
-            try:
-                with self.lock:
-                    vals = {'RPM': f'{self.ecu.f32(A["rpm"]):.0f}', 'Speed km/h': f'{self.ecu.f32(A["speed"]):.0f}',
-                            'Pedal %': f'{self.ecu.f32(A["pedal_in"]):.0f}',
-                            'Clutch': 'pressed' if self.ecu.u8(A['clutch']) == 1 else 'up',
-                            'Brake': 'pressed' if self.ecu.u8(A['brake']) == 1 else 'off'}
-                tc = core.remembered_tcs(A['cal'])
-                vals['TCS'] = ('OFF' if (self.ecu.u8(tc['addr']) & tc['mask']) == tc['val'] else 'on') if tc else '-'
-                vals.update(self.wheel_values(self.ecu.read(A['wheel_speeds'], 8) if A.get('wheel_speeds') else None))
-                for k, v in vals.items(): self.ui(self.live_lbls[k].config, {'text': v})
-            except Exception as e:
-                self.ui(self.log_to, self.log3, f'Live read failed: {e}'); self.live_on = False
-                self.ui(self.live_var.set, False); break
-            threading.Event().wait(0.25)
 
 
 if __name__ == '__main__':

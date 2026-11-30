@@ -74,8 +74,6 @@ class LoggerTab:
         self.btn = ttk.Button(bar, text='Start logging...', command=self.toggle, style='Accent.TButton'); self.btn.pack(side='left')
         self.view_only = tk.BooleanVar(value=False)
         ttk.Checkbutton(bar, text='Watch only (no file)', variable=self.view_only).pack(side='left', padx=px(10))
-        self.obd_only = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bar, text='Standard OBD-II only (any NC ECU)', variable=self.obd_only).pack(side='left')
         ttk.Button(bar, text='OpenPort SD-card file (logcfg.txt)...', command=self.make_logcfg).pack(side='right')
         self.stat = ttk.Label(bar, text='Connect in tab 1 first (any J2534 interface, e.g. Tactrix OpenPort 2.0).', style='Hint.TLabel')
         self.stat.pack(side='left', padx=px(10))
@@ -110,7 +108,7 @@ class LoggerTab:
             messagebox.showinfo('NC Patcher', 'Connect to the car in tab 1 first (any J2534 interface, e.g. Tactrix OpenPort 2.0).'); return
         import ecu as ECU
         self.obd = ECU.Obd(app.pt)
-        ram = app.ecu is not None and getattr(app, 'A3', None) and not self.obd_only.get()
+        ram = app.ecu is not None and getattr(app, 'A3', None)       # RAM channels when available (engine off); else standard OBD-II
         if ram:                                  # this calibration's RAM: more channels (wheel speeds, patch states)
             A = core.with_switches(app.A3)[0]; self.ch = channels(A); cal = A['cal']
             self.blk = blocks(self.ch, getattr(app.ecu, 'chunk', 0x40))
@@ -119,9 +117,8 @@ class LoggerTab:
             with app.lock: self.ch = obd_channels(self.obd)
             if not self.ch: messagebox.showerror('NC Patcher', 'The ECU didn\'t list any standard OBD-II values.'); return
             cal = app.ecu_cal or 'NC'
-            if not self.obd_only.get():
-                self.app.log_to(self.app.log3, 'Datalog: calibration not known to NC Patcher or memory reads not available - '
-                                               'logging standard OBD-II values.')
+            self.app.log_to(self.app.log3, 'Datalog: calibration not known to NC Patcher or memory reads not available - '
+                                           'logging standard OBD-II values.')
         A = {'cal': cal}
         names = [n for n, _, k in self.ch if k != 'wheel'] + ([*WHEELS] if any(k == 'wheel' for _, _, k in self.ch) else [])
         self.names = names; self.build_labels(names)
