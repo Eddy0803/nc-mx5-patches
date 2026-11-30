@@ -492,7 +492,7 @@ class App(tk.Tk):
         c = ttk.LabelFrame(t, text='Traction control (wheel slip: timing, sparks, throttle)'); c.pack(fill='x', padx=px(8), pady=(px(6), px(6)))
         self.tc_chk = ttk.Checkbutton(c, text='Install / keep this patch', variable=self.tc_on); self.tc_chk.grid(row=0, column=0, sticky='w', **PAD)
         ttk.Checkbutton(c, text='Traction control on', variable=self.tc_en).grid(row=0, column=1, sticky='w', **PAD)
-        for col, (k, label, tip) in enumerate((('SLIPKMH', 'Slip allowed', 'km/h'), ('SLIPPCT', 'plus', '% of speed'),
+        for col, (k, label, tip) in enumerate((('SLIPPCT', 'Slip', '% of speed (5-20)'), ('SLIPKMH', 'plus floor', 'km/h'),
                                                ('PMIN', 'Only above pedal', '%'))):
             f2 = ttk.Frame(c); f2.grid(row=1, column=col, sticky='w', **PAD)
             ttk.Label(f2, text=label).pack(side='left', padx=(0, px(4)))
@@ -500,12 +500,13 @@ class App(tk.Tk):
             ttk.Label(f2, text=tip, style='Hint.TLabel').pack(side='left', padx=(px(4), 0))
         self.tc_note = ttk.Label(c, text='', style='Hint.TLabel', wraplength=px(800))
         self.tc_note.grid(row=2, column=0, columnspan=4, sticky='w', padx=px(6), pady=(0, px(6))); autowrap(self.tc_note, c)
-        self.tc_note_default = ('Compares each rear wheel with the front wheel on its side (the ABS unit\'s wheel speeds). When a '
-                                'rear turns faster than allowed (default 3 km/h plus 10% of speed), it brings the torque down in '
-                                'proportion to the spin: timing first, then some dropped sparks (never two in a row, never a full '
-                                'cut), then a little throttle, and eases off as grip returns. Off with the brake on, the clutch down '
-                                '(and ~0.1 s after), below 5 km/h, 2000 rpm or the pedal setting. Raise "slip allowed" if it acts '
-                                'too early; more settings in NC Flash. Needs the ignition cut. Not yet tested on a car.')
+        self.tc_note_default = ('Compares each rear wheel with the front wheel on its side (the ABS unit\'s wheel speeds). You pick '
+                                'how much wheel slip it allows as a percentage of road speed (5-20%, default 10%); the small km/h '
+                                'floor keeps a bit more slip allowed at very low speed, for launches. A closed-loop PID holds the '
+                                'slip at that target: timing first, then some dropped sparks (never two in a row, never a full cut), '
+                                'then a little throttle, and it releases the moment grip returns. Off with the brake on, the clutch '
+                                'down (and ~0.1 s after), below 5 km/h, 2000 rpm or the pedal setting. Raise "Slip %" if it acts too '
+                                'early; more settings in NC Flash. Needs the ignition cut. Not yet tested on a car.')
         self.tc_note.config(text=self.tc_note_default)
         self.rom = None; self.rom_path = None; self.A = None; self.tcs_file = None
         self.saved_paths = []          # every file opened or saved this session (their names are removed from reports)

@@ -38,7 +38,7 @@
 <scaling name="ov_spwin" units="s (0.3-5): TCS off then on within this toggles sport mode" toexpr="x" frexpr="x" format="%0.1f" min="0.3" max="5" inc="0.1" storagetype="float" endian="big"/>
 <scaling name="ov_hex8" units="hex byte (mask, value when TCS is off)" toexpr="x" frexpr="x" format="%02x" min="0" max="255" inc="1" storagetype="uint8" endian="big"/>
 <scaling name="tc_kmh" units="km/h" toexpr="x" frexpr="x" format="%0.1f" min="0" max="30" inc="0.5" storagetype="float" endian="big"/>
-<scaling name="tc_slippct" units="% of road speed" toexpr="x" frexpr="x" format="%0.0f" min="0" max="50" inc="1" storagetype="float" endian="big"/>
+<scaling name="tc_slippct" units="% of road speed" toexpr="x" frexpr="x" format="%0.0f" min="5" max="20" inc="1" storagetype="float" endian="big"/>
 <scaling name="tc_vmin" units="km/h (front wheels, min 2)" toexpr="x" frexpr="x" format="%0.0f" min="2" max="100" inc="1" storagetype="float" endian="big"/>
 <scaling name="tc_kp" units="Kp (proportional)" toexpr="x" frexpr="x" format="%0.2f" min="0.1" max="5" inc="0.1" storagetype="float" endian="big"/>
 <scaling name="tc_deg" units="deg" toexpr="x" frexpr="x" format="%0.1f" min="0" max="10" inc="0.5" storagetype="float" endian="big"/>

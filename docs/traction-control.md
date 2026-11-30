@@ -57,7 +57,7 @@ In NC Patcher (tab 2): **Install / keep**, **Traction control on**, **Slip allow
 |---|---|---|---|
 | `FE380` | TC - Enable | 0 (off) | 0 / 1 |
 | `FE384` | Slip Allowed, km/h (rear faster than front, per side) | 3 | 0–30 |
-| `FE388` | Slip Allowed, plus % of road speed | 10 | 0–50 |
+| `FE388` | Slip Allowed, plus % of road speed (the main "how much slip" knob) | 10 | 5–20 |
 | `FE390` | Min Speed, front wheels km/h | 5 | 2–100 |
 | `FE394` | Min Pedal % | 20 | 0–100 |
 | `FE398` | Min RPM | 2000 | 1000–7500 |

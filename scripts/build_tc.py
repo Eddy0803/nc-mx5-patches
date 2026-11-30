@@ -68,7 +68,7 @@ CAP_TRET, CAP_THR = 10.0, 50.0
 assert SPK == IG.TC_SPARK
 DEFAULTS = {'EN': 0.0, 'SLIPKMH': 3.0, 'SLIPPCT': 10.0, 'VMIN': 5.0, 'PMIN': 20.0, 'RPMMIN': 2000.0, 'LOCK': 20,
             'MAXACT': 180, 'REST': 30, 'TRET': 6.0, 'CUTST': 40.0, 'THR': 25.0, 'KP': 1.0, 'KI': 0.1, 'KD': 0.5}
-LIMITS = {'EN': (0.0, 1.0), 'SLIPKMH': (0.0, 30.0), 'SLIPPCT': (0.0, 50.0), 'VMIN': (2.0, 100.0), 'PMIN': (0.0, 100.0),
+LIMITS = {'EN': (0.0, 1.0), 'SLIPKMH': (0.0, 30.0), 'SLIPPCT': (5.0, 20.0), 'VMIN': (2.0, 100.0), 'PMIN': (0.0, 100.0),
           'RPMMIN': (1000.0, 7500.0), 'LOCK': (0, 255),
           'MAXACT': (20, 255), 'REST': (5, 120), 'TRET': (0.0, CAP_TRET), 'CUTST': (0.0, 95.0), 'THR': (0.0, CAP_THR),
           'KP': (0.1, 5.0), 'KI': (0.0, 2.0), 'KD': (0.0, 5.0)}              # = the NC Flash scalings' ranges
