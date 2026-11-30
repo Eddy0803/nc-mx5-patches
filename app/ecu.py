@@ -5,7 +5,7 @@ reader PROBES a few common encodings by reading the calibration ID out of ROM (k
 returns it. Only read requests (0x23) are ever sent, plus - only if every read is refused - a standard
 "diagnostic session" request. Nothing is written to the ECU.
 """
-import re, struct, time
+import re, struct, time as _time
 
 RAM_START, RAM_END = 0xFFFF0000, 0xFFFFC000
 ID_OFFSETS = (0xB8046, 0xC0046, 0xB8000, 0xC0000)     # where NC calibration IDs have been seen
@@ -98,6 +98,7 @@ class Ecu:
     def __init__(self, passthru, log=print):
         self.pt, self.log = passthru, log
         self.fmt = None; self.skip = 0; self.chunk = 0x40; self.cal = None
+        self._extended = False; self._last_session = 0.0
 
     def _read_raw(self, kind, addr, n):
         r = self.pt.request(_fmt(kind, addr, n))
@@ -134,10 +135,27 @@ class Ecu:
                 return True
         return False
 
+    def _enter_extended(self):
+        """Mazda extended diagnostic session (service 0x10, sub-function 0x85). On the NC this opens the gate that lets
+        ReadMemoryByAddress (0x23) be answered - no security key is needed to READ memory. The ECU only accepts this
+        session key-on with the engine OFF; with the engine running it refuses it (NRC 0x22), so RAM reads need the
+        engine off. Returns True if the session was entered."""
+        r = self.pt.request(b'\x10\x85', timeout_ms=1500)
+        self.log(f'extended session 10 85 -> {self._hx(r)}')
+        ok = bool(r) and r[0] == 0x50
+        if ok:
+            self._extended = True; self._last_session = _time.monotonic()
+        return ok
+
+    def _maybe_reauth(self):
+        """re-enter the extended session if it has likely timed out (ECUs drop it after ~5 s with no traffic)"""
+        if self._extended and _time.monotonic() - self._last_session > 4.0:
+            self._enter_extended()
+
     def probe(self):
         """find the read format by reading the calibration ID from ROM; returns the calibration ID"""
         last = {}
-        for attempt in range(3):
+        for attempt in range(4):
             for kind in FORMATS:
                 for off in ID_OFFSETS:
                     data, err = self._read_raw(kind, off, 6)
@@ -151,12 +169,14 @@ class Ecu:
                         self._find_chunk()
                         return self.cal
                     last[kind] = f'reply did not contain a calibration ID ({data[:12].hex()})'
-            if attempt == 0:                                      # everything refused: try a standard diagnostic session
+            if attempt == 0:                                      # open the memory-read gate (engine must be OFF)
+                self._enter_extended()
+            elif attempt == 1:                                     # still refused: try standard diagnostic sessions
                 for s in SESSIONS:
                     r = self.pt.request(s)
                     if r and r[0] == 0x50:
                         self.log(f'diagnostic session {s.hex()} accepted'); break
-            elif attempt == 1:                                     # still refused: try the static security unlock
+            elif attempt == 2:                                     # still refused: try static security unlock
                 self.unlock()
         raise EcuError('the ECU did not answer any memory-read format. Last replies: ' +
                        '; '.join(f'{k}: {v}' for k, v in last.items()))
@@ -164,19 +184,27 @@ class Ecu:
     def probe_ram(self, cal, rpm_addr, obd_rpm):
         """fallback when ROM reads are refused (many ECUs lock flash, not RAM): read the engine-speed float from RAM in
         each format and keep the one that agrees with the standard OBD-II RPM. Returns True if one works."""
-        last = {}
-        for kind in FORMATS:
-            data, err = self._read_raw(kind, rpm_addr, 4)
-            if err: last[kind] = err; continue
-            for skip in range(0, max(1, len(data) - 3)):          # some replies echo the address first
-                v = struct.unpack('>f', data[skip:skip + 4])[0] if len(data) >= skip + 4 else float('nan')
-                if v == v and abs(v - obd_rpm) <= max(150.0, 0.1 * obd_rpm):
-                    self.fmt, self.skip, self.cal = kind, skip, cal
-                    self.log(f'flash reads refused, but RAM reads work: format {kind}, engine speed {v:.0f} rpm '
-                             f'(OBD-II says {obd_rpm:.0f})')
-                    self._find_chunk()
-                    return True
-            last[kind] = f'reply did not match the OBD-II rpm ({data[:12].hex()})'
+        def _try_formats():
+            last = {}
+            for kind in FORMATS:
+                data, err = self._read_raw(kind, rpm_addr, 4)
+                if err: last[kind] = err; continue
+                for skip in range(0, max(1, len(data) - 3)):
+                    v = struct.unpack('>f', data[skip:skip + 4])[0] if len(data) >= skip + 4 else float('nan')
+                    if v == v and abs(v - obd_rpm) <= max(150.0, 0.1 * obd_rpm):
+                        self.fmt, self.skip, self.cal = kind, skip, cal
+                        self.log(f'flash reads refused, but RAM reads work: format {kind}, engine speed {v:.0f} rpm '
+                                 f'(OBD-II says {obd_rpm:.0f})')
+                        self._find_chunk()
+                        return True, last
+                last[kind] = f'reply did not match the OBD-II rpm ({data[:12].hex()})'
+            return False, last
+        ok, last = _try_formats()
+        if ok: return True
+        # retry after opening the extended-session gate (NC needs it for RAM access; engine must be off)
+        if self._enter_extended():
+            ok, last = _try_formats()
+            if ok: return True
         self.ram_err = '; '.join(f'{k}: {v}' for k, v in last.items())
         return False
 
@@ -189,12 +217,15 @@ class Ecu:
 
     def read(self, addr, n):
         if not self.fmt: raise EcuError('not probed yet')
+        self._maybe_reauth()
         out = bytearray()
         while len(out) < n:
             k = min(self.chunk, n - len(out))
             for tries in range(3):
                 data, err = self._read_raw(self.fmt, addr + len(out), k)
                 if not err: break
+                if 'conditions not correct' in (err or '') and tries == 0:
+                    self._enter_extended()  # re-open the session once mid-read if it dropped
             if err: raise EcuError(f'read 0x{addr + len(out):08X}: {err}')
             out += data[self.skip:self.skip + k]
         return bytes(out)

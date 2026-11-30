@@ -1037,7 +1037,16 @@ class App(tk.Tk):
             self.ecu_cal = cal
             self.conn_lbl.config(text=f'Connected ({v}). ECU calibration: {cal or "unknown"}. This ECU doesn\'t answer memory '
                                       'reads, so the pedal / TCS checks can\'t run; tab 4 can still log standard OBD-II values.')
-            self.btn_conn.config(text='Disconnect'); return
+            self.btn_conn.config(text='Disconnect')
+            messagebox.showinfo('NC Patcher - memory reads',
+                                'The ECU refused memory (RAM) reads.\n\n'
+                                'The NC only allows them with the engine OFF. To read RAM:\n\n'
+                                '1. Fully switch the car OFF and wait 30 seconds, so the ECU powers down completely.\n'
+                                '2. Turn the ignition ON - but do NOT start the engine.\n'
+                                '3. Press Connect again.\n\n'
+                                'With the engine running the read will always fail. Standard OBD-II logging (tab 4) '
+                                'works either way.')
+            return
         self.ecu_cal = cal
         if cal and getattr(self.ecu, 'fmt', None):
             core.remember_read_format(cal, self.ecu.fmt, self.ecu.skip)        # for the OpenPort SD-card logging file (tab 4)
