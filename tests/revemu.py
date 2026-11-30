@@ -89,11 +89,11 @@ R = lambda a, n: bytes(ram[a - 0xFFFF0000:a - 0xFFFF0000 + n])
 def tables(en=1.0, maxpct=30.0, pmax=3.0, vmin=15.0, brk=None, maxt=270, gain=0.03, dgain=0.3, ofs=0.0, maxrpm=6000.0,
            K=(113.8, 68.5, 48.3, 36.3, 29.5, 0.0), upen=0.0, upofs=0.0,   # tests use the 5-speed gearing
            asen=0.0, asrpm=850.0, asgain=0.03, asmax=10.0, asvmax=20.0,
-           tgen=0.0, tdef=1.0, tfon=2000.0, tfoff=1500.0, twin=364, tfbt=545, cdly=27):
+           tgen=0.0, tdef=1.0, tfon=2000.0, tfoff=1500.0, twin=364, tfbt=545, cdly=27, mindec=0.0):
     for a, v in ((0xFE300, en), (0xFE304, maxpct), (0xFE308, pmax), (0xFE30C, vmin), (0xFE318, gain), (0xFE31C, dgain),
                  (0xFE320, ofs), (0xFE324, maxrpm), (0xFE340, upen), (0xFE344, upofs),
                  (0xFE350, asen), (0xFE354, asrpm), (0xFE358, asgain), (0xFE35C, asmax), (0xFE360, asvmax),
-                 (0xFE364, tgen), (0xFE368, tdef), (0xFE36C, tfon), (0xFE370, tfoff)):
+                 (0xFE364, tgen), (0xFE368, tdef), (0xFE36C, tfon), (0xFE370, tfoff), (0xFE37C, mindec)):
         rom[a:a + 4] = f2b(v)
     rom[0xFE374:0xFE376] = struct.pack('>H', twin); rom[0xFE376:0xFE378] = struct.pack('>H', tfbt)
     rom[0xFE378:0xFE37A] = struct.pack('>H', cdly)
@@ -105,12 +105,12 @@ def inputs(clutch, brake, pedal, rpm, vss, cruise=0):
     if DUAL: S(A['pedal_in2'], f2b(pedal))          # two-path software: the processed pedal follows the pedal
 NODELAY = True       # most checks look at the behaviour once the clutch-hold delay has passed (own checks below)
 DUAL = bool(A.get('pedal_copy2') and A.get('task_literals2'))
-ENTRY = [0]          # two-path software: alternate the two task lists' entries (0xFE400 / 0xFE7C0), as the ECU does
+ENTRY = [0]          # two-path software: alternate the two task lists' entries (0xFE400 / 0xFE3C0), as the ECU does
 def tick():
-    if NODELAY: S(0xFFFFAC58, b'\xFF\xFF')
+    if NODELAY: S(0xFFFFAC64, b'\xFF\xFF')          # clutch-hold delay counter (RAM_SW + 8)
     second = DUAL and ENTRY[0] % 2 == 1; ENTRY[0] += 1
     stop = (A['pedal_copy2'] if second else A.get('pedal_copy')) if A.get('pedal_override') else None
-    c = CPU(rom, ram); c.call(0xFE7C0 if second else 0xFE400, stop_at=stop)
+    c = CPU(rom, ram); c.call(0xFE3C0 if second else 0xFE400, stop_at=stop)
     assert not c.stopped, 'handed over to the factory pedal routine'
     assert c.tr <= {0, 1, 2, 3} and c.tf <= set(range(8)), (c.tr, c.tf)
     return b2f(R(A['pedal_out'], 4)), R(0xFFFFAC12, 1)[0], struct.unpack('>H', R(0xFFFFAC10, 2))[0], R(0xFFFFAC13, 1)[0]
@@ -133,7 +133,7 @@ if A.get('pedal_override'):    # calibrations whose pedal copy has a factory ove
           f'stopped={c.stopped}')
     if DUAL:
         rom[ovr] = 1
-        c = CPU(rom, ram); c.call(0xFE7C0, stop_at=A['pedal_copy2'])
+        c = CPU(rom, ram); c.call(0xFE3C0, stop_at=A['pedal_copy2'])
         check('override byte set: second entry hands over to the untouched second factory copy', c.stopped and c.tr <= {0, 1} and not c.tf,
               f'stopped={c.stopped}')
     rom[ovr] = 0                # in memory only
@@ -142,10 +142,10 @@ if DUAL:                        # two-path software: each entry copies its own p
     tables()
     inputs(0, 0, 0.0, 2000.0, 40.0); S(A['pedal_in'], f2b(10.0)); S(A['pedal_in2'], f2b(25.0))
     c = CPU(rom, ram); c.call(0xFE400); p1 = b2f(R(A['pedal_out'], 4))
-    c = CPU(rom, ram); c.call(0xFE7C0); p2 = b2f(R(A['pedal_out'], 4))
+    c = CPU(rom, ram); c.call(0xFE3C0); p2 = b2f(R(A['pedal_out'], 4))
     check('two-path: first entry passes the pedal stage, second entry the processed pedal', abs(p1 - 10) < 1e-5 and abs(p2 - 25) < 1e-5, f'{p1} / {p2}')
     lits = {struct.unpack_from('>I', rom, x)[0] for x in A['task_literals'] + A['task_literals2']}
-    check('two-path: both task lists point to rev-match (or to traction control in front of it)', lits in ({0xFE400, 0xFE7C0}, {0xFE800, 0xFE9C0}),
+    check('two-path: both task lists point to rev-match (or to traction control in front of it)', lits in ({0xFE400, 0xFE3C0}, {0xFE800, 0xFE9C0}),
           str([hex(x) for x in lits]))
 
 tables()
@@ -198,6 +198,27 @@ for _ in range(8):
 check('hold time 5 calls then inactive for rest of press', [o[1] for o in outs] == [1] * 5 + [0] * 3, str([o[1] for o in outs]))
 inputs(0, 0, 0.0, 2000.0, 2000 / 48.3); o = tick()
 check('clutch up reloads timer', o[2] == 5, str(o))
+
+# ---------------- deceleration gate (sporty-only downshift blip) ----------------
+# decel state: prev speed at AC68, smoothed decel (km/h/s) at AC6C. On the car prev tracks from 0 at a standstill, so
+# there is no start-up spike; in the emulator we seed it to mimic settled driving.
+tables(en=1.0, mindec=10.0, ofs=100.0)
+inputs(0, 0, 20.0, 2000.0, 2000 / 48.3); tick()                 # clutch up -> gear 3, prev_rpm
+S(0xFFFFAC68, f2b(41.4)); S(0xFFFFAC6C, f2b(0.0))               # seed: steady 41.4 km/h, decel 0
+for _ in range(20): inputs(1, 1, 0.0, 1700.0, 41.4); o = tick()  # braked downshift, steady speed
+check('decel gate: braked downshift at steady speed -> no blip (gated)', o[0] == 0.0 and o[1] == 0, str(o))
+tables(en=1.0, mindec=10.0, ofs=100.0)
+inputs(0, 0, 20.0, 2000.0, 2000 / 48.3); tick()
+S(0xFFFFAC68, f2b(41.4)); S(0xFFFFAC6C, f2b(0.0))
+v = 41.4; acted = []
+for _ in range(40):
+    v -= 0.1; inputs(1, 1, 0.0, 1700.0, v); o = tick(); acted.append(o[1])   # ~18 km/h/s braking
+check('decel gate: hard braking -> blip activates once decel builds past the threshold', 1 in acted, str(acted))
+tables(en=1.0, mindec=0.0, ofs=100.0)
+inputs(0, 0, 20.0, 2000.0, 2000 / 48.3); tick()
+S(0xFFFFAC68, f2b(41.4)); S(0xFFFFAC6C, f2b(0.0))
+inputs(1, 1, 0.0, 1700.0, 41.4); o = tick()
+check('decel gate off (MinDecel 0): braked downshift blips at steady speed (old behaviour)', o[0] > 0 and o[1] == 1, str(o))
 
 # ---------------- upshift (dashpot) mode ----------------
 tables(upen=1.0, upofs=0.0); inputs(0, 0, 40.0, 2740.0, 40.0); tick()                 # in 2nd at 40 km/h, gear 2
@@ -296,9 +317,9 @@ check('anti-stall sim: bogging pull-away lifted by > 250 rpm and kept above 650,
       (lo1 - lo0) > 250 and lo1 > 650 and not st1 and max(p for _, _, p in h1) <= 10.0)
 
 # ---------------- on/off switch (clutch down + 3 brake taps while stopped) ----------------
-SW = lambda: struct.unpack('>H', R(0xFFFFAC50, 2))[0]
-FBT = lambda: struct.unpack('>H', R(0xFFFFAC56, 2))[0]
-def sw_reset(word=0): S(0xFFFFAC50, struct.pack('>H', word)); S(0xFFFFAC52, bytes(6))
+SW = lambda: struct.unpack('>H', R(0xFFFFAC5C, 2))[0]          # switch block moved to AC5C (AC50-57 is TC's PID RAM)
+FBT = lambda: struct.unpack('>H', R(0xFFFFAC62, 2))[0]         # confirmation time left (RAM_SW + 6)
+def sw_reset(word=0): S(0xFFFFAC5C, struct.pack('>H', word)); S(0xFFFFAC5E, bytes(6))
 def taps(n, rpm=850.0, vss=0.0, gap=10):
     """n brake taps, clutch down, stopped; returns the last tick output"""
     o = None
@@ -344,11 +365,11 @@ tables(tgen=1.0); sw_reset(); taps(3, vss=5.0)
 check('switch: taps while moving (5 km/h) ignored', SW() == 0x5AA5 and FBT() == 0, hex(SW()))
 tables(tgen=1.0); sw_reset()
 for b in [1] * 200 + [0] * 5: inputs(1, b, 0.0, 850.0, 0.0); tick()
-check('switch: brake held down counts as one tap', R(0xFFFFAC52, 1)[0] == 1 and SW() == 0x5AA5, str(R(0xFFFFAC52, 1)))
+check('switch: brake held down counts as one tap', R(0xFFFFAC5E, 1)[0] == 1 and SW() == 0x5AA5, str(R(0xFFFFAC5E, 1)))
 tables(tgen=1.0, twin=50); sw_reset(); taps(2)
 for _ in range(60): inputs(1, 0, 0.0, 850.0, 0.0); tick()
 taps(1)
-check('switch: taps further apart than TapWindow do not count together', SW() == 0x5AA5 and R(0xFFFFAC52, 1)[0] == 1, hex(SW()))
+check('switch: taps further apart than TapWindow do not count together', SW() == 0x5AA5 and R(0xFFFFAC5E, 1)[0] == 1, hex(SW()))
 tables(tgen=1.0); sw_reset(); taps(2); inputs(0, 0, 0.0, 850.0, 0.0); tick(); taps(1)
 check('switch: clutch up between taps resets the count', SW() == 0x5AA5, hex(SW()))
 tables(tgen=1.0, tfoff=7000.0); sw_reset(); taps(3)

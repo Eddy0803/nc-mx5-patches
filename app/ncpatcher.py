@@ -440,7 +440,19 @@ class App(tk.Tk):
                           'the clutch; lower it if the revs are late. Recommended 50-400 ms (NC Flash: 0-500).',
                   style='Hint.TLabel', wraplength=px(350)).grid(row=7, column=0, columnspan=2, sticky='w', padx=px(6), pady=(0, px(2)))
         self.rv_note = ttk.Label(g, text='', style='Hint.TLabel', wraplength=px(350)); self.rv_note.grid(row=8, column=0, columnspan=2, sticky='w', padx=px(6), pady=px(2))
-        lim = ttk.Frame(g); lim.grid(row=9, column=0, columnspan=2, sticky='we', padx=px(6), pady=(px(2), px(6)))
+        # deceleration gate: only blip on sporty (firm) braking, not gentle town driving
+        df = ttk.Frame(g); df.grid(row=9, column=0, columnspan=2, sticky='we', padx=px(6), pady=(px(4), 0))
+        self.rv_decel = tk.DoubleVar(value=core.RV.DEFAULTS['MINDEC'])
+        ttk.Label(df, text='Blip only above').pack(side='left', padx=(0, px(8)))
+        ttk.Label(df, text='0', style='Hint.TLabel').pack(side='left')
+        ttk.Scale(df, from_=0, to=self.DECEL_MAX, variable=self.rv_decel, orient='horizontal', length=px(130),
+                  command=self.decel_moved).pack(side='left', padx=px(4))
+        ttk.Label(df, text=f'{self.DECEL_MAX:.0f} km/h/s', style='Hint.TLabel').pack(side='left')
+        self.rv_decel_lbl = ttk.Label(df, text='', width=9); self.rv_decel_lbl.pack(side='left', padx=px(8))
+        ttk.Label(g, text='How hard you must be braking for a downshift blip, so it fires on sporty driving but not gentle '
+                          'town/city braking. 0 = blip on every braked downshift; higher needs firmer braking. Approximate - '
+                          'tune it on the car.', style='Hint.TLabel', wraplength=px(350)).grid(row=10, column=0, columnspan=2, sticky='w', padx=px(6), pady=(0, px(2)))
+        lim = ttk.Frame(g); lim.grid(row=11, column=0, columnspan=2, sticky='we', padx=px(6), pady=(px(2), px(6)))
         ttk.Button(lim, text='Why these limits?', command=lambda: LimitsDialog(self)).pack(side='left')
         ttk.Label(lim, text='Fine tuning is in NC Flash. Every setting has a hard limit in the ECU code.', style='Hint.TLabel',
                   wraplength=px(210)).pack(side='left', padx=px(8))
@@ -529,6 +541,8 @@ class App(tk.Tk):
                 self.cd_custom = cd
                 self.cd_moved(cd * core.RV.CALL_MS, user=False)
                 self.rv_cd_lbl.config(text=f'{round(cd * core.RV.CALL_MS):.0f} ms*')
+        md = rv.get('MINDEC', float('nan'))                           # km/h/s; NaN = older version without it -> default
+        self.decel_moved(core.RV.DEFAULTS['MINDEC'] if md != md else max(0.0, min(float(self.DECEL_MAX), md)))
         ov = dict(core.OV.DEFAULTS); ov.update({k: v for k, v in ((st or {}).get('ov') or {}).items() if v == v})
         self.ov_on.set(bool((st or {}).get('overrun'))); self.ov_en.set(ov['EN'] > 0)
         self.ov_str.set(ov['STR']); self.ov_str_lbl.config(text=f"{ov['STR']:.0f}%"); self.ov_dur.set(f"{ov['DUR']:g}")
@@ -671,6 +685,11 @@ class App(tk.Tk):
 
     # slider = the recommended range; NC Flash's table takes 0-500 ms (the code's own limits)
     CD_MIN_MS, CD_MAX_MS, CD_DEFAULT_MS = 50, 400, 150
+    DECEL_MAX = 20                                               # slider top, km/h/s (0 = blip on every braked downshift)
+
+    def decel_moved(self, v):
+        x = round(float(v)); self.rv_decel.set(x)
+        self.rv_decel_lbl.config(text='off (every)' if x == 0 else f'{x} km/h/s')
     cd_custom = None          # calls, when the file holds a value outside the slider's range (kept unless the slider moves)
 
     def cd_moved(self, v, user=True):
@@ -752,7 +771,8 @@ class App(tk.Tk):
             rv = None
             if self.rv_on.get():
                 rv = {'EN': 1.0 if self.rv_en.get() else 0.0, 'UPEN': 1.0 if self.rv_up.get() else 0.0, 'ASEN': 1.0 if self.rv_as.get() else 0.0,
-                      'TGEN': 1.0 if self.rv_sw.get() else 0.0, 'CDLY': self.cd_calls(), 'BRK': A['brake']}
+                      'TGEN': 1.0 if self.rv_sw.get() else 0.0, 'CDLY': self.cd_calls(), 'BRK': A['brake'],
+                      'MINDEC': max(0.0, min(float(self.DECEL_MAX), float(self.rv_decel.get())))}
             ov = None
             if self.ov_on.get():
                 try:

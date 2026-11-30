@@ -18,6 +18,7 @@ PATCH = {
     'Overheat Rev Limit - Limited RPM, min 3000 (custom patch)': 'Rev limit at and above the full temperature. Never below 3000 rpm.',
     # rev-match, upshift hold, anti-stall
     'Rev Match - Enable (custom patch)': 'Turns downshift rev-match on (1) or off (0). Clutch + brake: the throttle blips to the next gear down\'s revs.',
+    'Rev Match - Blip only above deceleration, km/h/s (custom patch)': 'How hard you must be braking (deceleration of the road speed) before a downshift blip, so it fires on sporty driving but not gentle town braking. 0 = blip on every braked downshift; higher needs firmer braking. Approximate - tune on the car.',
     'Rev Match - Max Output Pedal % (custom patch)': 'Most throttle rev-match or upshift hold may open (pedal %). The code never goes above 40%.',
     'Rev Match - Max Real Pedal % to Allow (custom patch)': 'Rev-match only acts with your foot (almost) off the pedal: real pedal at or below this.',
     'Rev Match - Min Speed (custom patch)': 'No rev-match below this speed.',

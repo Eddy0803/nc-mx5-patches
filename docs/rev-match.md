@@ -15,6 +15,14 @@ Every setting has a limit that the code enforces, so a wrong table value can't m
 - **Throttle:** virtual pedal = Gain × (target − RPM) − Damping × (RPM change since the last call). It's clamped between 0 and Max Output Pedal (**40% hard limit in code**), and the ECU uses max(your pedal, virtual pedal), so your foot always wins.
 - **Throttle-plausibility check:** relaxed **only while it's active**, the same way the factory does for cruise control.
 
+## Deceleration gate (sporty-only blip)
+So the blip fires when you're driving hard but not during gentle town or city braking, a downshift blip can be gated on how fast the car is slowing.
+
+- **Setting:** *Blip only above deceleration* (km/h/s), NC Flash table `FE37C` / NC Patcher slider. **Default 5.** `0` disables the gate, so it blips on every braked downshift (the old behaviour); raise it to need firmer braking.
+- **How it works:** every ECU call the patch takes the road speed (the ECU's own vehicle speed, from the front wheels) and tracks a smoothed rate of decrease in `FFFFAC6C`. A downshift blip is only allowed once that exceeds the threshold. It never affects upshift hold or anti-stall.
+- **Approximate.** The km/h/s figure assumes a nominal ECU call rate, so the number is a guide, not a calibrated reading — set the slider by feel on the car. Typical sporty braking is well above gentle coasting, so there's a wide window to pick from.
+- It only ever *withholds* a blip; it can't add throttle or change anything else.
+
 ## Clutch hold delay
 **Emulator-tested, not yet on a car.**
 

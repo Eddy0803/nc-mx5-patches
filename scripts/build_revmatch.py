@@ -50,15 +50,16 @@ TBL = {'EN': 0xFE300, 'MAXPCT': 0xFE304, 'PMAX': 0xFE308, 'VMIN': 0xFE30C, 'BRK'
        'UPEN': 0xFE340, 'UPOFS': 0xFE344,
        'ASEN': 0xFE350, 'ASRPM': 0xFE354, 'ASGAIN': 0xFE358, 'ASMAX': 0xFE35C, 'ASVMAX': 0xFE360,
        'TGEN': 0xFE364, 'TDEF': 0xFE368, 'TFON': 0xFE36C, 'TFOFF': 0xFE370, 'TWIN': 0xFE374, 'TFBT': 0xFE376,
-       'CDLY': 0xFE378}
+       'CDLY': 0xFE378, 'MINDEC': 0xFE37C}
 DEFAULTS = {'EN': 0.0, 'MAXPCT': 30.0, 'PMAX': 3.0, 'VMIN': 15.0, 'BRK': None, 'MAXT': 270,     # BRK: from the address set
             'GAIN': 0.03, 'DGAIN': 0.3, 'OFS': 100.0, 'MAXRPM': 6000.0,
             'K': None, 'UPEN': 0.0, 'UPOFS': 150.0,                                              # K: from the address set
             'ASEN': 0.0, 'ASRPM': 850.0, 'ASGAIN': 0.03, 'ASMAX': 10.0, 'ASVMAX': 20.0,
             'TGEN': 0.0, 'TDEF': 1.0, 'TFON': 2000.0, 'TFOFF': 1500.0, 'TWIN': 364, 'TFBT': 545,  # 2 s / 3 s at ~5.5 ms
-            'CDLY': 27}                                                                          # ~150 ms
+            'CDLY': 27,                                                                          # ~150 ms
+            'MINDEC': 5.0}        # min deceleration (km/h/s) for a downshift blip: sporty braking only; lower it (0 = every braked downshift)
 FLOATS = ('EN', 'MAXPCT', 'PMAX', 'VMIN', 'GAIN', 'DGAIN', 'OFS', 'MAXRPM', 'UPEN', 'UPOFS',
-          'ASEN', 'ASRPM', 'ASGAIN', 'ASMAX', 'ASVMAX', 'TGEN', 'TDEF', 'TFON', 'TFOFF')
+          'ASEN', 'ASRPM', 'ASGAIN', 'ASMAX', 'ASVMAX', 'TGEN', 'TDEF', 'TFON', 'TFOFF', 'MINDEC')
 WORDS = ('MAXT', 'TWIN', 'TFBT', 'CDLY')        # u16 (calls)
 SW_ON, SW_OFF, TAPS, SW_VMAX, CAP_FB_RPM, CAP_FB_T = 0x5AA5, 0xA55A, 3, 3.0, 4000.0, 1100
 # Clutch hold delay: the clutch must stay down this many calls (without coming up) before downshift rev-match or upshift
@@ -76,7 +77,7 @@ TC_CODE, TC_NEXT = 0xFE800, 0xFE3BC
 # list's copy routine is replaced by a short entry stub at ENTRY2 that loads pedal_in2 and then runs the same rev-match
 # code (same state and timers, so it runs from both task lists at LFJ1EE's rate). With traction control in front, TC's
 # second entry (TC_ENTRY2) calls it through TC_NEXT2.
-ENTRY2 = 0xFE7C0
+ENTRY2 = 0xFE3C0        # second-entry stub lives in the free gap after TC's tables (FE3C0-FE3FF), so the main routine gets all of FE400-FE800
 TC_ENTRY2, TC_NEXT2 = 0xFE9C0, 0xFE3B8
 # Anti-stall (runs whenever rev-match is not active): speed <= ASVMAX, rpm > 300 (running, not cranking),
 # rpm < ASRPM -> virtual pedal = ASGAIN*(ASRPM - rpm), clamped to min(ASMAX, 20); out = max(real, it).
@@ -84,7 +85,13 @@ TC_ENTRY2, TC_NEXT2 = 0xFE9C0, 0xFE3B8
 #                                 brake OFF -> upshift  : target gear = remembered gear + 1, offset UPOFS (needs UPEN > 0)
 CAP_PCT, CAP_T, GEAR_TOL = 40.0, 600, 0.08
 RAM_STATE, RAM_FLAG = 0xFFFFAC10, 0xFFFFAC12
-RAM_SW = 0xFFFFAC50    # switch + clutch-delay state (was AC18-AC21 up to 0.9.23: romdrop uses those bytes)
+# AC50-57 is traction control's PID RAM (build_tc.py), so the switch block moved to AC5C-65 to avoid clobbering it.
+# AC68-6F holds the deceleration estimate. romdrop uses AC08-0B / AC18-21; none of AC5C-6F is touched by stock or romdrop.
+RAM_SW = 0xFFFFAC5C          # switch + clutch-delay state (AC5C switch, AC5E taps, AC5F last, AC60 window, AC62 conf, AC64 delay)
+RAM_DECV = 0xFFFFAC68        # f32 previous vehicle speed (for the deceleration estimate)
+RAM_DECEL = 0xFFFFAC6C       # f32 smoothed deceleration, km/h/s (exponential moving average)
+DECEL_RATE = 182.0           # task calls per second (~5.5 ms); the km/h/s figure is nominal - tune the slider on the car
+DECEL_ALPHA = 1.0 / 16       # EMA smoothing (~90 ms time constant)
 # every calibration-specific address comes from an address set (scripts/addrs.py; LFJ1EE built in)
 
 
@@ -99,7 +106,7 @@ def dual(A):
 def assemble2(A):
     """entry stub for the second task list (two-path software): fr3 = pedal_in2, then the shared rev-match code"""
     code, labels = _assemble(A)
-    assert CODE + len(code) <= ENTRY2, 'rev-match code overlaps its second entry'
+    assert CODE + len(code) <= CODE_END, 'rev-match code too big for its region'
     a = Asm(ENTRY2); W = a.w
     a.labels['AFTERAPP'] = labels['AFTERAPP']
     ovr = A.get('pedal_override')
@@ -112,7 +119,7 @@ def assemble2(A):
     P = lambda v: struct.pack('>I', v)
     a.pool([('P_STATE', P(RAM_STATE)), ('P_APPIN2', P(A['pedal_in2']))] + ([('P_OVR', P(ovr)), ('P_FACT2', P(A['pedal_copy2']))] if ovr else []))
     stub = a.assemble()
-    assert ENTRY2 + len(stub) <= CODE_END, hex(ENTRY2 + len(stub))
+    assert ENTRY2 + len(stub) <= CODE, 'second-entry stub overflows into the main code'
     return stub
 
 
@@ -130,7 +137,14 @@ def _assemble(A=None):
     a.L('AFTERAPP')                                   # (second entry joins here with its own fr3)
     a.lit('movl', 1, 'P_RPM'); W(0xF418)              # fr4 = rpm
     a.lit('movl', 1, 'P_VSS'); W(0xF518)              # fr5 = speed
-    a.lit('movl', 2, 'P_SW')                          # r2 = switch state block (AC50) for this part
+    # ---- deceleration estimate (every call): decel_ema += alpha*((prev - speed)*rate - decel_ema); prev = speed
+    a.lit('movl', 1, 'P_DECV'); W(0xF018)             # r1 = &prev_speed ; fr0 = prev_speed
+    W(0xF051); W(0xF15A)                              # fr0 = prev - speed (+ve decelerating) ; prev_speed = speed
+    a.lit('mova', 0, 'C_DRATE'); W(0xF108); W(0xF012) # fr1 = rate ; fr0 *= rate -> instantaneous km/h/s
+    a.lit('movl', 1, 'P_DECEL'); W(0xF118); W(0xF011) # r1 = &decel ; fr1 = decel_ema ; fr0 = inst - ema
+    a.lit('mova', 0, 'C_DALPHA'); W(0xF208); W(0xF022)  # fr2 = alpha ; fr0 *= alpha
+    W(0xF100); W(0xF11A)                              # fr1 = ema + delta ; decel_ema = fr1
+    a.lit('movl', 2, 'P_SW')                          # r2 = switch state block for this part
     # ---- on/off switch for downshift rev-match: state word valid? else set it from SwDefault
     W(0x8520); W(0x600D)                              # r0 = switch word (u16)
     a.lit('movl', 1, 'P_SWON'); W(0x3010); a.br('bt', 'SWOK')
@@ -215,6 +229,11 @@ def _assemble(A=None):
     a.L('BRK')
     a.lit('movl', 1, 'P_SW'); W(0x6011); W(0x600D); a.lit('movl', 1, 'P_SWON'); W(0x3010); a.br('bf', 'NA1')   # switched off -> no downshift
     W(0xE301)                                         # r3 = 1 (downshift)
+    # downshift blip only under enough deceleration (sporty braking); MinDecel <= 0 disables the gate (blip always)
+    a.lit('movl', 1, 'P_MINDEC'); W(0xF018)           # fr0 = MinDecel
+    W(0xF28D); W(0xF025); a.br('bf', 'COMMON')        # fldi0 fr2 ; T = MinDecel > 0 ; <= 0 -> gate off
+    a.lit('movl', 1, 'P_DECEL'); W(0xF118)            # fr1 = decel_ema
+    W(0xF015); a.br('bt', 'NA1')                      # T = MinDecel > decel -> below threshold -> no blip
     a.L('COMMON')
     a.lit('movl', 1, 'P_PMAX'); W(0xF018); W(0xF305); a.br('bt', 'NA1')   # real pedal > max -> no
     a.lit('movl', 1, 'P_VMIN'); W(0xF018); W(0xF055); a.br('bt', 'NA1')   # min > speed -> no
@@ -280,7 +299,9 @@ def _assemble(A=None):
             ('C_ASCAP', F(CAP_AS)), ('P_SWON', P(SW_ON)), ('P_SWOFF', P(SW_OFF)), ('P_TDEF', P(TBL['TDEF'])),
             ('P_TGEN', P(TBL['TGEN'])), ('C_SWV', F(SW_VMAX)), ('P_TWIN', P(TBL['TWIN'])), ('P_TFBT', P(TBL['TFBT'])),
             ('P_CAPFB', P(CAP_FB_T)), ('P_TFON', P(TBL['TFON'])), ('P_TFOFF', P(TBL['TFOFF'])),
-            ('C_FBCAP', F(CAP_FB_RPM)), ('P_CDLY', P(TBL['CDLY'])), ('P_SW', P(RAM_SW))] +([('P_OVR', P(ovr)), ('P_FACT', P(A['pedal_copy']))] if ovr else []))
+            ('C_FBCAP', F(CAP_FB_RPM)), ('P_CDLY', P(TBL['CDLY'])), ('P_SW', P(RAM_SW)),
+            ('P_DECV', P(RAM_DECV)), ('P_DECEL', P(RAM_DECEL)), ('P_MINDEC', P(TBL['MINDEC'])),
+            ('C_DRATE', F(DECEL_RATE)), ('C_DALPHA', F(DECEL_ALPHA))] +([('P_OVR', P(ovr)), ('P_FACT', P(A['pedal_copy']))] if ovr else []))
     code = a.assemble()
     assert CODE + len(code) <= CODE_END, hex(CODE + len(code))
     return code, dict(a.labels)
@@ -346,7 +367,9 @@ def install(rom, table_values=None, keep_common=True, A=None):
     rom[CODE:CODE_END] = b'\xFF' * (CODE_END - CODE)   # remove any older rev-match code
     write_tables(rom, vals)
     rom[CODE:CODE + len(code)] = code
-    if two: rom[ENTRY2:ENTRY2 + len(stub)] = stub
+    if two:
+        rom[ENTRY2:CODE] = b'\xFF' * (CODE - ENTRY2)   # clear the second-entry gap (free; TC tables end at 0xFE3BF)
+        rom[ENTRY2:ENTRY2 + len(stub)] = stub
     if via_tc:
         rom[TC_NEXT:TC_NEXT + 4] = struct.pack('>I', CODE)
         if two: rom[TC_NEXT2:TC_NEXT2 + 4] = struct.pack('>I', ENTRY2)
