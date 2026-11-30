@@ -1118,14 +1118,20 @@ class App(tk.Tk):
         r = ECU.analyse(nones, self.snaps['brake'], self.snaps['clutch'], rom)
         self.found = {}; summary = []
         for k in ('brake', 'clutch'):
-            top = r[k][:5]
+            cands = r[k]
+            top = cands[:5]
             exp = self.A3.get(k) if self.A3 else None
-            self.log_to(self.log3, f'{k.upper()}: {len(r[k])} candidate bytes. Best:')
+            rank = next((i for i, t in enumerate(cands) if t[1] == exp), None)   # where this calibration's usual address landed
+            self.log_to(self.log3, f'{k.upper()}: {len(cands)} candidate bytes. Best:')
             for score, a, x, y, refs in top:
                 self.log_to(self.log3, f'   0x{a:08X}  {x} -> {y}   read by the code in {refs} places' + ('   <== expected' if a == exp else ''))
-            if exp is not None and any(t[1] == exp for t in top):
-                self.found[k] = exp                                  # the calibration's usual address switched: confirmed
-                summary.append(f'{k.capitalize()}: 0x{exp:08X} - the usual {self.ecu_cal} address, confirmed on your car.')
+            if rank is not None and rank >= len(top):                           # the usual address switched too, just ranked lower
+                _, a, x, y, refs = cands[rank]
+                self.log_to(self.log3, f'   0x{a:08X}  {x} -> {y}   read by the code in {refs} places   <== expected (ranked #{rank + 1} of {len(cands)})')
+            if rank is not None:                                                # the calibration's usual address switched: confirmed
+                self.found[k] = exp
+                extra = '' if rank < len(top) else ' (found further down the list - drop your ECU file in tab 2 before Analyse to rank it higher)'
+                summary.append(f'{k.capitalize()}: 0x{exp:08X} - the usual {self.ecu_cal} address, confirmed on your car.' + extra)
             elif top:
                 self.found[k] = top[0][1]
                 summary.append(f'{k.capitalize()}: 0x{top[0][1]:08X}' + (f' - NOT the usual {self.ecu_cal} address 0x{exp:08X}. '
