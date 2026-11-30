@@ -57,7 +57,7 @@ DEFAULTS = {'EN': 0.0, 'MAXPCT': 30.0, 'PMAX': 3.0, 'VMIN': 15.0, 'BRK': None, '
             'ASEN': 0.0, 'ASRPM': 850.0, 'ASGAIN': 0.03, 'ASMAX': 10.0, 'ASVMAX': 20.0,
             'TGEN': 0.0, 'TDEF': 1.0, 'TFON': 2000.0, 'TFOFF': 1500.0, 'TWIN': 364, 'TFBT': 545,  # 2 s / 3 s at ~5.5 ms
             'CDLY': 27,                                                                          # ~150 ms
-            'MINDEC': 5.0}        # min deceleration (km/h/s) for a downshift blip: sporty braking only; lower it (0 = every braked downshift)
+            'MINDEC': 12.0}       # min deceleration (km/h/s) for a downshift blip: sporty braking only; lower it (0 = every braked downshift)
 FLOATS = ('EN', 'MAXPCT', 'PMAX', 'VMIN', 'GAIN', 'DGAIN', 'OFS', 'MAXRPM', 'UPEN', 'UPOFS',
           'ASEN', 'ASRPM', 'ASGAIN', 'ASMAX', 'ASVMAX', 'TGEN', 'TDEF', 'TFON', 'TFOFF', 'MINDEC')
 WORDS = ('MAXT', 'TWIN', 'TFBT', 'CDLY')        # u16 (calls)
