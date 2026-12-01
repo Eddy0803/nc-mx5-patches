@@ -80,6 +80,7 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
    | Rev-match | rev-match, upshift hold, anti-stall and the downshift on/off switch, each on or off; a slider for the clutch hold delay (recommended 50–400 ms: how long the clutch must be down before the throttle opens) |
    | Overrun crackle | on or off, Strength (spark: mild to aggressive slider), duration after lift-off, fuel during the burst (lambda 0.80–1.20 at each of the 4 RPM points, with a **Ford defaults** button), **Sport mode only** (needs the TCS byte from tab 1; see [overrun.md](overrun.md#sport-mode-tcs-button)) |
    | Traction control | on or off, **Slip allowed** (km/h, plus % of speed: how much faster a rear wheel may turn than the front on its side; raise it if it cuts too early), only above a pedal %. Needs the ignition cut (it cuts spark through it). See [traction-control.md](traction-control.md) |
+   | OBD live data | no settings: the ECU also answers extra OBD-II PIDs with the four wheel speeds and the patches' live states, so tab 4 and an OpenPort can log them while you drive. Only adds answers; never changes how the engine runs. See [obd-live-data.md](obd-live-data.md) |
 
    Fine tuning (gains, offsets, gearing, overrun limits) is done in NC Flash. See [overrun.md](overrun.md) before turning the crackle on.
 
@@ -138,17 +139,15 @@ Edit any table in the ECU file loaded in tab 2.
 - **Saving:** **Save edited file...** writes a new file (never over the original). The edits are in the same file tab 2 patches, so **Save patched file** in tab 2 includes them too. Flash with NC Flash, which recalculates the checksums.
 
 ## Tab 4: Datalog
-Logs from the car through the connection made in tab 1. Read-only.
-- **Calibrations NC Patcher knows (85):** reads the ECU's RAM: RPM, speed, pedal, throttle request, coolant, clutch, brake, the **four wheel speeds**, and the patches' states (rev-match / anti-stall acting, TC level and dropped sparks, overrun burst).
-- **Any NC ECU** (other calibrations, automatics, or ECUs that refuse memory reads): standard **OBD-II** values the ECU says it supports (RPM, speed, coolant, intake air, throttle, pedal, load, timing, fuel trims, MAF, battery voltage, lambda). Tick **Standard OBD-II only** to use these on any car.
+Logs from the car through the connection made in tab 1, **with the engine running**. Read-only, OBD-II (mode $01) only: the NC refuses memory (RAM) reads once the engine runs, so nothing is read by address.
+- **Standard OBD-II**, any NC ECU: the values the ECU says it supports (RPM, speed, coolant, intake air, throttle, pedal, load, timing, fuel trims, MAF, battery voltage, lambda).
+- **With the OBD live data patch** flashed (tab 2), also: the **four wheel speeds**, **overrun crackling** (on/off) and **armed**, **auto-blip allowed** (the rev-match deceleration gate is open), the **deceleration** in km/h/s (compare it with the blip slider in tab 2), and the **TC level**. The app checks for the patch when you start, and leaves out the states of patches that aren't installed. See [obd-live-data.md](obd-live-data.md).
 - **Start logging...** asks for a CSV file name (or tick **Watch only**) and shows live values and a 20-second graph. The CSV has one row per sample (time in seconds, then every channel). The rate depends on the interface, typically 5–15 samples per second.
-- **OpenPort SD-card file (logcfg.txt)...** writes the configuration for the **Tactrix OpenPort 2.0's standalone logging**, with exactly the channels you pick. Copy it to the root of the cable's microSD card, named `logcfg.txt`; with the ignition on, it logs to the card by itself, no laptop. Tick what you want, in four groups:
-  - **Engine (RAM):** RPM, speed, pedal, throttle request, coolant, clutch, brake.
-  - **Wheel speeds (ABS):** all four.
-  - **Patches:** rev-match / anti-stall acting, remembered gear, hold time left, the downshift on/off switch, the clutch-hold delay counter, TC level, dropped sparks and lockout, overrun burst, time left, retard and sport mode, and the TCS byte if you've found it.
-  - **Standard OBD-II:** works on any NC ECU.
+- **OpenPort SD-card file (logcfg.txt)...** writes the configuration for the **Tactrix OpenPort 2.0's standalone logging**, with exactly the channels you pick. Copy it to the root of the cable's microSD card, named `logcfg.txt`; with the ignition on, it logs to the card by itself, no laptop. Two groups:
+  - **Standard OBD-II:** works on any NC ECU. While connected, only the values your ECU supports are offered, because an unsupported one can stop the logging.
+  - **OBD live data patch (PIDs F1-F9):** wheel speeds and patch states. Ticked by default when the car answers them (connected) or the file in tab 2 has the patch; greyed out if the connected ECU doesn't have it. With neither, they're offered but unticked: tick them only if the patch is flashed.
 
-  At the top, choose the **Calibration** (filled in from your file in tab 2 or the car in tab 1) and the ECU's **Memory read format**. That's filled in once you've connected in tab 1 with 0.9.33 or later, and shown as "learned from your car"; otherwise it's A4S2, the usual one. So the file can be made without the car connected. If the OpenPort logs nothing with RAM channels, connect once in tab 1 and make the file again. RAM channels (mode $23) can be mixed with OBD-II values (mode $01) in one file. While connected, only the OBD-II values your ECU supports are offered, because an unsupported one can stop the logging. **Defaults**, **All** and **None** set the ticks; fewer channels give more samples per second. **Not yet tried on a car:** check a log appears and the values look right.
+  **Defaults**, **All** and **None** set the ticks; fewer channels give more samples per second. **Not yet tried on a car:** check a log appears and the values look right.
 
 ## How it reads memory (and why it's beta)
 The NC's "read memory by address" request format isn't publicly documented. On connecting, the app **tries a few standard encodings** and keeps the one that returns the calibration ID out of ROM, so it checks itself. If every read is refused, it tries a standard (non-programming) diagnostic session once. This has been **confirmed working on a car** (LFJ1EE). If it can't connect on yours, the log shows each format's reply; please open an issue with it.

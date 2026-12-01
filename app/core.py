@@ -18,6 +18,7 @@ IG = _load('scripts/build_igncut.py', 'build_igncut')
 RV = _load('scripts/build_revmatch.py', 'build_revmatch')
 OV = _load('scripts/build_overrun.py', 'build_overrun')
 TC = _load('scripts/build_tc.py', 'build_tc')
+OB = _load('scripts/build_obdpid.py', 'build_obdpid')
 PORT = _load('tools/port.py', 'port')
 DEFS = _load('tools/add_definitions.py', 'add_definitions')
 CODE_RV = RV.CODE
@@ -44,7 +45,8 @@ def guess_cal(rom):
 
 def state(rom, A):
     """which patches are installed and their current settings"""
-    st = {'igncut': False, 'revmatch': False, 'overrun': False, 'tc': False, 'ig': {}, 'rv': {}, 'ov': {}, 'tcv': {}}
+    st = {'igncut': False, 'revmatch': False, 'overrun': False, 'tc': False, 'ig': {}, 'rv': {}, 'ov': {}, 'tcv': {},
+          'obdpid': OB.installed(rom)}
     try:
         if bytes(rom[A['dwell_site']:A['dwell_site'] + 26]) == AD.dwell_hook(A):
             st['igncut'] = True
@@ -98,8 +100,14 @@ def tc_available(A):
     return TC.available(A)
 
 
-def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None):
-    """igncut / revmatch / overrun / tc: dict of table values (None = leave that patch alone). Returns notes.
+def obdpid_available(rom, A):
+    """the OBD live data PIDs: needs the wheel-speed address and a mode $01 handler NC Patcher recognises"""
+    return OB.available(rom, A)
+
+
+def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, obd=None):
+    """igncut / revmatch / overrun / tc: dict of table values (None = leave that patch alone). obd: True = install /
+    refresh the OBD live data PIDs (None = leave alone). Returns notes.
     Traction control drops sparks and pulls timing through the ignition cut, so it needs that installed (now or already)."""
     notes = []
     if igncut is not None:
@@ -126,6 +134,9 @@ def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None):
         if not state(rom, A)['igncut']:
             raise ValueError('traction control needs the ignition cut (it drops sparks and pulls timing through it): tick the ignition cut too')
         notes += TC.install(rom, tc, A=A)
+    if obd:
+        if not obdpid_available(rom, A): raise ValueError(f"OBD live data is not available for {A['cal']}")
+        notes += OB.install(rom, A)
     return notes
 
 
@@ -250,13 +261,41 @@ OBD_LOGCFG = [  # standard mode $01 (any NC ECU); the ECU must support a PID or 
     ('Commanded lambda', 0x44, 16, 'x,32768,/', False), ('Lambda front O2', 0x34, 32, 'x,65536,/,32768,/', False)]
 
 
+# the OBD live data patch's PIDs (scripts/build_obdpid.py), answered with the engine running:
+# (pid, name, reply bytes, scalingrpn for the OpenPort, kind, needs this bit of PID FA's installed-patches mask, on by default)
+PATCH_LOG = [
+    (0xF5, 'Front left km/h', 2, 'x,10000,-,100,/', 'wheel', 0, True),
+    (0xF6, 'Front right km/h', 2, 'x,10000,-,100,/', 'wheel', 0, True),
+    (0xF7, 'Rear left km/h', 2, 'x,10000,-,100,/', 'wheel', 0, True),
+    (0xF8, 'Rear right km/h', 2, 'x,10000,-,100,/', 'wheel', 0, True),
+    (0xF1, 'Overrun crackling', 1, 'x', 'flag', 4, True),
+    (0xF2, 'Overrun armed', 1, 'x', 'flag', 4, False),
+    (0xF3, 'Auto-blip allowed', 1, 'x', 'flag', 1, True),
+    (0xF4, 'Decel km/h/s', 1, 'x', 'num', 1, True),
+    (0xF9, 'TC level %', 1, 'x,100,*,255,/', 'pct', 2, True)]
+PATCH_GROUP = 'OBD live data patch (PIDs F1-F9)'
+PATCH_LEN = {p: n for p, _, n, _, _, _, _ in PATCH_LOG}
+PATCH_LEN[OB.PID_LAST] = 1                                  # FA: which patches are installed
+
+
+def decode_patch(kind, b):
+    """one patch PID's reply bytes -> value ('' for a wheel speed the ABS unit marks invalid)"""
+    if kind == 'wheel':
+        v = AD.wheel_kmh(int.from_bytes(b[:2], 'big')); return '' if v is None else round(v, 2)
+    if kind == 'flag': return 1 if b[0] else 0
+    if kind == 'pct': return round(b[0] * 100 / 255)
+    return b[0]
+
+
 def log_catalog(A=None, tcs=None):
-    """standard OBD-II channels (mode $01) a logcfg.txt can hold - these log while driving on any NC ECU.
-    RAM (memory, mode $23) logging was removed: the NC only allows memory reads with the engine OFF, so RAM values -
-    engine values, wheel speeds and the patches' own states - can't be logged while driving.
+    """mode $01 channels a logcfg.txt can hold - these log while driving: the standard OBD-II ones (any NC ECU) and the
+    OBD live data patch's PIDs (wheel speeds and the patches' states; patch=True, need = its bit in PID FA's mask).
+    RAM (memory, mode $23) logging was removed: the NC only allows memory reads with the engine OFF.
     -> [dict(group, name, mode, id, bits, float, rpn, default)]"""
-    return [dict(group='Standard OBD-II (any NC ECU)', name=name, mode=0x01, id=pid, bits=bits, float=False, rpn=rpn, default=d)
-            for name, pid, bits, rpn, d in OBD_LOGCFG]
+    return ([dict(group='Standard OBD-II (any NC ECU)', name=name, mode=0x01, id=pid, bits=bits, float=False, rpn=rpn, default=d,
+                  patch=False, need=0) for name, pid, bits, rpn, d in OBD_LOGCFG]
+            + [dict(group=PATCH_GROUP, name=name, mode=0x01, id=pid, bits=8 * n, float=False, rpn=rpn, default=d, patch=True, need=need)
+               for pid, name, n, rpn, kind, need, d in PATCH_LOG])
 
 
 def logcfg_custom_text(cal, picked, fmt=None, skip=0):

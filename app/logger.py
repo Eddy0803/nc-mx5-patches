@@ -1,5 +1,6 @@
-"""Tab 4: datalog through the J2534 connection made in tab 1 (any J2534 interface: Tactrix OpenPort 2.0, OBDX, ...).
-Read-only: it reads RAM by address, the same way as tab 1's live values. Live values, a scrolling graph, and a CSV log."""
+"""Datalog tab: through the J2534 connection made in tab 1 (any J2534 interface: Tactrix OpenPort 2.0, OBDX, ...).
+Read-only, OBD-II mode $01 only (works with the engine running): the standard PIDs, plus the wheel speeds and patch
+states when the ECU has the OBD live data patch (scripts/build_obdpid.py). Live values, a scrolling graph, a CSV log."""
 import csv, os, struct, threading, time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -28,6 +29,33 @@ def obd_channels(obd):
     return [(ECU.OBD_PIDS[p][0], p, 'obd') for p in obd.supported()]
 
 
+def probe_patch(pt):
+    """the OBD live data patch's installed-patches mask (PID FA), or None if the ECU doesn't have the patch"""
+    r = pt.request(bytes([0x01, core.OB.PID_LAST]))
+    return r[2] if r and len(r) >= 3 and r[0] == 0x41 and r[1] == core.OB.PID_LAST else None
+
+
+def patch_channels(mask):
+    """(name, pid, 'patch') for the OBD live data PIDs worth logging on this ECU (a patch that isn't installed is left out)"""
+    return [(name, pid, 'patch') for pid, name, n, rpn, kind, need, d in core.PATCH_LOG if not need or mask & need]
+
+
+PATCH_KIND = {pid: kind for pid, _, _, _, kind, _, _ in core.PATCH_LOG}
+FLAGS = {name for _, name, _, _, kind, _, _ in core.PATCH_LOG if kind == 'flag'}
+
+
+def read_patch(pt, pids):
+    """the OBD live data PIDs, up to 6 per mode $01 request (the most the ECU takes) -> {pid: reply bytes}"""
+    out = {}
+    for i in range(0, len(pids), 6):
+        r = pt.request(bytes([0x01] + list(pids[i:i + 6])))
+        if not r or r[0] != 0x41: raise RuntimeError('OBD live data: no valid reply')
+        j = 1
+        while j < len(r) and r[j] in core.PATCH_LEN:
+            n = core.PATCH_LEN[r[j]]; out[r[j]] = bytes(r[j + 1:j + 1 + n]); j += 1 + n
+    return out
+
+
 SIZE = {'f32': 4, 'u8': 1, 'magic5A': 1, 'wheel': 8, 'pct255': 1}
 
 
@@ -51,8 +79,13 @@ def read_row(ecu, ch, obd=None, blk=None):
             if s <= addr and addr + n <= s + len(data): return data[addr - s:addr - s + n]
         return ecu.read(addr, n)
     row = {}
+    pids = [addr for _, addr, kind in ch if kind == 'patch']
+    pr = read_patch(obd.pt, pids) if pids else {}
     for name, addr, kind in ch:
         if kind == 'obd': row[name] = round(obd.read(addr), 3); continue
+        if kind == 'patch':
+            b = pr.get(addr); row[name] = core.decode_patch(PATCH_KIND[addr], b) if b and len(b) == core.PATCH_LEN[addr] else ''
+            continue
         if kind == 'f32': row[name] = round(struct.unpack('>f', get(addr, 4))[0], 3)
         elif kind == 'u8': row[name] = 1 if get(addr, 1)[0] == 1 else 0
         elif kind == 'magic5A': row[name] = 1 if get(addr, 1)[0] == 0x5A else 0
@@ -83,9 +116,11 @@ class LoggerTab:
         leg = ttk.Frame(frame); leg.pack(fill='x', padx=px(8), pady=(0, px(6)))
         for name, mx, col in GRAPH:
             tk.Label(leg, text=f'■ {name} (0-{mx})', fg=col, bg=T.BG).pack(side='left', padx=(0, px(14)))
-        ttk.Label(frame, text='Logs standard OBD-II values over the car connection (engine running is fine); it never writes '
-                              'to the ECU. The CSV has one row per sample (time in seconds, then every channel) and opens in '
-                              'Excel or any log viewer. The sample rate depends on the interface (about 5-15 per second).',
+        ttk.Label(frame, text='Logs OBD-II values over the car connection (engine running is fine); it never writes to the ECU. '
+                              'With the OBD live data patch (tab 2) flashed it also logs the four wheel speeds, overrun on/armed, '
+                              'whether an auto-blip is allowed, the deceleration and the TC level. The CSV has one row per sample '
+                              '(time in seconds, then every channel) and opens in Excel or any log viewer. The sample rate depends '
+                              'on the interface (about 5-15 per second).',
                   style='Hint.TLabel', wraplength=px(880)).pack(anchor='w', padx=px(8), pady=(0, px(6)))
 
     def make_logcfg(self):
@@ -108,11 +143,16 @@ class LoggerTab:
             messagebox.showinfo('NC Patcher', 'Connect to the car in tab 1 first (any J2534 interface, e.g. Tactrix OpenPort 2.0).'); return
         import ecu as ECU
         self.obd = ECU.Obd(app.pt)
-        # Standard OBD-II only: RAM (memory, mode $23) reads need the engine OFF on the NC, so they can't be logged while
-        # driving. Engine values come from OBD-II PIDs instead; the patches' own RAM states can't be logged this way.
+        # OBD-II only: RAM (memory, mode $23) reads need the engine OFF on the NC, so they can't be logged while driving.
+        # Engine values come from standard PIDs; wheel speeds and the patches' states from the OBD live data patch's PIDs.
         self.blk = None
-        with app.lock: self.ch = obd_channels(self.obd)
+        with app.lock:
+            self.ch = obd_channels(self.obd)
+            mask = probe_patch(app.pt)
+        if mask is not None: self.ch += patch_channels(mask)
         if not self.ch: messagebox.showerror('NC Patcher', 'The ECU didn\'t list any standard OBD-II values.'); return
+        app.log_to(app.log3, 'Datalog: ' + ('OBD live data patch found - logging wheel speeds and the patches\' states too.'
+                                            if mask is not None else 'no OBD live data patch on this ECU - standard OBD-II values only.'))
         cal = app.ecu_cal or 'NC'
         A = {'cal': cal}
         names = [n for n, _, k in self.ch if k != 'wheel'] + ([*WHEELS] if any(k == 'wheel' for _, _, k in self.ch) else [])
@@ -158,7 +198,7 @@ class LoggerTab:
         if row:
             for n, l in self.lbls.items():
                 v = row.get(n, '')
-                l.config(text=('on' if v == 1 else 'off') if n in ('Clutch', 'Brake', 'Rev-match / anti-stall acting', 'TC dropping spark', 'Overrun burst')
+                l.config(text=('on' if v == 1 else 'off') if n in FLAGS
                          else (f'{v:.0f}' if isinstance(v, float) and abs(v) >= 100 else f'{v}'))
             rate = self.n / max(0.1, time.monotonic() - self.t0)
             self.stat.config(text=f'{"Logging" if self.path else "Watching"}: {self.n} samples, {rate:.1f} per second')
@@ -178,19 +218,33 @@ class LoggerTab:
 
 
 class LogcfgDialog(tk.Toplevel):
-    """tick which standard OBD-II values to log -> logcfg.txt for the OpenPort's microSD card. Works without the car
-    connected; when connected, only the PIDs the ECU reports as supported are offered."""
+    """tick which OBD-II values to log -> logcfg.txt for the OpenPort's microSD card. Works without the car connected;
+    when connected, only the PIDs the ECU reports as supported (and the OBD live data PIDs if it answers them) are offered."""
 
     def __init__(self, app, px):
         super().__init__(app); self.app, self.px = app, px
         self.title('OpenPort SD-card logging - choose what to log'); self.transient(app); self.configure(bg=app.cget('bg'))
         self.sup = None
+        self.pmask, self.pknown = None, False                  # OBD live data patch: its installed-patches mask, and whether we know
         if app.pt:                                             # connected: only offer the OBD-II PIDs this ECU supports
             try:
                 import ecu as ECU
                 with app.lock: self.sup = set(ECU.Obd(app.pt).supported())
             except Exception:
                 self.sup = None
+            try:
+                with app.lock: self.pmask = probe_patch(app.pt)
+                self.pknown = True
+            except Exception:
+                pass
+        elif getattr(app, 'rom', None) and getattr(app, 'A', None):   # not connected: the file in tab 2 (if it has the patch)
+            try:
+                st = core.state(app.rom, app.A)
+                if st['obdpid']:
+                    self.pmask = (1 if st['revmatch'] else 0) | (2 if st['tc'] else 0) | (4 if st['overrun'] else 0) | (8 if st['igncut'] else 0)
+                    self.pknown = True
+            except Exception:
+                pass
         self.note = ttk.Label(self, text='', wraplength=px(740), style='Hint.TLabel'); self.note.pack(anchor='w', padx=px(10), pady=(px(10), px(6)))
         self.body = ttk.Frame(self); self.body.pack(fill='both', expand=True, padx=px(10))
         bar = ttk.Frame(self); bar.pack(fill='x', padx=px(10), pady=px(10))
@@ -205,29 +259,43 @@ class LogcfgDialog(tk.Toplevel):
         px = self.px
         self.A = None; self.cal = self.app.ecu_cal or 'NC'; self.rf = None   # standard OBD-II only (no memory reads while driving)
         self.cat = core.log_catalog()
-        self.note.config(text='Standard OBD-II values, logged by the OpenPort 2.0 from its microSD card while you drive '
-                              '(engine running). ' + ('Only the values your ECU says it supports are offered. ' if self.sup is not None
-                              else 'Not connected: an OBD-II value your ECU doesn\'t support can stop the logging, so only the common '
-                              'ones are ticked. ') + 'Fewer channels give more samples per second. (The ECU\'s memory - engine RAM, '
-                              'wheel speeds and patch states - can only be read with the engine off, so it can\'t be logged here.)')
+        if self.pmask is not None:
+            pnote = ('Wheel speeds and patch states: your ECU has the OBD live data patch' +
+                     (' (checked on the car). ' if self.app.pt else ' (in the file in tab 2 - flash it first). '))
+        elif self.pknown:
+            pnote = ('Wheel speeds and patch states need the OBD live data patch (tab 2), which this ECU doesn\'t answer yet. ')
+        else:
+            pnote = ('Wheel speeds and patch states need the OBD live data patch (tab 2) on the car: tick them only if it is '
+                     'flashed - a value the ECU doesn\'t answer can stop the logging. ')
+        self.note.config(text='OBD-II values, logged by the OpenPort 2.0 from its microSD card while you drive (engine '
+                              'running). ' + ('Only the standard values your ECU says it supports are offered. ' if self.sup is not None
+                              else 'Not connected: a standard value your ECU doesn\'t support can stop the logging, so only the common '
+                              'ones are ticked. ') + pnote + 'Fewer channels give more samples per second.')
         for w in self.body.winfo_children(): w.destroy()
-        self.vars = []
-        col = ttk.Frame(self.body); col.pack(side='left', fill='both', expand=True, anchor='n')
-        f = ttk.LabelFrame(col, text='Standard OBD-II (any NC ECU)'); f.pack(fill='x', pady=px(4), anchor='n')
+        self.vars = []; frames = {}
         for c in self.cat:
-            usable = self.sup is None or c['id'] in self.sup
-            v = tk.BooleanVar(value=bool(c['default'] and usable))
-            ttk.Checkbutton(f, text=c['name'], variable=v, state='normal' if usable else 'disabled',
+            if c['group'] not in frames:
+                col = ttk.Frame(self.body); col.pack(side='left', fill='both', expand=True, anchor='n', padx=(0, px(10)))
+                frames[c['group']] = ttk.LabelFrame(col, text=c['group']); frames[c['group']].pack(fill='x', pady=px(4), anchor='n')
+            if c['patch']:
+                if self.pmask is not None: usable = not c['need'] or bool(self.pmask & c['need'])
+                else: usable = not self.pknown                 # known to be missing -> greyed out
+                dflt = bool(c['default'] and usable and self.pmask is not None)
+            else:
+                usable = self.sup is None or c['id'] in self.sup
+                dflt = bool(c['default'] and usable)
+            v = tk.BooleanVar(value=dflt)
+            ttk.Checkbutton(frames[c['group']], text=c['name'], variable=v, state='normal' if usable else 'disabled',
                             command=self.count).pack(anchor='w', padx=px(6))
-            self.vars.append((c, v, usable))
+            self.vars.append((c, v, usable, dflt))
         self.count()
 
     def set_all(self, how):
-        for c, v, ok in self.vars: v.set(bool(ok and (c['default'] if how == 'default' else how)))
+        for c, v, ok, dflt in self.vars: v.set(bool(ok and (dflt if how == 'default' else how)))
         self.count()
 
     def picked(self):
-        return [c for c, v, ok in self.vars if ok and v.get()]
+        return [c for c, v, ok, dflt in self.vars if ok and v.get()]
 
     def count(self):
         self.n_lbl.config(text=f'{len(self.picked())} channels selected')

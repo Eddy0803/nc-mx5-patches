@@ -40,7 +40,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '0.9.50 beta'
+VERSION = '0.9.51 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -164,7 +164,7 @@ class FeedbackDialog(tk.Toplevel):
             d['ECU file in tab 2'] = f'calibration {a.A["cal"]}' + (f', {gb["name"]}' if gb else '') + \
                                      ('' if a.A.get('verified_on_car') else ' (built-in port)')
             d['Patches ticked'] = ', '.join(n for n, v in (('ignition cut', a.ig_on), ('rev-match', a.rv_on), ('overrun', a.ov_on),
-                                                           ('traction control', a.tc_on))
+                                                           ('traction control', a.tc_on), ('OBD live data', a.ob_on))
                                             if v.get()) or 'none'
         elif a.rom:
             d['ECU file in tab 2'] = 'loaded, but not a calibration NC Patcher knows'
@@ -519,6 +519,17 @@ class App(tk.Tk):
                                 'down (and ~0.1 s after), below 5 km/h, 2000 rpm or the pedal setting. Raise "Slip %" if it acts too '
                                 'early; more settings in NC Flash. Needs the ignition cut. Not yet tested on a car.')
         self.tc_note.config(text=self.tc_note_default)
+        # OBD live data (extra mode $01 PIDs for datalogging while driving)
+        self.ob_on = tk.BooleanVar(value=False)
+        b = ttk.LabelFrame(t, text='OBD live data (for datalogging while driving)'); b.pack(fill='x', padx=px(8), pady=(0, px(6)))
+        self.ob_chk = ttk.Checkbutton(b, text='Install / keep this patch', variable=self.ob_on); self.ob_chk.grid(row=0, column=0, sticky='w', **PAD)
+        self.ob_note = ttk.Label(b, text='', style='Hint.TLabel', wraplength=px(800))
+        self.ob_note.grid(row=1, column=0, sticky='w', padx=px(6), pady=(0, px(6))); autowrap(self.ob_note, b)
+        self.ob_note_default = ('The ECU also answers a few extra OBD-II PIDs (F1-FA): the four wheel speeds, overrun on (crackling) '
+                                'and armed, whether an auto-blip is allowed (the deceleration gate) and the deceleration itself, and '
+                                'the traction-control level. Log them with the datalogger in tab 3 or an OpenPort from its microSD '
+                                'card - they work with the engine running. Only adds answers; it never changes how the engine runs.')
+        self.ob_note.config(text=self.ob_note_default)
         self.rom = None; self.rom_path = None; self.A = None; self.tcs_file = None
         self.saved_paths = []          # every file opened or saved this session (their names are removed from reports)
         self.set_defaults()
@@ -555,6 +566,7 @@ class App(tk.Tk):
             tcv['EN'] = cur['EN']
         self.tc_on.set(bool((st or {}).get('tc'))); self.tc_en.set(tcv['EN'] > 0)
         for k, v in self.tc_vars.items(): v.set(f'{tcv[k]:g}')
+        self.ob_on.set(bool((st or {}).get('obdpid')))
         self.fill_addresses(st)
         ok_list = lambda v: isinstance(v, list) and len(v) == 4 and all(x == x for x in v)
         ax = ov.get('LAX') if ok_list(ov.get('LAX')) else core.OV.ARR_DEFAULTS['LAX']
@@ -734,7 +746,7 @@ class App(tk.Tk):
         self.drop1.show(f'{name}\nCalibration {cal}' + (f' - {gb["name"]}' if gb else '') +
                         ('' if A.get('verified_on_car') else '  (ported - not yet proven on a car)'))
         inst = [n for n, k in (('ignition cut', 'igncut'), ('rev-match', 'revmatch'), ('overrun', 'overrun'),
-                               ('traction control', 'tc')) if st[k]]
+                               ('traction control', 'tc'), ('OBD live data', 'obdpid')) if st[k]]
         self.info1.config(text=('Already installed: ' + ', '.join(inst) + ' - current settings loaded below.') if inst
                           else 'No patches installed yet (a stock or tuned ROM).')
         self.set_defaults(st)
@@ -753,6 +765,11 @@ class App(tk.Tk):
         if not tc_ok: self.tc_on.set(False)
         self.tc_note.config(text=self.tc_note_default if tc_ok else 'Traction control is not available for this calibration: it '
                             'runs from the same place in the throttle software as rev-match (see docs/calibrations.md).')
+        ob_ok = core.obdpid_available(rom, A)
+        self.ob_chk.config(state='normal' if ob_ok else 'disabled')
+        if not ob_ok: self.ob_on.set(False)
+        self.ob_note.config(text=self.ob_note_default if ob_ok else 'OBD live data is not available for this calibration: its '
+                            'OBD-II code is laid out differently from the ones NC Patcher knows.')
         self.btn_save.config(state='normal'); self.btn_defs.config(state='normal')
         self.log_to(self.log1, f'Loaded {name}: {cal}.')
         self.editor.rom_loaded()
@@ -796,16 +813,17 @@ class App(tk.Tk):
                         raise ValueError(f'traction control: {dict(SLIPKMH="slip allowed (km/h)", SLIPPCT="slip allowed (% of speed)", PMIN="pedal")[k]} must be '
                                          f'{lo:g}-{hi:g} (got {val:g})')
                 tc['EN'] = 1.0 if self.tc_en.get() else 0.0
-            if ig is None and rv is None and ov is None and tc is None:
+            ob = True if self.ob_on.get() else None
+            if ig is None and rv is None and ov is None and tc is None and ob is None:
                 messagebox.showinfo(APP, 'Tick at least one patch.'); return
             rom = bytearray(self.rom)
-            notes = core.patch(rom, A, ig, rv, ov, tc)
+            notes = core.patch(rom, A, ig, rv, ov, tc, ob)
         except Exception as e:
             messagebox.showerror(APP, f'Could not patch this file:\n\n{e}'); return
         st = core.state(rom, A)
         tests = (['igncut_emu.py'] if ig is not None or st['igncut'] else []) + \
                 (['revemu.py'] if st['revmatch'] else []) + (['overrun_emu.py'] if st['overrun'] else []) + \
-                (['tc_emu.py'] if st['tc'] else [])
+                (['tc_emu.py'] if st['tc'] else []) + (['obdpid_emu.py'] if st['obdpid'] else [])
         self.log_to(self.log1, f'Addresses: clutch 0x{A["clutch"]:08X}, brake 0x{A["brake"]:08X}'
                                + (f', TCS 0x{tcs["TCSA"]:08X} (mask {tcs["TCSM"]:02X}, off {tcs["TCSV"]:02X})' if tcs else '') + '.')
         self.log_to(self.log1, 'Patched in memory: ' + '; '.join(notes) + '. Running the emulator tests...')

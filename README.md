@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Disclaimer:** Any changes made to your ECU or vehicle using these patches are the sole responsibility of the user.
 
-**Ignition-cut limiter · launch control · flat shift · rev-match · overrun crackle · traction control · table editor · datalogger** for the 2006–2015 Mazda MX-5 (NC).
+**Ignition-cut limiter · launch control · flat shift · rev-match · overrun crackle · traction control · OBD live data · table editor · datalogger** for the 2006–2015 Mazda MX-5 (NC).
 
 Extra ECU features for the 2006–2015 Mazda MX-5 (NC) manual, of the kind newer cars and aftermarket ECUs have. They patch the factory ECU software directly, so they work on a **stock** ROM. Everything is set with tables in NC Flash or EcuFlash.
 
@@ -21,6 +21,7 @@ Extra ECU features for the 2006–2015 Mazda MX-5 (NC) manual, of the kind newer
 | **Overrun crackle** | **Timed overrun crackle** | After a lift-off, a set time of heavily retarded combustion that crackles in the exhaust. Fuel follows a lambda-vs-RPM table (stock Ford burble values by default, adjustable 0.8–1.2 in NC Patcher or NC Flash); Strength sets the spark from mild to aggressive | 🧪 Emulator-tested, not yet on a car |
 | | **Sport mode** | Optional: crackle only with TCS off, or after pressing the DSC button twice quickly (needs the TCS byte, found on the car with NC Patcher) | 🧪 Emulator-tested, not yet on a car |
 | **Traction control** | **Wheel-slip traction control** | Compares each rear wheel with the front on its side (the ABS unit's wheel speeds over CAN); when a rear spins more than allowed, a closed-loop PID holds the slip at the limit (timing, then spark cuts through the ignition cut, then throttle) and releases as soon as grip returns. Needs the ignition cut | 🧪 Emulator-tested, not yet on a car |
+| **OBD live data** | **Wheel speeds and patch states over OBD-II** | The ECU also answers extra OBD-II PIDs (F1–FA) with the four wheel speeds, overrun on/armed, whether an auto-blip is allowed (the deceleration gate) and the deceleration, and the TC level, so NC Patcher, an OpenPort's SD-card logging or any OBD app can log them with the engine running. Only adds answers | 🧪 Emulator-tested, not yet on a car |
 
 \* The ignition cut, its dwell and retard, and all three uses were tested on a car with an earlier version. In that version, the launch and flat-shift decisions came from a separate limiter patch. In this standalone version, the patch makes those decisions itself from the clutch switch, speed and pedal. That logic passes the emulator tests, but this exact version hasn't been driven yet, so test it yourself first (see [docs/ignition-cut.md](docs/ignition-cut.md#testing)).
 
@@ -29,9 +30,9 @@ Extra ECU features for the 2006–2015 Mazda MX-5 (NC) manual, of the kind newer
 - **1. Check my car:** a guided check finds your clutch and brake switches.
 - **2. Patch my ECU file:** drag in your ECU file, tick the features and save a patched file.
 - **3. Edit tables:** every table from your NC Flash definition, plus the patch tables, edited in the same file.
-- **4. Datalog:** live values, a graph and CSV logs; standard OBD-II on any NC ECU, plus wheel speeds and patch states on the 85 calibrations it knows. It also writes a `logcfg.txt` for the OpenPort 2.0's own microSD-card logging.
+- **4. Datalog:** live values, a graph and CSV logs with the engine running; standard OBD-II on any NC ECU, plus wheel speeds and patch states with the OBD live data patch. It also writes a `logcfg.txt` for the OpenPort 2.0's own microSD-card logging.
 
- It recognises 85 manual calibrations out of the box, and shows and lets you edit the clutch, brake and TCS addresses the patches are built with. Download `NCPatcher.exe` from **Releases**, and see [docs/app.md](docs/app.md). *Version 0.9.42 is a beta. Reading from the car (tab 1) has been confirmed working on an LFJ1EE car.*
+ It recognises 85 manual calibrations out of the box, and shows and lets you edit the clutch, brake and TCS addresses the patches are built with. Download `NCPatcher.exe` from **Releases**, and see [docs/app.md](docs/app.md). *Version 0.9.51 is a beta. Reading from the car (tab 1) has been confirmed working on an LFJ1EE car.*
 
 **Supported calibrations: 85 manual-gearbox calibrations, ready to use.** NC Patcher recognises your stock file and patches it with no porting needed: see [docs/calibrations.md](docs/calibrations.md) for the list and which patches each one gets (81 get everything; 4 get ignition cut and overrun but not rev-match or traction control). **Only LFJ1EE has been proven on a car**; on the others, check the clutch and brake addresses on your car (NC Patcher tab 1) and test carefully. Automatics aren't supported.
 
@@ -80,6 +81,7 @@ The patches are independent: use any of them, in any order (traction control nee
 - [Downshift rev-match, upshift hold and anti-stall](docs/rev-match.md)
 - [Timed overrun crackle](docs/overrun.md)
 - [Traction control](docs/traction-control.md)
+- [OBD live data (wheel speeds and patch states while driving)](docs/obd-live-data.md)
 - [Using the patches with romdrop](docs/romdrop.md)
 - [Porting to your ECU automatically (tools/port.py)](docs/porting.md)
 - [Porting to your ECU with Claude, step by step](docs/porting-with-claude.md)
@@ -88,10 +90,10 @@ The patches are independent: use any of them, in any order (traction control nee
 | Folder | Contents |
 |---|---|
 | `patches/<cal>/` | Patch files: 1 MB each, a 6-byte calibration ID, then an XOR delta against the stock ROM. Ported calibrations also have `addresses.json` and `PORT_REPORT.md`. |
-| `scripts/` | `apply_patch.py` applies or removes a patch. `upgrade_igncut.py` / `upgrade_revmatch.py` / `upgrade_overrun.py` install a patch or change its settings and keep your values. `build_tc.py` installs, updates or removes traction control. `build_*.py` show exactly how each patch is assembled (`sh_asm.py` is the tiny assembler they use). |
+| `scripts/` | `apply_patch.py` applies or removes a patch. `upgrade_igncut.py` / `upgrade_revmatch.py` / `upgrade_overrun.py` install a patch or change its settings and keep your values. `build_tc.py` installs, updates or removes traction control, and `build_obdpid.py` the OBD live data PIDs. `build_*.py` show exactly how each patch is assembled (`sh_asm.py` is the tiny assembler they use). |
 | `app/` | The NC Patcher Windows app (GUI, J2534, build script) |
 | `ncflash/` | Table definitions for NC Flash / EcuFlash |
-| `tests/` | SH-2E emulators that run the patch code from your ROM: `igncut_emu.py`, `revemu.py` (includes closed-loop downshift, upshift and stall simulations), `overrun_emu.py` and `tc_emu.py` (includes a closed-loop wheelspin simulation) |
+| `tests/` | SH-2E emulators that run the patch code from your ROM: `igncut_emu.py`, `revemu.py` (includes closed-loop downshift, upshift and stall simulations), `overrun_emu.py`, `tc_emu.py` (includes a closed-loop wheelspin simulation) and `obdpid_emu.py` |
 | `tools/` | `port.py` (ports the patches to another calibration), `add_definitions.py` (makes the new tables show up in NC Flash / EcuFlash), disassembler, checksum checker, and a gear-ratio calculator from datalogs |
 
 ## Support
