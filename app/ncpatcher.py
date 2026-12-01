@@ -33,14 +33,15 @@ import theme as T                 # noqa: E402
 import ecu as ECU                 # noqa: E402
 import j2534                      # noqa: E402
 import editor                     # noqa: E402  tab 3: table editor
-import logger                     # noqa: E402  tab 4: datalog
+import logger                     # noqa: E402  OBD live data helpers, OpenPort logcfg.txt
+import dashboard                  # noqa: E402  tab 4: datalog (channels, gauges, histograms, charts)
 try:
     import dragdrop               # noqa: E402
 except Exception:                 # non-Windows or no comctl32: browsing still works
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '0.9.52 beta'
+VERSION = '0.9.53 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -307,7 +308,7 @@ class App(tk.Tk):
         nb.add(self.t_log, text=' 4. Datalog ')
         self.build_tab1(); self.build_tab3()
         self.editor = editor.EditorTab(self, self.t_ed, px, PAD, T)
-        self.logger = logger.LoggerTab(self, self.t_log, px, PAD, T)
+        self.logger = dashboard.Dashboard(self, self.t_log, px, PAD, T)
         self.nb.select(self.t1 if core.settings().get('guide_done') else self.t3)   # first start: the guided car check
         self.after(100, self.pump)
         self.protocol('WM_DELETE_WINDOW', self.quit_app)

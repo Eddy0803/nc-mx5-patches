@@ -141,8 +141,21 @@ Edit any table in the ECU file loaded in tab 2.
 ## Tab 4: Datalog
 Logs from the car through the connection made in tab 1, **with the engine running**. Read-only, OBD-II (mode $01) only: the NC refuses memory (RAM) reads once the engine runs, so nothing is read by address.
 - **Standard OBD-II**, any NC ECU: the values the ECU says it supports (RPM, speed, coolant, intake air, throttle, pedal, load, timing, fuel trims, MAF, battery voltage, lambda).
-- **With the OBD live data patch** flashed (tab 2), also: the **four wheel speeds**, **overrun crackling** (on/off) and **armed**, **auto-blip allowed** (the rev-match deceleration gate is open), the **deceleration** in km/h/s (compare it with the blip slider in tab 2), and the **TC level**. The app checks for the patch when you start, and leaves out the states of patches that aren't installed. See [obd-live-data.md](obd-live-data.md).
-- **Start logging...** asks for a CSV file name (or tick **Watch only**) and shows live values and a 20-second graph. The CSV has one row per sample (time in seconds, then every channel). The rate depends on the interface, typically 5–15 samples per second.
+- **With the OBD live data patch** flashed (tab 2), also: the **four wheel speeds** and **rear slip**, the **clutch and brake switches**, **throttle added** by the patches, and every patch's state (auto-blip allowed and deceleration, rev-match gear, TC level and cuts, overrun, ignition-cut mode and cut RPM). The app checks for the patch when you start, and greys out what this ECU doesn't answer. See [obd-live-data.md](obd-live-data.md).
+
+The tab is laid out like a scan-tool dashboard (HP Tuners' VCM Scanner style):
+
+| Area | What it does |
+|---|---|
+| **Channels** (left) | Every channel, with its value. **Tick** the ones to log: fewer channels give more samples per second (up to 6 are read in one request). Greyed out = this ECU doesn't answer it. Right-click a channel to add it to a chart, set its range, or edit a math channel. Placing a channel on a gauge, chart or histogram ticks it for you. |
+| **Gauges** (centre) | 6 dials and 8 bars. Click one to choose its channel, set its range, or clear it. |
+| **Histograms** (top right) | A value averaged in an X-by-Y grid, e.g. timing by RPM and load, or STFT by RPM and load. **+** adds one: choose the value, the X and Y channels and their breakpoints (a list, or start:stop:step), and average, minimum, maximum or count. Each sample goes in the cell of its nearest breakpoints; cells are coloured blue (low) to red (high). **Reset** starts the counts again. |
+| **Chart vs time** (bottom) | Stacked panes, each channel on its own scale, with its current value on the left. Right-click a pane to add or remove channels, set ranges, or add / remove panes. **+ / −** or the mouse wheel zoom (2 s to an hour). |
+| **Math channels** | **+ Math channel**: a name and a formula over other channels, in {braces}, e.g. `{RPM} * {Load %} / 100`, `{Rear left km/h} - {Front left km/h}`, `1 if {Throttle %} > 90 else 0`. Arithmetic, comparisons, `a if condition else b`, and abs, min, max, round, sqrt, log, exp. They work in the list, gauges, charts and histograms, and are saved in the CSV. |
+
+- **Start logging...** asks for a CSV file name (or tick **Watch only**). The CSV has one row per sample: time in seconds, then every ticked channel (and math channel). The rate depends on the interface and how many channels are ticked.
+- **Reviewing:** when you stop, or after **Open log...** (any CSV with a header row and the time in the first column, e.g. one this tab saved), click or drag along the chart or move the slider: a cursor shows that moment's values in the list, gauges and chart legends. The histograms cover the whole log.
+- Your layout (ticks, gauges, panes, histograms, math channels, ranges) is remembered.
 - **OpenPort SD-card file (logcfg.txt)...** writes the configuration for the **Tactrix OpenPort 2.0's standalone logging**, with exactly the channels you pick. Copy it to the root of the cable's microSD card, named `logcfg.txt`; with the ignition on, it logs to the card by itself, no laptop. Two groups:
   - **Standard OBD-II:** works on any NC ECU. While connected, only the values your ECU supports are offered, because an unsupported one can stop the logging.
   - **OBD live data patch (PIDs E1-E8, F1-FF):** wheel speeds, the clutch and brake switches, throttle added by the patches, and the patches' states (rev-match, TC, overrun, ignition cut). Ticked by default when the car answers them (connected) or the file in tab 2 has the patch; greyed out if the connected ECU doesn't have it. With neither, they're offered but unticked: tick them only if the patch is flashed.
