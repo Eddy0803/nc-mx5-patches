@@ -251,38 +251,12 @@ OBD_LOGCFG = [  # standard mode $01 (any NC ECU); the ECU must support a PID or 
 
 
 def log_catalog(A=None, tcs=None):
-    """every channel a logcfg.txt can hold for this calibration: RAM ones (mode $23) if A is known, standard OBD-II always.
+    """standard OBD-II channels (mode $01) a logcfg.txt can hold - these log while driving on any NC ECU.
+    RAM (memory, mode $23) logging was removed: the NC only allows memory reads with the engine OFF, so RAM values -
+    engine values, wheel speeds and the patches' own states - can't be logged while driving.
     -> [dict(group, name, mode, id, bits, float, rpn, default)]"""
-    cat = []
-    def ram(group, name, addr, bits, flt=False, rpn=None, default=True):
-        cat.append(dict(group=group, name=name, mode=0x23, id=addr, bits=bits, float=flt, rpn=rpn, default=default))
-    if A:
-        ram('Engine (RAM)', 'RPM', A['rpm'], 32, True); ram('Engine (RAM)', 'Speed km/h', A['speed'], 32, True)
-        ram('Engine (RAM)', 'Pedal %', A.get('igncut_pedal') or A['pedal_in'], 32, True)
-        ram('Engine (RAM)', 'Throttle request %', A['pedal_out'], 32, True)
-        if A.get('ect'): ram('Engine (RAM)', 'Coolant C', A['ect'], 32, True)
-        ram('Engine (RAM)', 'Clutch (1 = down)', A['clutch'], 8); ram('Engine (RAM)', 'Brake (1 = on)', A['brake'], 8)
-        if A.get('wheel_speeds'):
-            for i, w in enumerate(('Front left', 'Front right', 'Rear left', 'Rear right')):
-                ram('Wheel speeds (ABS)', f'{w} km/h', A['wheel_speeds'] + 2 * i, 16, rpn='x,10000,-,100,/')
-        P = 'Patches'
-        ram(P, 'Rev-match / anti-stall acting (1)', 0xFFFFAC12, 8)
-        ram(P, 'Rev-match remembered gear', 0xFFFFAC13, 8)
-        ram(P, 'Rev-match hold time left, calls', 0xFFFFAC10, 16, default=False)
-        ram(P, 'Rev-match downshift switch (23205 = on, 42330 = off)', 0xFFFFAC50, 16, default=False)
-        ram(P, 'Clutch hold delay counter, calls', 0xFFFFAC58, 16, default=False)
-        ram(P, 'TC intervention level (0-255 = 0-100%)', 0xFFFFAC49, 8)
-        ram(P, 'TC dropping this spark (1)', 0xFFFFAC4B, 8)
-        ram(P, 'TC lockout after clutch, calls', 0xFFFFAC4A, 8, default=False)
-        ram(P, 'Overrun burst (90 = on)', 0xFFFFACD5, 8)
-        ram(P, 'Overrun time left, s', 0xFFFFACD0, 32, True, default=False)
-        ram(P, 'Overrun retard, deg', 0xFFFFACD8, 32, True, default=False)
-        ram(P, 'Overrun sport mode (90 = on)', 0xFFFFACDD, 8, default=False)
-        if tcs: ram(P, f'TCS byte (off when & 0x{tcs["mask"]:02X} = 0x{tcs["val"]:02X})', tcs['addr'], 8, default=False)
-    for name, pid, bits, rpn, d in OBD_LOGCFG:
-        cat.append(dict(group='Standard OBD-II (any NC ECU)', name=name, mode=0x01, id=pid, bits=bits, float=False, rpn=rpn,
-                        default=d and not A))
-    return cat
+    return [dict(group='Standard OBD-II (any NC ECU)', name=name, mode=0x01, id=pid, bits=bits, float=False, rpn=rpn, default=d)
+            for name, pid, bits, rpn, d in OBD_LOGCFG]
 
 
 def logcfg_custom_text(cal, picked, fmt=None, skip=0):

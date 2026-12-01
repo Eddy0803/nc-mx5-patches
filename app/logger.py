@@ -83,9 +83,9 @@ class LoggerTab:
         leg = ttk.Frame(frame); leg.pack(fill='x', padx=px(8), pady=(0, px(6)))
         for name, mx, col in GRAPH:
             tk.Label(leg, text=f'■ {name} (0-{mx})', fg=col, bg=T.BG).pack(side='left', padx=(0, px(14)))
-        ttk.Label(frame, text='Reads the ECU\'s RAM by address over the car connection; it never writes to the ECU. '
-                              'The CSV has one row per sample (time in seconds, then every channel) and opens in Excel or '
-                              'any log viewer. The sample rate depends on the interface (about 5-15 per second).',
+        ttk.Label(frame, text='Logs standard OBD-II values over the car connection (engine running is fine); it never writes '
+                              'to the ECU. The CSV has one row per sample (time in seconds, then every channel) and opens in '
+                              'Excel or any log viewer. The sample rate depends on the interface (about 5-15 per second).',
                   style='Hint.TLabel', wraplength=px(880)).pack(anchor='w', padx=px(8), pady=(0, px(6)))
 
     def make_logcfg(self):
@@ -108,17 +108,12 @@ class LoggerTab:
             messagebox.showinfo('NC Patcher', 'Connect to the car in tab 1 first (any J2534 interface, e.g. Tactrix OpenPort 2.0).'); return
         import ecu as ECU
         self.obd = ECU.Obd(app.pt)
-        ram = app.ecu is not None and getattr(app, 'A3', None)       # RAM channels when available (engine off); else standard OBD-II
-        if ram:                                  # this calibration's RAM: more channels (wheel speeds, patch states)
-            A = core.with_switches(app.A3)[0]; self.ch = channels(A); cal = A['cal']
-            self.blk = blocks(self.ch, getattr(app.ecu, 'chunk', 0x40))
-        else:                                    # any NC ECU: standard OBD-II
-            self.blk = None
-            with app.lock: self.ch = obd_channels(self.obd)
-            if not self.ch: messagebox.showerror('NC Patcher', 'The ECU didn\'t list any standard OBD-II values.'); return
-            cal = app.ecu_cal or 'NC'
-            self.app.log_to(self.app.log3, 'Datalog: calibration not known to NC Patcher or memory reads not available - '
-                                           'logging standard OBD-II values.')
+        # Standard OBD-II only: RAM (memory, mode $23) reads need the engine OFF on the NC, so they can't be logged while
+        # driving. Engine values come from OBD-II PIDs instead; the patches' own RAM states can't be logged this way.
+        self.blk = None
+        with app.lock: self.ch = obd_channels(self.obd)
+        if not self.ch: messagebox.showerror('NC Patcher', 'The ECU didn\'t list any standard OBD-II values.'); return
+        cal = app.ecu_cal or 'NC'
         A = {'cal': cal}
         names = [n for n, _, k in self.ch if k != 'wheel'] + ([*WHEELS] if any(k == 'wheel' for _, _, k in self.ch) else [])
         self.names = names; self.build_labels(names)
@@ -183,17 +178,12 @@ class LoggerTab:
 
 
 class LogcfgDialog(tk.Toplevel):
-    """tick what to log: engine values (RAM), wheel speeds, the patches' states, standard OBD-II -> logcfg.txt.
-    The calibration and the ECU's memory-read format can be chosen here, so it works without the car connected."""
-    FMT_TEXT = {'A4S2': 'A4S2 - 4-byte address, 2-byte length', 'A4S1': 'A4S1 - 4-byte address, 1-byte length',
-                'A3S1': 'A3S1 - 3-byte address, 1-byte length', 'A3S2': 'A3S2 - 3-byte address, 2-byte length',
-                'U14': 'U14 - UDS, 4-byte address, 1-byte length', 'U24': 'U24 - UDS, 4-byte address, 2-byte length'}
+    """tick which standard OBD-II values to log -> logcfg.txt for the OpenPort's microSD card. Works without the car
+    connected; when connected, only the PIDs the ECU reports as supported are offered."""
 
     def __init__(self, app, px):
         super().__init__(app); self.app, self.px = app, px
         self.title('OpenPort SD-card logging - choose what to log'); self.transient(app); self.configure(bg=app.cget('bg'))
-        A = (getattr(app, 'A3', None) if app.pt else None) or app.A
-        cal0 = A['cal'] if A else (app.ecu_cal or '')
         self.sup = None
         if app.pt:                                             # connected: only offer the OBD-II PIDs this ECU supports
             try:
@@ -201,17 +191,7 @@ class LogcfgDialog(tk.Toplevel):
                 with app.lock: self.sup = set(ECU.Obd(app.pt).supported())
             except Exception:
                 self.sup = None
-        top = ttk.Frame(self); top.pack(fill='x', padx=px(10), pady=(px(10), 0))
-        cals = sorted({a['cal'] for a in core.AD.known()})
-        ttk.Label(top, text='Calibration').pack(side='left')
-        self.cal_var = tk.StringVar(value=cal0 if cal0 in cals else '(OBD-II only)')
-        cb = ttk.Combobox(top, textvariable=self.cal_var, state='readonly', width=14, values=['(OBD-II only)'] + cals)
-        cb.pack(side='left', padx=(px(6), px(16))); cb.bind('<<ComboboxSelected>>', lambda e: self.rebuild())
-        ttk.Label(top, text='Memory read format').pack(side='left')
-        self.fmt_var = tk.StringVar()
-        self.fmt_box = ttk.Combobox(top, textvariable=self.fmt_var, state='readonly', width=44)
-        self.fmt_box.pack(side='left', padx=px(6)); self.fmt_box.bind('<<ComboboxSelected>>', lambda e: self.rebuild(keep_fmt=True))
-        self.note = ttk.Label(self, text='', wraplength=px(740), style='Hint.TLabel'); self.note.pack(anchor='w', padx=px(10), pady=px(6))
+        self.note = ttk.Label(self, text='', wraplength=px(740), style='Hint.TLabel'); self.note.pack(anchor='w', padx=px(10), pady=(px(10), px(6)))
         self.body = ttk.Frame(self); self.body.pack(fill='both', expand=True, padx=px(10))
         bar = ttk.Frame(self); bar.pack(fill='x', padx=px(10), pady=px(10))
         ttk.Button(bar, text='Defaults', command=lambda: self.set_all('default')).pack(side='left')
@@ -221,46 +201,25 @@ class LogcfgDialog(tk.Toplevel):
         ttk.Button(bar, text='Generate logcfg.txt...', style='Accent.TButton', command=self.generate).pack(side='right')
         self.rebuild()
 
-    def rebuild(self, keep_fmt=False):
-        px = self.px; cal = self.cal_var.get()
-        known = {a['cal']: a for a in core.AD.known()}
-        self.A = core.with_switches(known[cal])[0] if cal in known else None
-        self.cal = cal if self.A else (self.app.ecu_cal or '')
-        learned = core.remembered_read_format(cal) if self.A else None
-        if self.A:
-            opts = [self.FMT_TEXT[f] + ('  (learned from your car)' if learned and learned['fmt'] == f else '') for f in core.LOGCFG_MODE23]
-            self.fmt_box.config(values=opts, state='readonly')
-            if not keep_fmt or not self.fmt_var.get():
-                f = learned['fmt'] if learned and learned['fmt'] in core.LOGCFG_MODE23 else 'A4S2'
-                self.fmt_var.set(opts[list(core.LOGCFG_MODE23).index(f)])
-            fmt = self.fmt_var.get().split(' ')[0]
-            self.rf = {'fmt': fmt, 'skip': learned['skip'] if learned and learned['fmt'] == fmt else 0}
-        else:
-            self.fmt_box.config(values=(), state='disabled'); self.fmt_var.set(''); self.rf = None
-        confirmed = bool(learned and self.rf and learned['fmt'] == self.rf['fmt'])
-        self.note.config(text=(f'{cal}: engine values, wheel speeds and the patches\' states are read from the ECU\'s memory. '
-                               + ('The read format was learned from your car. ' if confirmed else
-                                  'The read format hasn\'t been confirmed on your car: A4S2 is the usual one; connecting once in '
-                                  'tab 1 confirms it (if the OpenPort logs nothing, connect once and make the file again). ')
-                               if self.A else 'No calibration chosen: standard OBD-II values only (they work on any NC ECU). ')
-                          + ('Only the OBD-II values your ECU says it supports are offered. ' if self.sup is not None else
-                             'Not connected: an OBD-II value your ECU doesn\'t support can stop the logging, so only the common '
-                             'ones are ticked. ') + 'Fewer channels give more samples per second.')
-        self.cat = core.log_catalog(self.A, core.remembered_tcs(cal) if self.A else None)
+    def rebuild(self):
+        px = self.px
+        self.A = None; self.cal = self.app.ecu_cal or 'NC'; self.rf = None   # standard OBD-II only (no memory reads while driving)
+        self.cat = core.log_catalog()
+        self.note.config(text='Standard OBD-II values, logged by the OpenPort 2.0 from its microSD card while you drive '
+                              '(engine running). ' + ('Only the values your ECU says it supports are offered. ' if self.sup is not None
+                              else 'Not connected: an OBD-II value your ECU doesn\'t support can stop the logging, so only the common '
+                              'ones are ticked. ') + 'Fewer channels give more samples per second. (The ECU\'s memory - engine RAM, '
+                              'wheel speeds and patch states - can only be read with the engine off, so it can\'t be logged here.)')
         for w in self.body.winfo_children(): w.destroy()
-        self.vars = []; cols = [ttk.Frame(self.body), ttk.Frame(self.body)]
-        for c in cols: c.pack(side='left', fill='both', expand=True, anchor='n', padx=(0, px(10)))
-        groups = []
+        self.vars = []
+        col = ttk.Frame(self.body); col.pack(side='left', fill='both', expand=True, anchor='n')
+        f = ttk.LabelFrame(col, text='Standard OBD-II (any NC ECU)'); f.pack(fill='x', pady=px(4), anchor='n')
         for c in self.cat:
-            if c['group'] not in groups: groups.append(c['group'])
-        for g in groups:
-            f = ttk.LabelFrame(cols[0 if g != 'Standard OBD-II (any NC ECU)' else 1], text=g); f.pack(fill='x', pady=px(4), anchor='n')
-            for c in [c for c in self.cat if c['group'] == g]:
-                usable = (c['mode'] == 0x23 and self.A is not None) or (c['mode'] == 0x01 and (self.sup is None or c['id'] in self.sup))
-                v = tk.BooleanVar(value=bool(c['default'] and usable))
-                ttk.Checkbutton(f, text=c['name'], variable=v, state='normal' if usable else 'disabled',
-                                command=self.count).pack(anchor='w', padx=px(6))
-                self.vars.append((c, v, usable))
+            usable = self.sup is None or c['id'] in self.sup
+            v = tk.BooleanVar(value=bool(c['default'] and usable))
+            ttk.Checkbutton(f, text=c['name'], variable=v, state='normal' if usable else 'disabled',
+                            command=self.count).pack(anchor='w', padx=px(6))
+            self.vars.append((c, v, usable))
         self.count()
 
     def set_all(self, how):
@@ -276,21 +235,10 @@ class LogcfgDialog(tk.Toplevel):
     def generate(self):
         picked = self.picked()
         if not picked: messagebox.showinfo('NC Patcher', 'Tick at least one channel.', parent=self); return
-        learned = core.remembered_read_format(self.cal) if self.A else None
-        if any(c['mode'] == 0x23 for c in picked) and not (learned and self.rf and learned['fmt'] == self.rf['fmt']):
-            if not messagebox.askokcancel(
-                    'NC Patcher - read format not confirmed',
-                    'The engine values, wheel speeds and patch channels are read straight from the ECU\'s memory, and the '
-                    'file has to say exactly how your ECU answers those reads (its "memory read format").\n\n'
-                    f'NC Patcher hasn\'t learned that from your car yet, so this file uses {self.rf["fmt"]}, the usual one '
-                    'for NC ECUs.\n\nIf the OpenPort doesn\'t record anything with this file: connect to the car once in '
-                    'tab 1 (Check my car) so NC Patcher learns your ECU\'s format, then make the file again. The standard '
-                    'OBD-II values work either way.\n\nMake the file now?', parent=self):
-                return
         p = filedialog.asksaveasfilename(parent=self, title='Save logcfg.txt (then copy it to the root of the OpenPort\'s microSD card)',
                                          initialfile='logcfg.txt', defaultextension='.txt', filetypes=[('Text', '*.txt')])
         if not p: return
-        txt = core.logcfg_custom_text(self.cal, picked, *((self.rf['fmt'], self.rf['skip']) if self.rf else (None, 0)))
+        txt = core.logcfg_custom_text(self.cal, picked)
         open(p, 'w', encoding='ascii', newline='\r\n').write(txt)
         messagebox.showinfo('NC Patcher', f'Saved {p} ({len(picked)} channels).\n\nCopy it to the ROOT of the OpenPort 2.0\'s microSD '
                                           'card, named exactly logcfg.txt. With the cable plugged in and the ignition on, it logs to '
