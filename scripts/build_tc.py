@@ -1,5 +1,5 @@
 """
-Traction control, v3: real wheel slip, scaled intervention (Mazda MX-5 NC, manual). Hooks only factory code; works on
+Traction control, v5: real wheel slip, closed-loop PID, staged intervention (Mazda MX-5 NC, manual). Hooks only factory code; works on
 stock and romdrop ROMs. Never a full cut.
 
 Wheel speeds: the ABS unit sends all four wheel speeds to the ECU on CAN 0x4B0 (FL, FR, RL, RR; u16 each, km/h * 100 +
@@ -19,19 +19,23 @@ Every call (task slot, ~5.5 ms; TC first runs what the slot ran before - rev-mat
   allowed = SlipKmh + SlipPct% * front   (km/h: a fixed margin plus a share of road speed; at least 1 km/h)
   then SCALE (0xFEA00 block):
   rest > 0 (after Max Intervention Time) -> off; rest counts down whenever TC is off
-  target = clamp((slip / allowed - 1) / Full, 0, 1) * 255;  level = max(target, level - EaseOff)  (rises at once, eases off)
+  level = closed-loop PID on e = slip / allowed - 1:  clamp(Kp*e + iTerm + Kd*de, 0, 1) * 255
   level 0 -> idle.  Intervention calls + 1; more than Max Time -> rest = Rest calls, off
-  timing:   SPARK pulls Timing Pull * level / 255 deg on every spark (capped at 10)
-  sparks:   above Cut Start, share = (level - start) / (1 - start); q = share * 128 into an 8-bit counter, overflow =
-            drop this call's spark. q <= 128, so at most 1 call in 2 and never two in a row: never a full cut
-  throttle: engine-side pedal *= 1 - Throttle% * level / 255 (capped at 50%), after the factory pedal copy / rev-match
+  The actions are STAGED along the level (v5), gentlest first:
+  1 timing:   0 .. Throttle Start %   SPARK pulls Timing Pull * min(1, level% / Throttle Start) deg on every spark
+              (capped at 10); full from Throttle Start up
+  2 throttle: Throttle Start .. Cut Start %   engine-side pedal *= 1 - Throttle% * share (capped at 50%), share ramping
+              0 -> 1 between them; full from Cut Start up. After the factory pedal copy / rev-match
+  3 sparks:   Cut Start .. 100 %   share = (level - start) / (1 - start); q = share * 128 into an 8-bit counter, overflow =
+              drop this call's spark. q <= 128, so at most 1 call in 2 and never two in a row: never a full cut
+  (Throttle Start is kept at or below Cut Start; defaults 30 % / 65 %)
   off: level, counters, cut flag = 0 (no timing pulled, throttle untouched)
 
 Rev-match chains underneath it (build_revmatch.install handles both install orders).
 RAM (zero and unused by stock and romdrop code; port.py checks every calibration): FFFFAC40 u32 wheel-bytes signature,
 AC44 u16 unchanged-calls counter, AC46 u8 intervention calls, AC47 u8 rest, AC48 u8 spark-cut counter, AC49 u8 level,
 AC4A u8 lockout, AC4B u8 cut flag (read by the ignition cut), AC4C u8 level (read by SPARK).
-Code 0xFE800-0xFE9FF and 0xFEA00-0xFEBFF, tables 0xFE380-0xFE3BF (FE39E = layout version 3).
+Code 0xFE800-0xFE9FF and 0xFEA00-0xFEBFF, tables 0xFE380-0xFE3BF (FE39E = layout version 5).
 v2 (0.9.31-0.9.41) cut every spark while slipping: installing v3 over it keeps Enable, the slip, condition and lockout
 settings; its Hold (FE39C) is erased and the new settings start at their defaults.
 v1 (0.9.29-0.9.30) detected slip from how fast the revs rose; installing over it keeps Enable and changed pedal / rpm
@@ -56,24 +60,28 @@ NEXT2_LEGACY = 0xFE3B8                # old NEXT2 slot (= TBL['KD']): pre-fix tw
 REVMATCH2 = RV.ENTRY2                 # rev-match's second entry (build_revmatch.ENTRY2; derived so it can't drift)
 TBL = {'EN': 0xFE380, 'SLIPKMH': 0xFE384, 'SLIPPCT': 0xFE388, 'KP': 0xFE38C, 'VMIN': 0xFE390, 'PMIN': 0xFE394,
        'RPMMIN': 0xFE398, 'LOCK': 0xFE39D, 'VER': 0xFE39E, 'MAXACT': 0xFE3A0, 'REST': 0xFE3A1, 'TRET': 0xFE3A4,
-       'CUTST': 0xFE3AC, 'THR': 0xFE3B0, 'KI': 0xFE3B4, 'KD': 0xFE3B8, 'NEXT': 0xFE3BC}
+       'THST': 0xFE3A8, 'CUTST': 0xFE3AC, 'THR': 0xFE3B0, 'KI': 0xFE3B4, 'KD': 0xFE3B8, 'NEXT': 0xFE3BC}
 TBL_START, TBL_END = 0xFE380, 0xFE3C0
 # build_tc and build_revmatch each hold the other's entry/chain addresses: fail loudly if they ever drift apart
 assert (RV.CODE, RV.ENTRY2, RV.TC_CODE, RV.TC_NEXT, RV.TC_ENTRY2, RV.TC_NEXT2) == (REVMATCH, REVMATCH2, CODE, TBL['NEXT'], ENTRY2, NEXT2), \
     'build_tc / build_revmatch address constants have drifted apart'
-FLOATS = ('EN', 'SLIPKMH', 'SLIPPCT', 'KP', 'VMIN', 'PMIN', 'RPMMIN', 'TRET', 'CUTST', 'THR', 'KI', 'KD')
+FLOATS = ('EN', 'SLIPKMH', 'SLIPPCT', 'KP', 'VMIN', 'PMIN', 'RPMMIN', 'TRET', 'THST', 'CUTST', 'THR', 'KI', 'KD')
 BYTES = ('LOCK', 'MAXACT', 'REST')
-VERSION = 4
+VERSION = 5
+# v5 (staged intervention: timing, then throttle, then spark cuts) keeps every v4 setting; Throttle Start (THST) was a
+# free slot in v4 (-> reads NaN -> default) and a v4 Cut Start still at its old default (40) moves to the new one.
 # v4 (closed-loop PID) keeps every v3 setting (same addresses; KP/KI/KD were free slots in v3 -> read NaN -> defaults).
 # v3's FULL / DECAY are gone (the PID replaces the open-loop level and ease-off). v2 keeps only its shared slip settings.
-SAME_LAYOUT = (3, 4)
+SAME_LAYOUT = (3, 4, 5)
+OLD_CUTST_DEFAULT = 40.0            # Cut Start default up to v4 (cuts joined timing and throttle early)
 SPK, SPK_END = 0xFEA00, 0xFEC00     # timing hook + the scaled-intervention code
+THR_CODE = 0xFE940                  # the throttle stage (v5), between the main code and the second entry (0xFE9C0)
 CAP_TRET, CAP_THR = 10.0, 50.0
 assert SPK == IG.TC_SPARK
 DEFAULTS = {'EN': 0.0, 'SLIPKMH': 3.0, 'SLIPPCT': 10.0, 'VMIN': 5.0, 'PMIN': 20.0, 'RPMMIN': 2000.0, 'LOCK': 20,
-            'MAXACT': 180, 'REST': 30, 'TRET': 6.0, 'CUTST': 40.0, 'THR': 25.0, 'KP': 1.0, 'KI': 0.1, 'KD': 0.5}
+            'MAXACT': 180, 'REST': 30, 'TRET': 6.0, 'THST': 30.0, 'CUTST': 65.0, 'THR': 25.0, 'KP': 1.0, 'KI': 0.1, 'KD': 0.5}
 LIMITS = {'EN': (0.0, 1.0), 'SLIPKMH': (0.0, 30.0), 'SLIPPCT': (5.0, 20.0), 'VMIN': (2.0, 100.0), 'PMIN': (0.0, 100.0),
-          'RPMMIN': (1000.0, 7500.0), 'LOCK': (0, 255),
+          'RPMMIN': (1000.0, 7500.0), 'LOCK': (0, 255), 'THST': (0.0, 95.0),
           'MAXACT': (20, 255), 'REST': (5, 120), 'TRET': (0.0, CAP_TRET), 'CUTST': (0.0, 95.0), 'THR': (0.0, CAP_THR),
           'KP': (0.1, 5.0), 'KI': (0.0, 2.0), 'KD': (0.0, 5.0)}              # = the NC Flash scalings' ranges
 V2_KEEP = ('EN', 'SLIPKMH', 'SLIPPCT', 'VMIN', 'PMIN', 'RPMMIN', 'LOCK')
@@ -118,13 +126,18 @@ def assemble_spark(A=None):
     task call: turns slip into an intervention level and applies it). Returns (code, labels)"""
     A = A or AD.LFJ1EE
     a = Asm(SPK); W = a.w
-    # ---- SPARK: fr1 = ignition cut's RETARD result - Timing Pull * level  (uses r0, r1, fr0, fr3; fpul saved)
+    # ---- SPARK: fr1 = ignition cut's RETARD result - Timing Pull * min(1, level% / Throttle Start)
+    #      (stage 1: the timing pull ramps to its full value by Throttle Start, then stays there; uses r0, r1, fr0, fr3; fpul saved)
     a.L('SPARK'); W(0x4F22)
     a.lit('movl', 1, 'P_IGRET'); W(0x410B); W(0x0009); W(0x4F26)
     a.lit('movl', 1, 'P_LVL'); W(0x6010); W(0x600C); W(0x2008); a.br('bt', 'SDONE')   # level 0 -> nothing
     W(0x4F52); W(0x405A); W(0xF02D); W(0x4F56)        # fr0 = float(level) (fpul saved and restored)
-    a.lit('mova', 0, 'C_INV255'); W(0xF308); W(0xF032)                # fr0 *= 1/255
-    a.lit('movl', 1, 'P_TRET'); W(0xF318); W(0xF032)  # fr0 *= Timing Pull
+    a.lit('mova', 0, 'C_PCT255'); W(0xF308); W(0xF032)                # fr0 = level % (0..100)
+    a.lit('movl', 1, 'P_THST'); W(0x6012); W(0x4015); a.br('bf', 'SFULL')   # Throttle Start <= 0 (or erased): full pull at once
+    W(0xF318); W(0xF033)                              # fr0 = level% / Throttle Start
+    W(0xF39D); W(0xF035); a.br('bf', 'STRET')         # > 1 -> 1
+    a.L('SFULL'); W(0xF09D)
+    a.L('STRET'); a.lit('movl', 1, 'P_TRET'); W(0xF318); W(0xF032)    # fr0 *= Timing Pull
     W(0xF38D); W(0xF035); a.br('bf', 'SDONE')         # > 0 (NaN -> nothing)
     a.lit('mova', 0, 'C_CAPT'); W(0xF308); W(0xF035); a.br('bf', 'SOK'); W(0xF03C)   # cap 10 deg
     a.L('SOK'); W(0xF101)                             # fr1 -= pull
@@ -186,25 +199,45 @@ def assemble_spark(A=None):
     W(0x0029); W(0xCA01); a.br('bra', 'SOUT'); W(0x6303)              # flag = overflow
     a.L('NOCUT'); W(0xE000); W(0x8028); W(0xE300)     # acc = 0 ; flag = 0
     a.L('SOUT'); W(0x6033); W(0x802B)                 # [AC4B] = cut flag (read by the ignition cut)
-    # throttle: engine-side pedal *= 1 - Throttle% * level  (after the factory pedal copy / rev-match)
-    W(0x8429); W(0x600C); W(0x405A); W(0xF22D)
-    a.lit('mova', 0, 'C_INV255'); W(0xF308); W(0xF232)                # fr2 = level 0..1
-    a.lit('movl', 1, 'P_THR'); W(0xF118); W(0xF38D); W(0xF135); a.br('bf', 'TEND')   # Throttle > 0 (NaN -> none)
-    a.lit('mova', 0, 'C_CAPR'); W(0xF308); W(0xF135); a.br('bf', 'T1'); W(0xF13C)   # cap 50%
-    a.L('T1'); a.lit('mova', 0, 'C_001'); W(0xF308); W(0xF132); W(0xF122)            # fr1 = share 0..0.5
-    W(0xF39D); W(0xF311)                              # fr3 = factor
-    a.lit('movl', 1, 'P_POUT'); W(0xF018); W(0xF032); W(0xF10A)       # pedal_out *= factor
-    a.L('TEND'); W(0x4F26); W(0x000B); W(0x0009)      # lds.l @r15+,pr ; rts
+    a.labels['THROT'] = THR_CODE; a.br('bra', 'THROT'); W(0x0009)     # then the throttle stage (it ends TC's task call)
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([('P_IGRET', P(IG.assemble(A)[2])), ('P_LVL', P(RAM_STATE + 12)), ('C_INV255', F(1 / 255)), ('P_TRET', P(TBL['TRET'])),
+            ('C_PCT255', F(100 / 255)), ('P_THST', P(TBL['THST'])),
             ('C_CAPT', F(CAP_TRET)), ('C_100', F(100.0)), ('C_255', F(255.0)),
             ('P_KP', P(TBL['KP'])), ('P_KI', P(TBL['KI'])), ('P_KD', P(TBL['KD'])), ('P_ITERM', P(RAM_ITERM)), ('P_EPREV', P(RAM_EPREV)),
             ('P_MAXACT', P(TBL['MAXACT'])), ('P_CUTST', P(TBL['CUTST'])), ('C_001', F(0.01)),
-            ('C_128', F(128.0)), ('P_THR', P(TBL['THR'])), ('C_CAPR', F(CAP_THR)), ('P_POUT', P(A['pedal_out'])),
-            ('P_REST', P(TBL['REST']))])
+            ('C_128', F(128.0)), ('P_REST', P(TBL['REST']))])
     code = a.assemble()
     assert a.labels['SPARK'] == SPK and SPK + len(code) <= SPK_END, hex(SPK + len(code))
     return code, dict(a.labels)
+
+
+def assemble_throttle(A):
+    """the throttle stage at THR_CODE (end of TC's task call, after SCALE; r2 = &state, PR on the stack):
+    engine-side pedal *= 1 - Throttle% * share, share ramping 0 -> 1 from Throttle Start to Cut Start (after the factory
+    pedal copy / rev-match)"""
+    a = Asm(THR_CODE); W = a.w
+    W(0x8429); W(0x600C); W(0x405A); W(0xF22D)        # fr2 = level
+    a.lit('mova', 0, 'C_PCT255'); W(0xF308); W(0xF232)                # fr2 = level % (0..100)
+    a.lit('movl', 1, 'P_THST'); W(0xF418); W(0xF241)                  # fr2 = level% - Throttle Start
+    W(0xF58D); W(0xF255); a.br('bf', 'TEND')                          # not past it (or NaN) -> no throttle
+    a.lit('movl', 1, 'P_CUTST'); W(0xF318); W(0xF341)                 # fr3 = Cut Start - Throttle Start
+    W(0xF355); a.br('bf', 'TFULL')                                    # no room between them -> full
+    W(0xF233); W(0xF39D); W(0xF235); a.br('bf', 'TSH')                # fr2 = (level% - start) / room ; > 1 -> 1
+    a.L('TFULL'); W(0xF29D)
+    a.L('TSH')
+    a.lit('movl', 1, 'P_THR'); W(0xF118); W(0xF38D); W(0xF135); a.br('bf', 'TEND')   # Throttle > 0 (NaN -> none)
+    a.lit('mova', 0, 'C_CAPR'); W(0xF308); W(0xF135); a.br('bf', 'T1'); W(0xF13C)   # cap 50%
+    a.L('T1'); a.lit('mova', 0, 'C_001'); W(0xF308); W(0xF132); W(0xF122)            # fr1 = Throttle% * 0.01 * share
+    W(0xF39D); W(0xF311)                              # fr3 = factor
+    a.lit('movl', 1, 'P_POUT'); W(0xF018); W(0xF032); W(0xF10A)       # pedal_out *= factor
+    a.L('TEND'); W(0x4F26); W(0x000B); W(0x0009)      # lds.l @r15+,pr ; rts (returns from TC's task call)
+    P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
+    a.pool([('C_PCT255', F(100 / 255)), ('P_THST', P(TBL['THST'])), ('P_CUTST', P(TBL['CUTST'])), ('P_THR', P(TBL['THR'])),
+            ('C_CAPR', F(CAP_THR)), ('C_001', F(0.01)), ('P_POUT', P(A['pedal_out']))])
+    code = a.assemble()
+    assert THR_CODE + len(code) <= ENTRY2, f'throttle stage overflows into the second entry (0x{THR_CODE + len(code):05X})'
+    return code
 
 
 def _assemble(A=None):
@@ -270,7 +303,8 @@ def _assemble(A=None):
             ('C_FFFE', P(0xFFFE)), ('C_HALF', F(0.5)), ('C_OFS', F(10000.0)), ('C_100', F(100.0)), ('P_VMIN', P(TBL['VMIN'])),
             ('P_PCT', P(TBL['SLIPPCT'])), ('C_001', F(0.01)), ('P_KMH', P(TBL['SLIPKMH']))])
     code = a.assemble()
-    assert CODE + len(code) <= CODE_END, hex(CODE + len(code))
+    assert CODE + len(code) <= THR_CODE, f'TC main code overflows into the throttle stage (0x{CODE + len(code):05X})'
+    code += b'\xFF' * (THR_CODE - CODE - len(code)) + assemble_throttle(A)   # one image: main code, gap, throttle stage
     return code, dict(a.labels)
 
 
@@ -294,8 +328,10 @@ def read_tables(rom):
 
 def write_tables(rom, vals):
     rom[TBL_START:TBL['NEXT']] = b'\xFF' * (TBL['NEXT'] - TBL_START)          # also erases v1's unused tables
+    v = {k: max(LIMITS[k][0], min(LIMITS[k][1], float(vals[k]))) for k in FLOATS}
+    v['THST'] = min(v['THST'], v['CUTST'])            # the order is timing, throttle, then cuts: throttle never starts after them
     for k in FLOATS:
-        lo, hi = LIMITS[k]; rom[TBL[k]:TBL[k] + 4] = struct.pack('>f', max(lo, min(hi, float(vals[k]))))
+        rom[TBL[k]:TBL[k] + 4] = struct.pack('>f', v[k])
     for k in BYTES:
         lo, hi = LIMITS[k]; rom[TBL[k]] = max(lo, min(hi, int(vals[k])))
     rom[TBL['VER']] = VERSION
@@ -348,11 +384,15 @@ def install(rom, table_values=None, keep_tables=True, A=None):
     vals = dict(DEFAULTS)
     if had and keep_tables:
         cur = read_tables(rom); v = cur['VER']
-        if v == VERSION:                              # v4: refresh, keep every valid setting
+        if v == VERSION:                              # v5: refresh, keep every valid setting
             keep = FLOATS + BYTES; notes = ['traction control already installed: code refreshed, settings kept']
-        elif v == 3:                                  # v3 -> v4: same addresses; Kp/Ki/Kd were empty slots -> defaults
+        elif v == 4:                                  # v4 -> v5: same addresses; Throttle Start was an empty slot -> default
             keep = FLOATS + BYTES
-            notes = ['traction control upgraded to closed-loop PID: slip and intervention settings kept, PID gains (Kp/Ki/Kd) at defaults']
+            notes = ['traction control updated to staged intervention (timing, then throttle, then spark cuts): settings kept']
+        elif v == 3:                                  # v3 -> v5: same addresses; Kp/Ki/Kd and Throttle Start were empty slots
+            keep = FLOATS + BYTES
+            notes = ['traction control upgraded to closed-loop PID with staged intervention: slip and intervention settings kept, '
+                     'PID gains (Kp/Ki/Kd) at defaults']
         elif v == 2:                                  # v2: only its shared slip / condition / lockout settings
             keep = V2_KEEP
             notes = ['traction control updated to closed-loop PID: slip settings kept, new settings at defaults']
@@ -364,6 +404,8 @@ def install(rom, table_values=None, keep_tables=True, A=None):
             notes = ['traction control upgraded to wheel-slip detection: on/off kept, new slip settings at their defaults']
         for k in keep:
             if cur[k] == cur[k] and LIMITS[k][0] <= cur[k] <= LIMITS[k][1]: vals[k] = cur[k]
+        if v in (3, 4) and vals['CUTST'] == OLD_CUTST_DEFAULT:   # untouched old Cut Start: cuts now come last
+            vals['CUTST'] = DEFAULTS['CUTST']; notes.append(f'spark cuts now start at {DEFAULTS["CUTST"]:g}% intervention (was {OLD_CUTST_DEFAULT:g})')
         if migrated: vals['KD'] = DEFAULTS['KD']       # the old Kd slot held the chain pointer, not a real gain - reset it
     else:
         notes = [f'traction control installed (runs before {"rev-match" if nxt == REVMATCH else "the pedal copy"})']

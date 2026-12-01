@@ -26,9 +26,11 @@ On/off switch for downshift rev-match (no remap needed), when SwEnable (TGEN) > 
   are not affected. Enable (EN) stays the master switch.
 
 RAM (unused by the factory software): AC10 u16 hold timer, AC12 flag mirror, AC13 gear, AC14 f32 previous RPM,
-AC50 u16 switch (0x5AA5 on / 0xA55A off / anything else = not set yet), AC52 u8 brake taps, AC53 u8 brake last call,
-AC54 u16 tap window left, AC56 u16 confirmation time left, AC58 u16 clutch-hold delay counter.
-(AC10-AC17 and AC50-AC5B are zero and unused by stock and romdrop code in RAM dumps; romdrop uses AC08-AC0B, AC18-AC21.)
+AC5C u16 switch (0x5AA5 on / 0xA55A off / anything else = not set yet), AC5E u8 brake taps, AC5F u8 brake last call,
+AC60 u16 tap window left, AC62 u16 confirmation time left, AC64 u16 clutch-hold delay counter,
+AC68 f32 previous speed and AC6C f32 smoothed deceleration (km/h/s) for the downshift-blip gate.
+(The switch block was at AC50 before traction control took AC40-AC57. AC10-AC17 and AC5C-AC6F are zero and unused by
+stock and romdrop code in RAM dumps; romdrop uses AC08-AC0B, AC18-AC21.)
 
 Clutch hold delay (CDLY, FE378): with the clutch down, downshift rev-match and upshift hold wait until the clutch has
 been down for CDLY calls without coming up (0..91 calls, ~0..500 ms, enforced in code; 0 = no delay). Clutch up resets it.

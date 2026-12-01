@@ -40,6 +40,8 @@ class TCPU(CPU):
             self.T = int(self.fr[n] == self.fr[m]); return pc + 2
         if op & 0xF0FF == 0x4011:   # cmp/pz
             self.T = int(self.s32(self.r[n]) >= 0); return pc + 2
+        if op & 0xF0FF == 0x4015:   # cmp/pl
+            self.T = int(self.s32(self.r[n]) > 0); return pc + 2
         if op >> 12 == 0x5:         # mov.l @(disp,rm),rn
             self.setr(n, struct.unpack('>I', self.mem(self.r[m] + (op & 15) * 4, 4))[0]); return pc + 2
         if op & 0xF00F == 0x2002:   # mov.l rm,@rn
@@ -121,6 +123,18 @@ c[TC.TBL['SLIPKMH']:TC.TBL['SLIPKMH'] + 4] = f2b(4.5); c[TC.TBL['LOCK']] = 33
 notes = TC.install(c, A=A); tv = TC.read_tables(c)
 check('v2 upgraded: slip and lockout settings kept, Hold erased, new settings at defaults', tv['SLIPKMH'] == 4.5 and tv['LOCK'] == 33
       and tv['VER'] == TC.VERSION and c[0xFE39C] == 0xFF and all(abs(tv[k] - TC.DEFAULTS[k]) < 1e-6 for k in ('MAXACT', 'REST', 'TRET', 'CUTST', 'THR', 'KP', 'KI', 'KD')), str(notes))
+# upgrade from v4 (0.9.42-0.9.51, timing / throttle together, cuts from 40 %): every setting kept, Throttle Start (an empty
+# slot in v4) at its default; a Cut Start still at v4's default moves to the new one, a changed one is kept
+def v4(cutst):
+    c = bytearray(rom); c[TC.TBL['VER']] = 4; c[TC.TBL['THST']:TC.TBL['THST'] + 4] = b'\xFF' * 4
+    c[TC.TBL['CUTST']:TC.TBL['CUTST'] + 4] = f2b(cutst); c[TC.TBL['TRET']:TC.TBL['TRET'] + 4] = f2b(4.5)
+    notes = TC.install(c, A=A); return TC.read_tables(c), notes
+tv, notes = v4(40.0); tv2, _ = v4(50.0)
+check('v4 upgraded: settings kept, Throttle Start at default, an untouched Cut Start (40) moves to the new default; a changed one is kept',
+      tv['VER'] == TC.VERSION and tv['TRET'] == 4.5 and tv['THST'] == TC.DEFAULTS['THST'] and tv['CUTST'] == TC.DEFAULTS['CUTST']
+      and tv2['CUTST'] == 50.0 and tv2['THST'] == TC.DEFAULTS['THST'], str(notes))
+c = bytearray(rom); TC.install(c, {'THST': 80.0, 'CUTST': 50.0}, A=A); tv = TC.read_tables(c)
+check('Throttle Start above Cut Start is pulled down to it (throttle never comes after the cuts)', tv['THST'] == 50.0 and tv['CUTST'] == 50.0)
 if DUAL: print('(v1 upgrade check: not applicable - v1 never existed on two-path calibrations)')
 else: v1_upgrade_check()
 
@@ -136,9 +150,9 @@ jit = [0]
 LVL, ACC, FLAG = 0xFFFFAC49, 0xFFFFAC48, 0xFFFFAC4B
 
 def tables(en=1.0, slipkmh=3.0, slippct=10.0, vmin=5.0, pmin=20.0, rpmmin=2000.0, lock=20, maxact=180, rest=30,
-           tret=6.0, cutst=40.0, thr=25.0, kp=1.0, ki=0.1, kd=0.5):
+           tret=6.0, thst=30.0, cutst=65.0, thr=25.0, kp=1.0, ki=0.1, kd=0.5):
     for k, v in (('EN', en), ('SLIPKMH', slipkmh), ('SLIPPCT', slippct), ('VMIN', vmin), ('PMIN', pmin), ('RPMMIN', rpmmin),
-                 ('TRET', tret), ('CUTST', cutst), ('THR', thr), ('KP', kp), ('KI', ki), ('KD', kd)):
+                 ('TRET', tret), ('THST', thst), ('CUTST', cutst), ('THR', thr), ('KP', kp), ('KI', ki), ('KD', kd)):
         rom[TC.TBL[k]:TC.TBL[k] + 4] = f2b(v)
     for k, v in (('LOCK', lock), ('MAXACT', maxact), ('REST', rest)): rom[TC.TBL[k]] = v
     if nxt == TC.REVMATCH: rom[0xFE378:0xFE37A] = struct.pack('>H', 0)    # no clutch-hold delay for the rev-match check
@@ -229,6 +243,7 @@ reset(); run(5, 50, 50, 80, 80); o = run(150, 50, 50, 80, 80, frozen=True)
 check('wheel data frozen (CAN lost): stops within ~100 calls', o[-1][1] == 0 and o[-1][0] == 0)
 # bad tables / RAM
 for name, tb in [('Timing Pull NaN', dict(tret=float('nan'))), ('Throttle NaN', dict(thr=float('nan'))), ('Cut Start NaN', dict(cutst=float('nan'))),
+                 ('Throttle Start NaN', dict(thst=float('nan'))),
                  ('Kp NaN', dict(kp=float('nan'))), ('Ki NaN', dict(ki=float('nan'))), ('Kd NaN', dict(kd=float('nan')))]:
     tables(**tb); reset(); o = run(60, 50, 50, 80, 80); f = cuts(o); s = spark()
     check(f'{name}: still bounded (no NaN timing or pedal, never two cuts in a row)', s == s and 4.0 <= s <= 10.0 and all(x[2] == x[2] and 40.0 <= x[2] <= 80.0 for x in o)
@@ -237,6 +252,30 @@ tables(tret=50.0, thr=90.0); reset(); o = run(60, 50, 50, 80, 80)
 check('Timing Pull 50 / Throttle 90 in the tables: capped at 10 deg / 50%', abs(10.0 - spark() - 10.0) < 1e-3 and abs(o[-1][2] - 40.0) < 1e-3)
 tables(ki=0.0); reset(); hi = max(lvls(run(40, 50, 50, 80, 80))); l = lvls(run(60, 50, 50, 50, 50))
 check('Ki 0 (pure PD): still intervenes on slip and releases to 0 when grip returns', hi > 0 and l[-1] == 0, f'peak {hi}, end {l[-1]}')
+# staged intervention: timing first, then throttle, then spark cuts. A steady slip with Ki = Kd = 0 gives a steady level
+# (Kp 1: level = slip / allowed - 1; allowed at 50 km/h = 3 + 10 % = 8 km/h)
+def steady(slip):
+    reset(); o = run(80, 50, 50, 50 + slip, 50 + slip); L = o[-1][1]
+    return L * 100 / 255, 10.0 - spark(), o[-1][2], sum(cuts(o[20:])) / len(o[20:])
+tables(ki=0.0, kd=0.0)
+exp = lambda pct: (6.0 * min(1.0, pct / 30.0), 80.0 * (1 - 0.25 * max(0.0, min(1.0, (pct - 30.0) / 35.0))))
+st = [(s, *steady(s)) for s in (9.2, 11.6, 14.8)]
+ok1 = all(abs(pull - exp(p)[0]) < 0.02 and abs(ped - exp(p)[1]) < 0.02 and ((cr > 0) == (p > 65.0)) for s, p, pull, ped, cr in st)
+check('staged: ~15 % -> timing only (partial), ~45 % -> full timing + some throttle, ~85 % -> full timing + full throttle + '
+      'spark cuts', ok1 and st[0][3] == 80.0 and st[0][4] == 0 and st[1][4] == 0 and st[2][4] > 0,
+      ' | '.join(f'{p:.0f}%: pull {pull:.2f} pedal {ped:.2f} cuts {cr:.2f}' for s, p, pull, ped, cr in st))
+order = []
+for s10 in range(81, 175, 3):                                    # every slip from just over allowed to well past full
+    p, pull, ped, cr = steady(s10 / 10)
+    order.append((p, pull, ped, cr))
+check('staged order holds at every level: throttle only once the timing pull is full, cuts only once the throttle is full',
+      all((ped >= 80.0 - 1e-3 or pull >= 6.0 - 1e-3) and (cr == 0 or ped <= 60.0 + 1e-3) for p, pull, ped, cr in order)
+      and any(ped < 80.0 - 1e-3 for _, _, ped, _ in order) and any(cr > 0 for *_, cr in order), f'{len(order)} levels')
+tables(thst=0.0, cutst=0.0, ki=0.0, kd=0.0)
+p, pull, ped, cr = steady(11.6)
+check('Throttle Start and Cut Start 0: everything acts from the start (the old all-at-once behaviour, still bounded)',
+      abs(pull - 6.0) < 0.02 and abs(ped - 60.0) < 0.02 and cr > 0, f'{p:.0f}%: pull {pull:.2f} pedal {ped:.2f} cuts {cr:.2f}')
+tables()
 tables(maxact=0xFF, rest=0xFF); reset(); o = run(600, 50, 50, 80, 80); act = [x[1] > 0 for x in o]
 check('erased bytes (FF): Max Time 255, Rest 255 - still bounded', act.index(False) == 255 and not any(act[255:510]))
 tables(); reset(); ram[0xAC46:0xAC4D] = bytes([0xC8, 0xC8, 0x77, 0xF0, 0, 0, 0x99]); ram[0xAC50:0xAC58] = bytes([0xFF]) * 8

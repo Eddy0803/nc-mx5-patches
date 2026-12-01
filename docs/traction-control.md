@@ -3,7 +3,7 @@
 **Status: 🧪 emulator-tested, not yet tested on a car.** It passes the emulator tests (`tests/tc_emu.py`), including a closed-loop wheelspin simulation. Test it yourself, carefully, before relying on it.
 
 ## What it does
-It compares each **rear** wheel with the **front** wheel on the same side. The fronts aren't driven, so they turn at road speed; a rear wheel turning faster than that is spinning. When a rear spins more than allowed, a **closed-loop PID controller** brings the torque down to hold the slip at the allowed amount, the way motorsport ECUs (Syvecs, MoTeC) and modern supercars do it: timing first, then dropped sparks, then a little throttle. Because it is closed-loop, it eases off the moment grip returns instead of hanging on. **It never does a full cut** and never cuts two calls in a row.
+It compares each **rear** wheel with the **front** wheel on the same side. The fronts aren't driven, so they turn at road speed; a rear wheel turning faster than that is spinning. When a rear spins more than allowed, a **closed-loop PID controller** brings the torque down to hold the slip at the allowed amount, in stages, gentlest first: **timing retard**, then **throttle closing**, and only then **dropped sparks**. Because it is closed-loop, it eases off the moment grip returns instead of hanging on. **It never does a full cut** and never cuts two calls in a row.
 
 **Where the wheel speeds come from:** the ABS unit sends all four wheel speeds to the ECU over CAN (message `0x4B0`: front left, front right, rear left, rear right, each km/h × 100 + 10000). The factory software copies all four into RAM but only uses the rears; TC reads all four there. This was checked in the code of all 113 NC stock ROMs. NC Patcher shows the four speeds live (tab 1), so you can check them on your car first.
 
@@ -28,16 +28,17 @@ Every task call (~5.5 ms):
    - **Kd** (derivative, default 0.5) reacts to how fast the slip is building — it catches a wheel breaking loose quickly, and backs off the instant the slip is falling. This is what gives the **fast release**: when grip returns the error goes negative and the proportional, derivative and unwinding integral terms all drive the level to 0 within a call or two, instead of a slow fixed ease-off.
 
    Below the allowed slip (error ≤ 0) the level is 0 — no intervention at all.
-4. **What the level does:**
+4. **What the level does: three stages, gentlest first.** Each one is used up before the next begins, so a small slip is handled with timing alone, and dropped sparks are the last resort:
 
-   | Level | Timing | Sparks | Throttle |
-   |---|---|---|---|
-   | 25% | 1.5° pulled | all fire | 6% less |
-   | 50% | 3° pulled | about 1 call in 12 dropped | 12.5% less |
-   | 80% | 4.8° pulled | about 1 call in 3 dropped | 20% less |
-   | 100% | 6° pulled | 1 call in 2 dropped (the most it ever does) | 25% less |
+   | Stage | Level (defaults) | Timing | Throttle | Sparks |
+   |---|---|---|---|---|
+   | 1. Timing retard | 0 → 30% | builds to the full 6° pulled | untouched | all fire |
+   | 2. Throttle closing | 30 → 65% | 6° | closes, up to 25% less | all fire |
+   | 3. Spark cuts | 65 → 100% | 6° | 25% less | dropped, up to 1 call in 2 |
 
-   Timing is pulled through TC's own timing hook, scaled with the level (**Timing Pull**, capped at 10° in code). Sparks start dropping above **Spark Cuts start at** (40%), spread out by a counter, so two calls are never cut in a row. The throttle is closed by scaling the engine-side pedal (**Throttle Reduction**, capped at 50% in code).
+   For example, at 15% it pulls 3° and does nothing else; at 50% it pulls 6° and closes the throttle about 14%; at 80% it pulls 6°, closes it 25% and drops about 1 call in 5.
+
+   Timing is pulled through TC's own timing hook (**Timing Pull**, capped at 10° in code), reaching its full value at **Throttle Closing starts at** (30%). The throttle is closed by scaling the engine-side pedal, from there to the full **Throttle Reduction** (capped at 50% in code) at **Spark Cuts start at** (65%). Above that, sparks drop more and more often, spread out by a counter, so two calls are never cut in a row. Throttle Closing is never allowed above Spark Cuts start (it's pulled down to it), so the cuts always come last. Setting both to 0 puts everything on at once, as before 0.9.52.
 5. **Backstop:** if TC has been intervening for **Max Intervention Time** without a break (180 calls, about 1 s), it stops completely for **Rest** (30 calls, about 165 ms). Spin that never ends, or a faulty wheel sensor that looks like spin, can never hold the power down for long.
 
 ### Always off
@@ -66,7 +67,8 @@ In NC Patcher (tab 2): **Install / keep**, **Traction control on**, **Slip allow
 | `FE3B4` | Ki, integral gain per call | 0.1 | 0–2 |
 | `FE3B8` | Kd, derivative gain | 0.5 | 0–5 |
 | `FE3A4` | Timing Pull at full intervention, deg (limit 10 in code) | 6 | 0–10 |
-| `FE3AC` | Spark Cuts start at intervention % | 40 | 0–95 |
+| `FE3A8` | Throttle Closing starts at intervention % (end of stage 1) | 30 | 0–95, at most Spark Cuts start |
+| `FE3AC` | Spark Cuts start at intervention % (end of stage 2) | 65 | 0–95 |
 | `FE3B0` | Throttle Reduction at full intervention, % (limit 50 in code) | 25 | 0–50 |
 | `FE3A0` | Max Intervention Time, calls ~5.5 ms | 180 (≈1 s) | 20–255 |
 | `FE3A1` | Rest after Max Intervention Time, calls | 30 (≈165 ms) | 5–120 |
@@ -75,8 +77,9 @@ In NC Patcher (tab 2): **Install / keep**, **Traction control on**, **Slip allow
 
 ## Tuning
 - **It intervenes when you don't feel wheelspin:** raise Slip Allowed (km/h or %). Check the four wheel speeds in NC Patcher's live view first: they should match each other driving straight.
-- **It lets too much spin through:** raise **Kp** (e.g. 1.5) so it reacts harder, or lower Spark Cuts start at. Raising **Kd** catches a fast break-loose sooner.
-- **It feels too abrupt / grabby:** lower **Kp** or **Kd**, lower Timing Pull or Throttle Reduction, or raise Spark Cuts start at.
+- **It lets too much spin through:** raise **Kp** (e.g. 1.5) so it reacts harder, or lower Throttle Closing starts / Spark Cuts start at so the stronger stages come in sooner. Raising **Kd** catches a fast break-loose sooner.
+- **It feels too abrupt / grabby:** lower **Kp** or **Kd**, lower Timing Pull or Throttle Reduction, or raise Spark Cuts start at so cuts are needed less often.
+- **Datalog it:** with the OBD live data patch, the TC level shows which stage it reached (under 30% = timing only, 30-65% = throttle too, above 65% = cutting).
 - **The slip settles above the target (never quite reined in):** raise **Ki** a little (e.g. 0.2). **It oscillates / hunts:** lower **Ki** and/or **Kd**.
 - **The power comes back too slowly:** that is mostly **Kd**'s job now (raise it); the closed loop already releases within a call or two of grip returning.
 - **Different-size front and rear tyres** (staggered wheels) change the "no slip" reading: a smaller rear tyre turns faster all the time. Check the live slip driving straight and raise Slip Allowed km/h past it.

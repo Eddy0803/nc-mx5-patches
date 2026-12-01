@@ -94,7 +94,7 @@
 <table level="4" type="1D" category="DBW - Anti-Stall" swapxy="true" name="Anti-Stall - Max Pedal % (limit 20) (custom patch)" address="fe35c" elements="1" scaling="blip_pct"/>
 <table level="4" type="1D" category="DBW - Anti-Stall" swapxy="true" name="Anti-Stall - Max Speed km/h (custom patch)" address="fe360" elements="1" scaling="blip_kmh"/>
 
-<!-- Traction Control - Spark Cut (scripts/build_tc.py / NC Patcher; wheel slip, scaled intervention v3; needs the ignition cut) -->
+<!-- Traction Control - Spark Cut (scripts/build_tc.py / NC Patcher; wheel slip, PID, staged intervention v5: timing, then throttle, then spark cuts; needs the ignition cut) -->
 <table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Enable (custom patch)" address="fe380" elements="1" scaling="blip_enable"/>
 <table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Slip Allowed, km/h (rear faster than front, per side) (custom patch)" address="fe384" elements="1" scaling="tc_kmh"/>
 <table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Slip Allowed, plus % of road speed (custom patch)" address="fe388" elements="1" scaling="tc_slippct"/>
@@ -104,6 +104,7 @@
 <table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Lockout after Clutch Release, calls (custom patch)" address="fe39d" elements="1" scaling="tc_calls"/>
 <table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Kp, proportional gain (how hard it reacts to slip over allowed) (custom patch)" address="fe38c" elements="1" scaling="tc_kp"/>
 <table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Timing Pull at full intervention, deg (limit 10) (custom patch)" address="fe3a4" elements="1" scaling="tc_deg"/>
+<table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Throttle Closing starts at intervention % (custom patch)" address="fe3a8" elements="1" scaling="tc_lvl"/>
 <table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Spark Cuts start at intervention % (custom patch)" address="fe3ac" elements="1" scaling="tc_lvl"/>
 <table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Throttle Reduction at full intervention, % (limit 50) (custom patch)" address="fe3b0" elements="1" scaling="tc_thr"/>
 <table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Ki, integral gain per call (trims to hold the slip target) (custom patch)" address="fe3b4" elements="1" scaling="tc_ki"/>

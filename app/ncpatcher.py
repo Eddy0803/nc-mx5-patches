@@ -40,7 +40,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '0.9.51 beta'
+VERSION = '0.9.52 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -514,8 +514,8 @@ class App(tk.Tk):
         self.tc_note_default = ('Compares each rear wheel with the front wheel on its side (the ABS unit\'s wheel speeds). You pick '
                                 'how much wheel slip it allows as a percentage of road speed (5-20%, default 10%); the small km/h '
                                 'floor keeps a bit more slip allowed at very low speed, for launches. A closed-loop PID holds the '
-                                'slip at that target: timing first, then some dropped sparks (never two in a row, never a full cut), '
-                                'then a little throttle, and it releases the moment grip returns. Off with the brake on, the clutch '
+                                'slip at that target in stages, gentlest first: timing retard, then throttle closing, and only then '
+                                'dropped sparks (never two in a row, never a full cut). It releases the moment grip returns. Off with the brake on, the clutch '
                                 'down (and ~0.1 s after), below 5 km/h, 2000 rpm or the pedal setting. Raise "Slip %" if it acts too '
                                 'early; more settings in NC Flash. Needs the ignition cut. Not yet tested on a car.')
         self.tc_note.config(text=self.tc_note_default)
@@ -525,9 +525,9 @@ class App(tk.Tk):
         self.ob_chk = ttk.Checkbutton(b, text='Install / keep this patch', variable=self.ob_on); self.ob_chk.grid(row=0, column=0, sticky='w', **PAD)
         self.ob_note = ttk.Label(b, text='', style='Hint.TLabel', wraplength=px(800))
         self.ob_note.grid(row=1, column=0, sticky='w', padx=px(6), pady=(0, px(6))); autowrap(self.ob_note, b)
-        self.ob_note_default = ('The ECU also answers a few extra OBD-II PIDs (F1-FA): the four wheel speeds, overrun on (crackling) '
-                                'and armed, whether an auto-blip is allowed (the deceleration gate) and the deceleration itself, and '
-                                'the traction-control level. Log them with the datalogger in tab 3 or an OpenPort from its microSD '
+        self.ob_note_default = ('The ECU also answers extra OBD-II PIDs (E1-E8, F1-FF): the four wheel speeds, the clutch and brake '
+                                'switches, throttle added by the patches, whether an auto-blip is allowed and the deceleration, the '
+                                'rev-match gear, TC level and cuts, overrun on / armed, and the ignition cut\'s mode and cut RPM. Log them with the datalogger in tab 3 or an OpenPort from its microSD '
                                 'card - they work with the engine running. Only adds answers; it never changes how the engine runs.')
         self.ob_note.config(text=self.ob_note_default)
         self.rom = None; self.rom_path = None; self.A = None; self.tcs_file = None

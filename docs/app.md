@@ -145,7 +145,7 @@ Logs from the car through the connection made in tab 1, **with the engine runnin
 - **Start logging...** asks for a CSV file name (or tick **Watch only**) and shows live values and a 20-second graph. The CSV has one row per sample (time in seconds, then every channel). The rate depends on the interface, typically 5–15 samples per second.
 - **OpenPort SD-card file (logcfg.txt)...** writes the configuration for the **Tactrix OpenPort 2.0's standalone logging**, with exactly the channels you pick. Copy it to the root of the cable's microSD card, named `logcfg.txt`; with the ignition on, it logs to the card by itself, no laptop. Two groups:
   - **Standard OBD-II:** works on any NC ECU. While connected, only the values your ECU supports are offered, because an unsupported one can stop the logging.
-  - **OBD live data patch (PIDs F1-F9):** wheel speeds and patch states. Ticked by default when the car answers them (connected) or the file in tab 2 has the patch; greyed out if the connected ECU doesn't have it. With neither, they're offered but unticked: tick them only if the patch is flashed.
+  - **OBD live data patch (PIDs E1-E8, F1-FF):** wheel speeds, the clutch and brake switches, throttle added by the patches, and the patches' states (rev-match, TC, overrun, ignition cut). Ticked by default when the car answers them (connected) or the file in tab 2 has the patch; greyed out if the connected ECU doesn't have it. With neither, they're offered but unticked: tick them only if the patch is flashed.
 
   **Defaults**, **All** and **None** set the ticks; fewer channels give more samples per second. **Not yet tried on a car:** check a log appears and the values look right.
 

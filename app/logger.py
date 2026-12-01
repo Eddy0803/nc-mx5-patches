@@ -29,19 +29,33 @@ def obd_channels(obd):
     return [(ECU.OBD_PIDS[p][0], p, 'obd') for p in obd.supported()]
 
 
+def _parse_patch(r):
+    """a mode $01 reply carrying OBD live data PIDs -> {pid: reply bytes}"""
+    out, j = {}, 1
+    while j < len(r) and r[j] in core.PATCH_LEN:
+        n = core.PATCH_LEN[r[j]]; out[r[j]] = bytes(r[j + 1:j + 1 + n]); j += 1 + n
+    return out
+
+
 def probe_patch(pt):
-    """the OBD live data patch's installed-patches mask (PID FA), or None if the ECU doesn't have the patch"""
-    r = pt.request(bytes([0x01, core.OB.PID_LAST]))
-    return r[2] if r and len(r) >= 3 and r[0] == 0x41 and r[1] == core.OB.PID_LAST else None
+    """the OBD live data patch on this ECU -> (installed-patches mask from PID FA, version 2 or later), or (None, False)
+    without it. Version 1 (0.9.51) answers FA but not FB, and leaves FB out of the reply."""
+    r = pt.request(bytes([0x01, core.OB.PID_LAST, 0xFB]))
+    got = _parse_patch(r) if r and r[0] == 0x41 else {}
+    return (got[core.OB.PID_LAST][0], 0xFB in got) if core.OB.PID_LAST in got else (None, False)
 
 
-def patch_channels(mask):
-    """(name, pid, 'patch') for the OBD live data PIDs worth logging on this ECU (a patch that isn't installed is left out)"""
-    return [(name, pid, 'patch') for pid, name, n, rpn, kind, need, d in core.PATCH_LOG if not need or mask & need]
+def patch_channels(mask, v2=True):
+    """(name, pid, 'patch') for the OBD live data PIDs worth logging on this ECU: a patch that isn't installed is left out,
+    and so are the PIDs its patch version doesn't answer"""
+    return [(name, pid, 'patch') for pid, name, n, rpn, kind, need, d in core.PATCH_LOG
+            if (not need or mask & need) and (v2 or pid not in core.PATCH_V2)]
 
 
 PATCH_KIND = {pid: kind for pid, _, _, _, kind, _, _ in core.PATCH_LOG}
 FLAGS = {name for _, name, _, _, kind, _, _ in core.PATCH_LOG if kind == 'flag'}
+SLIP = 'Rear slip km/h'                    # worked out here: max(RL - FL, RR - FR), as traction control measures it
+WHEEL_NAMES = ('Front left km/h', 'Front right km/h', 'Rear left km/h', 'Rear right km/h')
 
 
 def read_patch(pt, pids):
@@ -50,9 +64,7 @@ def read_patch(pt, pids):
     for i in range(0, len(pids), 6):
         r = pt.request(bytes([0x01] + list(pids[i:i + 6])))
         if not r or r[0] != 0x41: raise RuntimeError('OBD live data: no valid reply')
-        j = 1
-        while j < len(r) and r[j] in core.PATCH_LEN:
-            n = core.PATCH_LEN[r[j]]; out[r[j]] = bytes(r[j + 1:j + 1 + n]); j += 1 + n
+        out.update(_parse_patch(r))
     return out
 
 
@@ -85,6 +97,8 @@ def read_row(ecu, ch, obd=None, blk=None):
         if kind == 'obd': row[name] = round(obd.read(addr), 3); continue
         if kind == 'patch':
             b = pr.get(addr); row[name] = core.decode_patch(PATCH_KIND[addr], b) if b and len(b) == core.PATCH_LEN[addr] else ''
+            if name == WHEEL_NAMES[3] and all(isinstance(row.get(w), float) for w in WHEEL_NAMES):
+                fl, fr, rl, rr = (row[w] for w in WHEEL_NAMES); row[SLIP] = round(max(rl - fl, rr - fr), 2)
             continue
         if kind == 'f32': row[name] = round(struct.unpack('>f', get(addr, 4))[0], 3)
         elif kind == 'u8': row[name] = 1 if get(addr, 1)[0] == 1 else 0
@@ -148,14 +162,17 @@ class LoggerTab:
         self.blk = None
         with app.lock:
             self.ch = obd_channels(self.obd)
-            mask = probe_patch(app.pt)
-        if mask is not None: self.ch += patch_channels(mask)
+            mask, v2 = probe_patch(app.pt)
+        if mask is not None: self.ch += patch_channels(mask, v2)
         if not self.ch: messagebox.showerror('NC Patcher', 'The ECU didn\'t list any standard OBD-II values.'); return
-        app.log_to(app.log3, 'Datalog: ' + ('OBD live data patch found - logging wheel speeds and the patches\' states too.'
+        app.log_to(app.log3, 'Datalog: ' + (('OBD live data patch found - logging wheel speeds and the patches\' states too.'
+                                             + ('' if v2 else ' (Flashed with 0.9.51: re-patch and flash with this version for the '
+                                                              'switches, throttle added, ignition-cut and the extra TC / overrun channels.)'))
                                             if mask is not None else 'no OBD live data patch on this ECU - standard OBD-II values only.'))
         cal = app.ecu_cal or 'NC'
         A = {'cal': cal}
         names = [n for n, _, k in self.ch if k != 'wheel'] + ([*WHEELS] if any(k == 'wheel' for _, _, k in self.ch) else [])
+        if all(w in names for w in WHEEL_NAMES): names.append(SLIP)
         self.names = names; self.build_labels(names)
         self.path = None
         if not self.view_only.get():
@@ -199,6 +216,7 @@ class LoggerTab:
             for n, l in self.lbls.items():
                 v = row.get(n, '')
                 l.config(text=('on' if v == 1 else 'off') if n in FLAGS
+                         else core.IG_MODES[v] if n == 'Ignition cut mode' and isinstance(v, int) and 0 <= v < 4
                          else (f'{v:.0f}' if isinstance(v, float) and abs(v) >= 100 else f'{v}'))
             rate = self.n / max(0.1, time.monotonic() - self.t0)
             self.stat.config(text=f'{"Logging" if self.path else "Watching"}: {self.n} samples, {rate:.1f} per second')
@@ -225,7 +243,7 @@ class LogcfgDialog(tk.Toplevel):
         super().__init__(app); self.app, self.px = app, px
         self.title('OpenPort SD-card logging - choose what to log'); self.transient(app); self.configure(bg=app.cget('bg'))
         self.sup = None
-        self.pmask, self.pknown = None, False                  # OBD live data patch: its installed-patches mask, and whether we know
+        self.pmask, self.pknown, self.pv2 = None, False, False  # OBD live data patch: installed-patches mask, known?, version 2+?
         if app.pt:                                             # connected: only offer the OBD-II PIDs this ECU supports
             try:
                 import ecu as ECU
@@ -233,7 +251,7 @@ class LogcfgDialog(tk.Toplevel):
             except Exception:
                 self.sup = None
             try:
-                with app.lock: self.pmask = probe_patch(app.pt)
+                with app.lock: self.pmask, self.pv2 = probe_patch(app.pt)
                 self.pknown = True
             except Exception:
                 pass
@@ -242,7 +260,7 @@ class LogcfgDialog(tk.Toplevel):
                 st = core.state(app.rom, app.A)
                 if st['obdpid']:
                     self.pmask = (1 if st['revmatch'] else 0) | (2 if st['tc'] else 0) | (4 if st['overrun'] else 0) | (8 if st['igncut'] else 0)
-                    self.pknown = True
+                    self.pknown, self.pv2 = True, app.rom[core.OB.VER_ADDR] >= 2
             except Exception:
                 pass
         self.note = ttk.Label(self, text='', wraplength=px(740), style='Hint.TLabel'); self.note.pack(anchor='w', padx=px(10), pady=(px(10), px(6)))
@@ -261,7 +279,9 @@ class LogcfgDialog(tk.Toplevel):
         self.cat = core.log_catalog()
         if self.pmask is not None:
             pnote = ('Wheel speeds and patch states: your ECU has the OBD live data patch' +
-                     (' (checked on the car). ' if self.app.pt else ' (in the file in tab 2 - flash it first). '))
+                     (' (checked on the car). ' if self.app.pt else ' (in the file in tab 2 - flash it first). ') +
+                     ('' if self.pv2 else 'It is the 0.9.51 version: re-patch and flash with this version for the switches, '
+                                          'throttle added, ignition-cut and extra TC / overrun channels. '))
         elif self.pknown:
             pnote = ('Wheel speeds and patch states need the OBD live data patch (tab 2), which this ECU doesn\'t answer yet. ')
         else:
@@ -278,7 +298,8 @@ class LogcfgDialog(tk.Toplevel):
                 col = ttk.Frame(self.body); col.pack(side='left', fill='both', expand=True, anchor='n', padx=(0, px(10)))
                 frames[c['group']] = ttk.LabelFrame(col, text=c['group']); frames[c['group']].pack(fill='x', pady=px(4), anchor='n')
             if c['patch']:
-                if self.pmask is not None: usable = not c['need'] or bool(self.pmask & c['need'])
+                if self.pmask is not None:                     # this patch (and its patch version) is known to answer it
+                    usable = (not c['need'] or bool(self.pmask & c['need'])) and (self.pv2 or not c['v2'])
                 else: usable = not self.pknown                 # known to be missing -> greyed out
                 dflt = bool(c['default'] and usable and self.pmask is not None)
             else:

@@ -272,10 +272,27 @@ PATCH_LOG = [
     (0xF2, 'Overrun armed', 1, 'x', 'flag', 4, False),
     (0xF3, 'Auto-blip allowed', 1, 'x', 'flag', 1, True),
     (0xF4, 'Decel km/h/s', 1, 'x', 'num', 1, True),
-    (0xF9, 'TC level %', 1, 'x,100,*,255,/', 'pct', 2, True)]
-PATCH_GROUP = 'OBD live data patch (PIDs F1-F9)'
+    (0xF9, 'TC level %', 1, 'x,100,*,255,/', 'pct', 2, True),
+    # added in 0.9.52 (patch version 2; a car flashed with 0.9.51 doesn't answer these - see PATCH_V2)
+    (0xFB, 'Clutch', 1, 'x', 'flag', 0, True),
+    (0xFC, 'Brake', 1, 'x', 'flag', 0, True),
+    (0xFD, 'Throttle added %', 1, 'x,128,-,2,/', 'half128', 0, True),
+    (0xFE, 'Rev-match gear', 1, 'x', 'num', 1, False),
+    (0xFF, 'Downshift switch on', 1, 'x', 'flag', 1, False),
+    (0xE1, 'TC dropping spark', 1, 'x', 'flag', 2, True),
+    (0xE2, 'TC resting', 1, 'x', 'flag', 2, False),
+    (0xE3, 'Overrun time left s', 1, 'x,10,/', 'tenth', 4, False),
+    (0xE4, 'Overrun retard deg', 1, 'x,4,/', 'quarter', 4, False),
+    (0xE5, 'Overrun sport mode', 1, 'x', 'flag', 4, False),
+    (0xE6, 'Ignition cut mode', 1, 'x', 'igmode', 8, True),        # 0 off, 1 rev limiter, 2 launch, 3 flat shift
+    (0xE7, 'Ignition cutting', 1, 'x', 'flag', 8, True),
+    (0xE8, 'Ignition cut RPM', 2, 'x', 'u16', 8, False)]
+PATCH_GROUP = 'OBD live data patch (PIDs E1-E8, F1-FF)'
 PATCH_LEN = {p: n for p, _, n, _, _, _, _ in PATCH_LOG}
 PATCH_LEN[OB.PID_LAST] = 1                                  # FA: which patches are installed
+PATCH_V2 = {p for p in PATCH_LEN if p >= 0xFB or p < 0xF1}  # answered from patch version 2 (0.9.52) on
+IG_MODES = ('off', 'limiter', 'launch', 'flat shift')
+assert set(PATCH_LEN) == set(OB.PIDS)
 
 
 def decode_patch(kind, b):
@@ -284,7 +301,11 @@ def decode_patch(kind, b):
         v = AD.wheel_kmh(int.from_bytes(b[:2], 'big')); return '' if v is None else round(v, 2)
     if kind == 'flag': return 1 if b[0] else 0
     if kind == 'pct': return round(b[0] * 100 / 255)
-    return b[0]
+    if kind == 'half128': return (b[0] - 128) / 2
+    if kind == 'tenth': return b[0] / 10
+    if kind == 'quarter': return b[0] / 4
+    if kind == 'u16': return int.from_bytes(b[:2], 'big')
+    return b[0]                                             # num, igmode (0-3)
 
 
 def log_catalog(A=None, tcs=None):
@@ -294,8 +315,8 @@ def log_catalog(A=None, tcs=None):
     -> [dict(group, name, mode, id, bits, float, rpn, default)]"""
     return ([dict(group='Standard OBD-II (any NC ECU)', name=name, mode=0x01, id=pid, bits=bits, float=False, rpn=rpn, default=d,
                   patch=False, need=0) for name, pid, bits, rpn, d in OBD_LOGCFG]
-            + [dict(group=PATCH_GROUP, name=name, mode=0x01, id=pid, bits=8 * n, float=False, rpn=rpn, default=d, patch=True, need=need)
-               for pid, name, n, rpn, kind, need, d in PATCH_LOG])
+            + [dict(group=PATCH_GROUP, name=name, mode=0x01, id=pid, bits=8 * n, float=False, rpn=rpn, default=d, patch=True, need=need,
+                    v2=pid in PATCH_V2) for pid, name, n, rpn, kind, need, d in PATCH_LOG])
 
 
 def logcfg_custom_text(cal, picked, fmt=None, skip=0):
