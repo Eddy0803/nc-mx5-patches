@@ -51,6 +51,7 @@ def state(rom, A):
         if bytes(rom[A['dwell_site']:A['dwell_site'] + 26]) == AD.dwell_hook(A):
             st['igncut'] = True
             st['ig'] = {k: struct.unpack_from('>f', rom, a)[0] for k, a in IG.TBL.items()}
+            st['ig']['HYST'] = struct.unpack_from('>f', rom, IG.OH_TBL['HYST'])[0]    # NaN before 0.9.57
     except (AssertionError, KeyError):
         pass
     if A.get('task_literals') and TC.installed(rom, A):
@@ -93,7 +94,7 @@ def remove_igncut(rom, A):
     rom[d['dwell_lit']:d['dwell_lit'] + 4] = struct.pack('>I', A['factory_short_dwell'])
     rom[A['spark_site']:A['spark_site'] + 8] = bytes.fromhex(A['spark_orig'])
     rom[sp['term_lit']:sp['term_lit'] + 4] = struct.pack('>I', A['spark_term'])
-    rom[IG.CODE:IG.TBL_END] = b'\xFF' * (IG.TBL_END - IG.CODE)
+    rom[IG.CODE:IG.OH_END] = b'\xFF' * (IG.OH_END - IG.CODE)          # code, tables, cut-point routine + its tables
 
 
 def tc_available(A):
@@ -116,7 +117,8 @@ def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, obd=None):
         except AssertionError:
             if not is_this_igncut(rom, A):
                 raise
-            keep = {k: struct.unpack_from('>f', rom, a)[0] for k, a in IG.TBL.items()}
+            keep = {k: struct.unpack_from('>f', rom, a)[0] for k, a in list(IG.TBL.items()) + list(IG.OH_TBL.items())}
+            keep = {k: v for k, v in keep.items() if v == v}                 # erased (NaN): the default
             keep.update(igncut)
             remove_igncut(rom, A)
             notes += IG.install(rom, keep, A=A)

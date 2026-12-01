@@ -29,6 +29,14 @@ If the coolant gets too hot, the cut point comes down so the engine can't be rev
 
 It's **off by default** (Enable 0). Turn it on in NC Flash.
 
+### Hysteresis (0.9.57)
+Without hysteresis the cut switches off the moment RPM falls back below the cut point, so the limiter buzzes right on it. With **Hysteresis** set, once cutting has started it carries on until RPM falls that far **below** the cut point, then the sparks come back and it waits for the cut point again:
+- **0 = off** (the default, and how it worked before 0.9.57).
+- **Example:** limit 6700 rpm, Hysteresis 200: cutting starts above 6700 and stops below 6500, so the revs bounce between about 6500 and 6700 instead of sitting on 6700.
+- It applies to **every** cut point: the normal limiter, launch and flat shift (and after the overheat cap).
+- **At most 500 rpm**, enforced in the code too. A larger value doesn't make the limiter safer: each cut lasts longer, more unburnt fuel reaches the exhaust, and the bounce is harsher. 100–250 rpm is a sensible range to try.
+- Traction control's spark cuts don't use it: TC makes its own cut decision.
+
 ## Tables (`Engine Limiter - RPM Ignition Cut`)
 | Address | Table | Default |
 |---|---|---|
@@ -40,6 +48,7 @@ It's **off by default** (Enable 0). Turn it on in NC Flash.
 | `0xFE190` | Flat shift RPM (0 = off) | 0 |
 | `0xFE198` | Launch / flat-shift split speed, km/h | 10 |
 | `0xFE19C` | Flat shift minimum pedal, % | 80 |
+| `0xFE1B0` | Hysteresis: keep cutting until RPM falls this far below the cut point, rpm (0 = off, 500 maximum in code) | 0 |
 
 ### Tables (`Engine Limiter - Overheat Protection`)
 | Address | Table | Default |
@@ -59,7 +68,7 @@ It's **off by default** (Enable 0). Turn it on in NC Flash.
 
 ## Testing
 Somewhere safe, with a datalog running (RPM, speed, pedal, fuel pulse width, spark advance):
-1. **Limiter:** in a low gear, rev to the limit. RPM should hold about 300 rpm below the RPM Fuel Cut value, with **fuel pulse width staying above 0** and spark advance dropping by the retard amount. Fuel pulse width at 0 means the fuel cut, not the ignition cut.
+1. **Limiter:** in a low gear, rev to the limit. RPM should hold about 300 rpm below the RPM Fuel Cut value, with **fuel pulse width staying above 0** and spark advance dropping by the retard amount. Fuel pulse width at 0 means the fuel cut, not the ignition cut. With Hysteresis set, RPM should bounce between the cut point and that much below it.
 2. **Launch** (stopped, clutch in, pedal floored): RPM holds at the launch RPM. Release the clutch and it's gone.
 3. **Flat shift** (above the split speed, full throttle, clutch in): RPM falls to and holds at the flat-shift RPM, with no fuel-cut rows during the shift.
 
@@ -69,11 +78,11 @@ Somewhere safe, with a datalog running (RPM, speed, pedal, fuel pulse width, spa
 - **Dwell floor.** Don't remove the 0.2 ms minimum.
 
 ## How it's built
-- **Overheat protection:** the shared cut check calls the routine at `0xFE200` just before comparing RPM with the cut point. That routine reads the coolant temperature (`FFFF6D44` on LFJ1EE) and lowers the cut point when it's hot. Calibrations ported without a confident coolant-temperature address get the ignition cut without it.
+- **Overheat protection and hysteresis:** the shared cut check calls the routine at `0xFE200` just before comparing RPM with the cut point. That routine reads the coolant temperature (`FFFF6D44` on LFJ1EE) and lowers the cut point when it's hot (calibrations ported without a confident coolant-temperature address get the ignition cut without it). It then lowers the cut point by the Hysteresis if the cut was on last time, and records whether RPM is above the result in the latch byte `FFFFAC58` (1 = cutting). The cut check compares the same RPM with the same cut point, so the latch and the cut always agree. Updating from an earlier version rewrites this routine in place and keeps your settings, with Hysteresis 0.
 - **Dwell hook:** the factory short-dwell flag test at `0x50D00` becomes a call (via literal `0x50DDC`) to the dwell routine at `0xFE000`.
 - **Spark hook:** the load of a factory spark-advance term (`FFFF7D68`) at `0x4DAE8` becomes a call (via literal `0x4DCC0`) to the retard routine, which returns that term minus the retard while cutting.
-- **Cut check:** one shared routine, used by both hooks. It reads RPM, speed, pedal and the clutch switch. **Nothing is written to RAM.**
-- **Checksums:** code `0xFE000`–`0xFE17F`, tables `0xFE180`–`0xFE19F`, in flash the factory software doesn't use or checksum. The two hooks are in checksummed blocks, so the flashing tool must recalculate the checksums.
+- **Cut check:** one shared routine, used by both hooks. It reads RPM, speed, pedal and the clutch switch. The only RAM it writes is the hysteresis latch, one byte at `FFFFAC58`, unused by the factory software and romdrop (every port checks it).
+- **Checksums:** code `0xFE000`–`0xFE17F`, tables `0xFE180`–`0xFE1B3`, cut-point routine `0xFE200`–`0xFE2FF`, in flash the factory software doesn't use or checksum. The two hooks are in checksummed blocks, so the flashing tool must recalculate the checksums.
 - **Traction control:** the cut check also has an input for an optional traction-control add-on (not in this repo). Without it, that input is ignored.
 
 `scripts/build_igncut.py` contains the exact code. To check the logic against your own patched ROM, run `tests/igncut_emu.py`.

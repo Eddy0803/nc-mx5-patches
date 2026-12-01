@@ -41,7 +41,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '0.9.56 beta'
+VERSION = '0.9.57 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -408,7 +408,7 @@ class App(tk.Tk):
         self.ig_on = tk.BooleanVar(value=True)
         f = ttk.LabelFrame(body, text='Ignition-cut rev limiter, launch control, flat-foot shift'); f.pack(side='left', fill='both', expand=True, padx=px(4))
         ttk.Checkbutton(f, text='Install / keep this patch', variable=self.ig_on).grid(row=0, column=0, columnspan=3, sticky='w', **PAD)
-        self.ig_vars = {k: tk.StringVar() for k in ('LAUNCH', 'FS', 'RET', 'OFS', 'FSAPP', 'VSPLIT', 'DW')}
+        self.ig_vars = {k: tk.StringVar() for k in ('LAUNCH', 'FS', 'RET', 'OFS', 'FSAPP', 'VSPLIT', 'DW', 'HYST')}
         labelled(f, 1, 'Launch control RPM', self.ig_vars['LAUNCH'], tip='0 = off')
         labelled(f, 2, 'Flat-shift RPM', self.ig_vars['FS'], tip='0 = off')
         labelled(f, 3, 'Timing retard while cutting', self.ig_vars['RET'], tip='degrees')
@@ -416,7 +416,8 @@ class App(tk.Tk):
         labelled(f, 5, 'Flat shift needs pedal above', self.ig_vars['FSAPP'], tip='%')
         labelled(f, 6, 'Launch / flat-shift split speed', self.ig_vars['VSPLIT'], tip='km/h')
         labelled(f, 7, 'Coil dwell while cutting', self.ig_vars['DW'], tip='ms (min 0.2)')
-        ttk.Label(f, text='Rev limit = your RPM Fuel Cut table (change it in NC Flash).', style='Hint.TLabel').grid(row=8, column=0, columnspan=3, sticky='w', **PAD)
+        labelled(f, 8, 'Hysteresis: keep cutting until', self.ig_vars['HYST'], tip='rpm below the cut point (0-500, 0 = off)')
+        ttk.Label(f, text='Rev limit = your RPM Fuel Cut table (change it in NC Flash).', style='Hint.TLabel').grid(row=9, column=0, columnspan=3, sticky='w', **PAD)
         # rev-match
         self.rv_on = tk.BooleanVar(value=True)
         g = ttk.LabelFrame(body, text='Downshift rev-match, upshift hold, anti-stall'); g.pack(side='left', fill='both', expand=True, padx=px(4))
@@ -537,7 +538,7 @@ class App(tk.Tk):
 
     def set_defaults(self, st=None):
         ig = (st or {}).get('ig') or {}
-        d = dict(core.IG.DEFAULTS); d.update({k: v for k, v in ig.items() if v == v})
+        d = dict(core.IG.DEFAULTS, HYST=core.IG.OH_DEFAULTS['HYST']); d.update({k: v for k, v in ig.items() if v == v})
         for k, v in self.ig_vars.items(): v.set(f'{d[k]:g}')
         rv = (st or {}).get('rv') or {}
         self.rv_en.set(bool(rv.get('EN', 0) > 0)); self.rv_up.set(bool(rv.get('UPEN', 0) > 0)); self.rv_as.set(bool(rv.get('ASEN', 0) > 0))

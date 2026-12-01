@@ -40,17 +40,23 @@ RETARD = struct.unpack_from('>I', rom, AD.spark_info(A)['term_lit'])[0]
 assert struct.unpack_from('>I', rom, AD.dwell_info(A)['dwell_lit'])[0] == DWELL, 'ignition cut not installed in this ROM'
 
 
+LATCH = 0xFFFFAC58               # hysteresis latch (0.9.57)
+
+
 def tables(en=1.0, ofs=-300.0, dw=0.3, ret=5.0, fs=0.0, launch=0.0, vsplit=10.0, fsapp=80.0, fuelcut=7000.0, tc=None,
-           oh=0.0, oht1=110.0, oht2=120.0, ohrpm=5000.0):
+           oh=0.0, oht1=110.0, oht2=120.0, ohrpm=5000.0, hyst=0.0):
     for a, v in ((0xFE180, en), (0xFE184, ofs), (0xFE188, dw), (0xFE18C, ret), (0xFE190, fs), (0xFE194, launch),
                  (0xFE198, vsplit), (0xFE19C, fsapp), (A['fuel_cut_rpm'], fuelcut),
                  (0xFE1A0, oh), (0xFE1A4, oht1), (0xFE1A8, oht2), (0xFE1AC, ohrpm)):
         rom[a:a + 4] = f2b(v)
+    rom[0xFE1B0:0xFE1B4] = b'\xFF\xFF\xFF\xFF' if hyst is None else f2b(hyst)
     rom[0xFE380:0xFE384] = b'\xFF\xFF\xFF\xFF' if tc is None else f2b(tc)
 
 
-def run(entry, rpm, vss=0.0, clutch=0, pedal=0.0, flag=0, term=0.0, tcflag=0, ect=90.0, **tb):
-    tables(**tb); ram[:] = bytes(0x10000)
+def run(entry, rpm, vss=0.0, clutch=0, pedal=0.0, flag=0, term=0.0, tcflag=0, ect=90.0, latch=0, keep=False, **tb):
+    tables(**tb)
+    if not keep: ram[:] = bytes(0x10000)
+    if latch is not None: S(LATCH, bytes([latch]))
     if A.get('ect'): S(A['ect'], f2b(ect))
     S(A['rpm'], f2b(rpm)); S(A['speed'], f2b(vss)); S(A.get('igncut_pedal') or A['pedal_in'], f2b(pedal)); S(A['clutch'], bytes([clutch]))
     S(A['dwell_flag'], bytes([flag])); S(A['spark_term'], f2b(term)); S(0xFFFFAC4B, bytes([tcflag]))
@@ -123,4 +129,37 @@ if A.get('ect'):
     c = run(R, 5900, term=0.0, oh=1.0, ect=125.0); check('  caller registers preserved with overheat active (retard path)',
                                                           c.fr[2] == 113.0 and c.fr[4] == 115.0 and c.fr[13] == 124.0 and c.r[4] == 0x1234)
     c = run(D, 5900, oh=1.0, ect=125.0); check('  caller registers preserved (dwell path)', c.fr[4] == 115.0 and c.fr[13] == 124.0 and c.r[4] == 0x1234)
+# hysteresis (0.9.57): once cutting, carry on until RPM falls Hysteresis below the cut point (latch FFFFAC58)
+if bytes(rom[0xFE200:0xFE2FC]).find(struct.pack('>I', LATCH)) >= 0:
+    lat = lambda: ram[LATCH - 0xFFFF0000]
+    c = run(D, 6750); check('hysteresis: cutting sets the latch', c.T == 1 and lat() == 1)
+    c = run(D, 6650); check('  not cutting clears it', c.T == 0 and lat() == 0)
+    c = run(D, 6650, latch=1, hyst=0.0); check('  Hysteresis 0: latched, 6650 < 6700 -> stops (as before)', c.T == 0 and lat() == 0)
+    c = run(D, 6600, latch=1, hyst=200.0); check('  Hysteresis 200: latched, 6600 > 6500 -> keeps cutting', c.T == 1 and lat() == 1)
+    c = run(D, 6450, latch=1, hyst=200.0); check('  ... 6450 < 6500 -> stops, latch cleared', c.T == 0 and lat() == 0)
+    c = run(D, 6600, latch=0, hyst=200.0); check('  not latched: 6600 < 6700 -> no cut (it only lowers the point once cutting)', c.T == 0 and lat() == 0)
+    c = run(D, 6250, latch=1, hyst=2000.0); check('  Hysteresis 2000 capped at 500 in code: 6250 > 6200 cuts', c.T == 1)
+    c = run(D, 6150, latch=1, hyst=2000.0); check('  ... 6150 does not', c.T == 0)
+    c = run(D, 6650, latch=1, hyst=None); check('  erased Hysteresis (NaN): none', c.T == 0)
+    c = run(D, 6650, latch=1, hyst=-300.0); check('  negative Hysteresis: none (never raises the cut point)', c.T == 0)
+    c = run(D, 6750, latch=1, hyst=-300.0); check('  ... 6750 still cuts', c.T == 1)
+    c = run(D, 4400, vss=0.0, clutch=1, launch=4500, latch=1, hyst=200.0); check('  launch 4500: latched, 4400 > 4300 cuts', c.T == 1)
+    c = run(D, 4250, vss=0.0, clutch=1, launch=4500, latch=1, hyst=200.0); check('  launch 4500: 4250 does not', c.T == 0)
+    c = run(D, 5200, vss=60.0, clutch=1, pedal=100.0, fs=5300, latch=1, hyst=200.0); check('  flat shift 5300: latched, 5200 cuts', c.T == 1)
+    c = run(R, 6600, term=0.0, ret=5.0, latch=1, hyst=200.0); check('  retard follows the hysteresis (6600 latched: -5)', abs(c.fr[1] + 5.0) < 1e-6)
+    c = run(D, 6600, en=0.0, latch=1, hyst=200.0); check('  Enable 0: no cut, latch left alone', c.T == 0 and lat() == 1)
+    c = run(R, 6600, term=0.0, latch=1, hyst=200.0); check('  caller registers preserved (retard path, latched)',
+                                                          c.fr[2] == 113.0 and c.fr[4] == 115.0 and c.fr[13] == 124.0 and c.r[4] == 0x1234)
+    c = run(D, 6600, latch=1, hyst=200.0); check('  caller registers preserved (dwell path, latched)', c.fr[4] == 115.0 and c.fr[13] == 124.0 and c.r[4] == 0x1234)
+    if A.get('ect'):
+        c = run(D, 4900, oh=1.0, ect=125.0, latch=1, hyst=200.0); check('  with the overheat limit (5000): latched, 4900 cuts', c.T == 1)
+        c = run(D, 4750, oh=1.0, ect=125.0, latch=1, hyst=200.0); check('  ... 4750 does not', c.T == 0)
+    # a rev sweep, the latch carried between calls: up through the limit, then down
+    seq, prev = [], None
+    for i, rpm in enumerate((6000, 6600, 6690, 6710, 6650, 6550, 6510, 6490, 6600, 6690, 6710)):
+        c = run(D, rpm, hyst=200.0, latch=0 if i == 0 else None, keep=i > 0); seq.append(c.T)
+    check('  sweep 6000..6710..6490..6710 with 200: cuts from 6710 down to 6510, again from 6710',
+          seq == [0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 1], seq)
+else:
+    print('(no hysteresis in this ROM: ignition cut from before 0.9.57)')
 print('ALL PASS' if ok else 'SOME FAILED')

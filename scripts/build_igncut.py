@@ -10,6 +10,8 @@ Cut point (checked by CUTCHK, used by both hooks):
     overheat protection (optional, Overheat Enable > 0): coolant above Start temp lowers the cut point in a straight
     line from the cut point above (at Start temp) to Limited RPM (at Full temp and hotter); never below 3000 rpm.
     Applies to the normal limiter, launch and flat shift alike. Below Start temp nothing changes.
+    hysteresis (0.9.57, Hysteresis table, 0 = off): once cutting, the cut point is lowered by Hysteresis rpm until RPM
+    falls below it (latch byte FFFFAC58, written by the cut-point routine at 0xFE200)
     cutting = Enable > 0 and RPM > cut point
     (also cutting when an optional traction-control add-on is enabled at 0xFE380 and raises flag FFFFAC4B;
      without it 0xFE380 is erased flash (NaN) and the check is ignored)
@@ -30,8 +32,10 @@ Tables (float, big-endian)
     0xFE194 Launch RPM (0 = off)           0
     0xFE198 Launch / flat-shift split speed 10 km/h
     0xFE19C Flat shift minimum pedal %      80
+    0xFE1A0-0xFE1AC overheat protection (OH_TBL)
+    0xFE1B0 Hysteresis, rpm                0    (0..500, capped at 500 in code)
 RAM read: RPM FFFF6D5C, speed FFFF6D04, pedal FFFF56C8, clutch switch byte FFFF7100 (1 = pressed),
-factory dwell flag FFFF7346 bit 5, spark term FFFF7D68. Nothing is written to RAM.
+factory dwell flag FFFF7346 bit 5, spark term FFFF7D68. RAM written: only the hysteresis latch FFFFAC58 (1 byte).
 """
 import struct, sys, os, importlib.util
 
@@ -45,11 +49,15 @@ CODE, CODE_END = 0xFE000, 0xFE180
 TBL = {'EN': 0xFE180, 'OFS': 0xFE184, 'DW': 0xFE188, 'RET': 0xFE18C, 'FS': 0xFE190, 'LAUNCH': 0xFE194,
        'VSPLIT': 0xFE198, 'FSAPP': 0xFE19C}
 TBL_END = 0xFE1A0
-OH_TBL = {'OHEN': 0xFE1A0, 'OHT1': 0xFE1A4, 'OHT2': 0xFE1A8, 'OHRPM': 0xFE1AC}     # overheat rev limit
-OH_DEFAULTS = {'OHEN': 0.0, 'OHT1': 110.0, 'OHT2': 120.0, 'OHRPM': 5000.0}
-OH_LIMITS = {'OHEN': (0.0, 1.0), 'OHT1': (90.0, 130.0), 'OHT2': (95.0, 140.0), 'OHRPM': (3000.0, 7500.0)}
+# tables read by the cut-point routine at 0xFE200: overheat rev limit, and (0.9.57) the cut's hysteresis
+OH_TBL = {'OHEN': 0xFE1A0, 'OHT1': 0xFE1A4, 'OHT2': 0xFE1A8, 'OHRPM': 0xFE1AC, 'HYST': 0xFE1B0}
+OH_DEFAULTS = {'OHEN': 0.0, 'OHT1': 110.0, 'OHT2': 120.0, 'OHRPM': 5000.0, 'HYST': 0.0}
+OH_LIMITS = {'OHEN': (0.0, 1.0), 'OHT1': (90.0, 130.0), 'OHT2': (95.0, 140.0), 'OHRPM': (3000.0, 7500.0), 'HYST': (0.0, 500.0)}
 OH_CODE, OH_END = 0xFE200, 0xFE300
 OH_FLOOR = 3000.0
+MAX_HYST = 500.0               # rpm, also enforced in code
+RAM_LATCH = 0xFFFFAC58         # u8: 1 while the cut is on (hysteresis latch). Unused by stock and romdrop code; every
+                               # port checks AC50-AC59 for factory references (tools/port.py)
 OLD_RETARD = 0xFE0A4          # RETARD address of the version without overheat protection (0.9.x up to 0.9.13)
 DEFAULTS = {'EN': 1.0, 'OFS': -300.0, 'DW': 0.3, 'RET': 5.0, 'FS': 0.0, 'LAUNCH': 0.0, 'VSPLIT': 10.0, 'FSAPP': 80.0}
 LIMITS = {'DW': (0.2, 3.0), 'RET': (0.0, 15.0), 'OFS': (-1000.0, 0.0), 'FS': (0.0, 7500.0), 'LAUNCH': (0.0, 7500.0),
@@ -111,12 +119,38 @@ def assemble(A=None):
 
 
 def assemble_overheat(A=None):
-    """OHLIM at 0xFE200: fr3 = cut point in / capped cut point out. Changes only r0, r1, fr0, fr5 (fr1, fr2 saved)."""
+    """OHLIM at 0xFE200: fr3 = cut point in / final cut point out. Changes only r0, r1, fr0, fr5 (fr1, fr2 saved).
+    1) overheat cap (only when the port knows the coolant temperature)
+    2) hysteresis: while the latch byte is set (the cut was on last time), the cut point is lowered by Hysteresis
+       (0..500 rpm; erased / NaN / 0 = none), so once cutting starts it carries on until RPM falls below that lower
+       point. The latch is then written: 1 when RPM > the cut point, else 0. The caller compares the same RPM with the
+       returned cut point, so its decision and the latch always agree."""
     A = A or AD.LFJ1EE
     a = SA.Asm(OH_CODE); W = a.w
-    if A.get('ect') is None:                              # coolant temperature unknown in this port: no overheat cap
-        W(0x000B); W(0x0009)
-        code = a.assemble(); return code + b'\xFF' * (OH_END - OH_CODE - len(code))
+    if A.get('ect') is not None:
+        _overheat(a, W)
+    a.L('HYST')
+    a.lit('movl', 1, 'P_LATCH'); W(0x6010); W(0x2008); a.br('bt', 'HCMP')            # latch clear -> plain cut point
+    a.lit('movl', 0, 'P_HYST'); W(0xF508)                                            # fr5 = Hysteresis
+    a.lit('mova', 0, 'C_MAXH'); W(0xF008); W(0xF505); a.br('bf', 'H1'); W(0xF50C)    # at most 500 rpm
+    a.L('H1'); W(0xF08D); W(0xF505); a.br('bf', 'HCMP')                              # > 0 (NaN, 0, negative: none)
+    W(0xF351)                                                                        # cut point -= Hysteresis
+    a.L('HCMP')
+    a.lit('movl', 0, 'P_ENGRPM'); W(0xF008); W(0xF035); W(0x0029); W(0x2100)         # latch = rpm > cut point
+    W(0x000B); W(0x0009)
+    P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
+    pool = [('P_LATCH', P(RAM_LATCH)), ('P_HYST', P(OH_TBL['HYST'])), ('C_MAXH', F(MAX_HYST)), ('P_ENGRPM', P(A['rpm']))]
+    if A.get('ect') is not None:
+        pool += [('P_EN', P(OH_TBL['OHEN'])), ('P_ECT', P(A['ect'])), ('P_T1', P(OH_TBL['OHT1'])), ('P_T2', P(OH_TBL['OHT2'])),
+                 ('P_RPM', P(OH_TBL['OHRPM'])), ('C_FLOOR_P', P(OH_END - 4))]
+    a.pool(pool)
+    code = a.assemble()
+    assert a.labels.get('OX', OH_CODE) <= a.labels['HYST'] and OH_CODE + len(code) <= OH_END - 4, hex(OH_CODE + len(code))
+    return code + b'\xFF' * (OH_END - 4 - OH_CODE - len(code)) + F(OH_FLOOR)
+
+
+def _overheat(a, W):
+    """the overheat cap on fr3 (falls through to the hysteresis at the end)"""
     W(0xFF1B); W(0xFF2B)                                  # push fr1, fr2
     a.lit('movl', 1, 'P_EN'); W(0xF018); W(0xF58D); W(0xF055); a.br('bf', 'OX')       # Overheat Enable > 0
     a.lit('movl', 1, 'P_ECT'); W(0xF518)                  # fr5 = coolant temp
@@ -131,13 +165,7 @@ def assemble_overheat(A=None):
     a.L('OL'); W(0xF23C); W(0xF211); W(0xF252)            # fr2 = (cut - limited) * fraction
     W(0xF03C); W(0xF021)                                  # fr0 = cut - fr2
     W(0xF305); a.br('bf', 'OX'); W(0xF30C)                # cut = min(cut, fr0)   (NaN never lowers it)
-    a.L('OX'); W(0xF2F9); W(0xF1F9); W(0x000B); W(0x0009) # pop fr2, fr1 ; return
-    P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
-    a.pool([('P_EN', P(OH_TBL['OHEN'])), ('P_ECT', P(A['ect'])), ('P_T1', P(OH_TBL['OHT1'])), ('P_T2', P(OH_TBL['OHT2'])),
-            ('P_RPM', P(OH_TBL['OHRPM'])), ('C_FLOOR_P', P(OH_END - 4))])
-    code = a.assemble()
-    assert OH_CODE + len(code) <= OH_END - 4, hex(OH_CODE + len(code))
-    return code + b'\xFF' * (OH_END - 4 - OH_CODE - len(code)) + F(OH_FLOOR)
+    a.L('OX'); W(0xF2F9); W(0xF1F9)                       # pop fr2, fr1 ; on to the hysteresis
 
 
 def install(rom, table_values=None, keep_tables=True, A=None):

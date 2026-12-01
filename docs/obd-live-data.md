@@ -34,7 +34,7 @@ It **only adds answers**: it never changes how the engine runs, and the standard
 | `E5` | Overrun sport mode | 1 | 1 = on |
 | `E6` | Ignition cut mode | 1 | 0 off, 1 rev limiter, 2 launch, 3 flat shift |
 | `E7` | Ignition cut cutting now (limiter, launch or flat shift) | 1 | 1 = cutting |
-| `E8` | Ignition cut RPM right now | 2 | rpm (after the overheat cap; 0 when off) |
+| `E8` | Ignition cut RPM right now | 2 | rpm (after the overheat cap and, while cutting, the hysteresis; 0 when off) |
 
 `FB`–`FF` and `E1`–`E8` were added in 0.9.52. A car flashed with 0.9.51's version answers only `F1`–`FA`. NC Patcher checks which version the car has and only asks for what it answers, so re-patch and flash to get the rest.
 
