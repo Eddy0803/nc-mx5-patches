@@ -440,7 +440,7 @@ class Dashboard:
         p = filedialog.askopenfilename(title='Open a datalog', filetypes=[('CSV logs', '*.csv'), ('All files', '*.*')])
         if not p: return
         try:
-            rows, names = read_csv_log(p)
+            rows, names, mapped = read_csv_log(p)
         except Exception as e:
             messagebox.showerror('NC Patcher', f'Could not read that log:\n\n{e}'); return
         self.log_names = [n for n in names if n not in self.chans or self.chans[n].group == LOG_GROUP]
@@ -449,7 +449,14 @@ class Dashboard:
         for _, r in rows: self.add_math(r)
         self.rows, self.ts = rows, [t for t, _ in rows]
         self.fill_tree(); self.enter_review()
-        self.stat.config(text=f'{os.path.basename(p)}: {len(rows)} samples, {self.ts[-1] - self.ts[0]:.0f} s')
+        if self.tree.exists('g:' + LOG_GROUP): self.tree.item('g:' + LOG_GROUP, open=True)
+        shown = {n for p in self.cfg['panes'] for n in p} | set(self.cfg['dials']) | set(self.cfg['bars'])
+        hint = '' if shown & set(names) else '  None of your gauges or chart channels is in this log: right-click a chart pane to add its channels.'
+        self.stat.config(text=f'{os.path.basename(p)}: {len(rows)} samples, {self.ts[-1] - self.ts[0]:.0f} s'
+                              + (f'; {len(mapped)} channels matched to NC Patcher\'s names' if mapped else '') + hint)
+        if mapped:
+            self.app.log_to(self.app.log3, f'Datalog: {os.path.basename(p)} - matched ' +
+                            ', '.join(f'"{s}" as {t}' for t, s in mapped.items()) + '.')
 
     def enter_review(self):
         self.mode = 'log'; self.cursor = self.ts[0]
@@ -752,24 +759,67 @@ def heat(f):
     return '#eb5f50'
 
 
+# other loggers' channel names -> NC Patcher's, so a log from another program fills the same gauges, charts and histograms.
+# (pattern on the lower-cased column name, NC Patcher channel, conversion). Only true equivalents: e.g. "absolute load"
+# (PID 43) is not calculated load (PID 04), so it isn't mapped. The first matching column wins; the original stays too.
+F2C = lambda x: (x - 32) * 5 / 9
+ALIASES = [
+    (r'^(engine )?(rpm|speed \(rpm\))\b|^engine speed\b|^engine rpm', 'RPM', None),
+    (r'vehicle speed.*\bmph\b|^speed.*\bmph\b', 'Speed km/h', lambda x: x * 1.609344),
+    (r'vehicle speed|^speed\b.*(km|kph)', 'Speed km/h', None),
+    (r'coolant temp.*(°f|\(f\))', 'Coolant C', F2C), (r'coolant temp', 'Coolant C', None),
+    (r'intake air temp.*(°f|\(f\))|^iat.*(°f|\(f\))', 'Intake air C', F2C), (r'intake air temp|^iat\b', 'Intake air C', None),
+    (r'timing advance|^ignition timing|^spark advance', 'Timing deg', None),
+    (r'short term fuel trim|^stft', 'STFT %', None), (r'long term fuel trim|^ltft', 'LTFT %', None),
+    (r'mass air ?flow.*g/s|^maf\b(?!.*volt)', 'MAF g/s', None),
+    (r'^(relative |absolute )?throttle position(?!.*°)|^throttle ?\(%', 'Throttle %', None),   # percent only, not angle in degrees
+    (r'accelerator pedal|^pedal position', 'Pedal %', None),
+    (r'calculated (engine )?load|^engine load', 'Load %', None),
+    (r'battery volt|control module voltage|^system voltage', 'Battery V', None),
+    (r'(desired|commanded|target).*(equivalence|lambda)', 'Commanded lambda', None),
+    (r'^(actual |measured )?(equivalence|lambda)|actual equivalence|wideband.*lambda', 'Lambda (front O2)', None),
+]
+
+
+def map_aliases(names):
+    """-> [(source column, NC Patcher channel, conversion or None)] for the columns another logger names differently"""
+    out, used = [], set(names)
+    for pat, target, conv in ALIASES:
+        if target in used: continue
+        for n in names:
+            if re.search(pat, n.lower()):
+                out.append((n, target, conv)); used.add(target); break
+    return out
+
+
 def read_csv_log(path):
-    """a CSV log (NC Patcher's, or any with a header row and the time in the first column) -> ([(t, row)], channel names)"""
-    with open(path, newline='', encoding='utf-8-sig') as f:
-        rd = csv.reader(f); head = next(rd)
-        names = [h.strip() for h in head[1:]]
-        rows, last = [], None
-        for rec in rd:
-            if not rec: continue
-            try: t = float(rec[0])
-            except ValueError: continue
-            if last is not None and t < last: continue
-            row = {}
-            for n, s in zip(names, rec[1:]):
-                try: row[n] = float(s)
-                except ValueError: row[n] = ''
-            rows.append((t, row)); last = t
+    """a CSV log (NC Patcher's, or another program's with a header row and the time in the first column; comma,
+    semicolon or tab separated; decimal commas; time in s or ms) -> ([(t, row)], channel names, {NC name: source column})"""
+    with open(path, newline='', encoding='utf-8-sig', errors='replace') as f:
+        text = f.read()
+    first = text.split('\n', 1)[0]
+    delim = max((',', ';', '\t'), key=first.count)
+    rd = csv.reader(text.splitlines(), delimiter=delim); head = next(rd)
+    names = [h.strip() for h in head[1:]]
+    tscale = 0.001 if re.search(r'\(ms\)|\bms\b|millisec', head[0].lower()) else 1.0
+    num = (lambda s: float(s.replace(',', '.'))) if delim != ',' else float
+    alias = map_aliases(names)
+    rows, last = [], None
+    for rec in rd:
+        if not rec: continue
+        try: t = num(rec[0].strip()) * tscale
+        except ValueError: continue
+        if last is not None and t < last: continue
+        row = {}
+        for n, s in zip(names, rec[1:]):
+            try: row[n] = num(s.strip())
+            except ValueError: row[n] = ''
+        for src, target, conv in alias:
+            v = row.get(src, '')
+            row[target] = round(conv(v), 3) if conv and isinstance(v, float) else v
+        rows.append((t, row)); last = t
     if len(rows) < 2: raise ValueError('it has fewer than 2 samples (a header row, then the time in the first column)')
-    return rows, names
+    return rows, names + [t for _, t, _ in alias], {t: s for s, t, _ in alias}
 
 
 def ask_text(parent, title, prompt, initial=''):
