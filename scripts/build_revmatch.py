@@ -8,7 +8,7 @@ LFJ1EE addresses shown, other calibrations use their own from scripts/addrs.py /
   clutch up:   reload hold timer; detect gear from RPM/speed vs RPM-per-km/h table (+-8%), remember it.
   clutch down and Enable, brake (byte at table address == 1), real pedal <= MaxPedal, speed >= MinSpeed,
   hold timer > 0, remembered gear 2..6 with a non-zero table entry for gear-1:
-      target = speed * K[gear-1] + Offset, capped at MaxTargetRPM
+      target = speed * K[gear-1] + Offset, capped at MaxTargetRPM   (K = gear ratio * final drive * 8.85, see GTBL)
       pct    = Gain*(target - rpm) - DGain*(rpm - prev_rpm), clamped 0 .. min(MaxPct, 40)
       engine-side pedal [FFFF6CA4] = max(real, pct); flag mirror FFFFAC12 = 1; timer--
   otherwise: [FFFF6CA4] = real; FFFFAC12 = real cruise flag [FFFF585E]
@@ -48,14 +48,14 @@ Asm = SA.Asm
 
 CODE = 0xFE400
 TBL = {'EN': 0xFE300, 'MAXPCT': 0xFE304, 'PMAX': 0xFE308, 'VMIN': 0xFE30C, 'BRK': 0xFE310, 'MAXT': 0xFE316,
-       'GAIN': 0xFE318, 'DGAIN': 0xFE31C, 'OFS': 0xFE320, 'MAXRPM': 0xFE324, 'K': 0xFE328,
+       'GAIN': 0xFE318, 'DGAIN': 0xFE31C, 'OFS': 0xFE320, 'MAXRPM': 0xFE324,
        'UPEN': 0xFE340, 'UPOFS': 0xFE344,
        'ASEN': 0xFE350, 'ASRPM': 0xFE354, 'ASGAIN': 0xFE358, 'ASMAX': 0xFE35C, 'ASVMAX': 0xFE360,
        'TGEN': 0xFE364, 'TDEF': 0xFE368, 'TFON': 0xFE36C, 'TFOFF': 0xFE370, 'TWIN': 0xFE374, 'TFBT': 0xFE376,
        'CDLY': 0xFE378, 'MINDEC': 0xFE37C}
 DEFAULTS = {'EN': 0.0, 'MAXPCT': 30.0, 'PMAX': 3.0, 'VMIN': 15.0, 'BRK': None, 'MAXT': 270,     # BRK: from the address set
             'GAIN': 0.03, 'DGAIN': 0.3, 'OFS': 100.0, 'MAXRPM': 6000.0,
-            'K': None, 'UPEN': 0.0, 'UPOFS': 150.0,                                              # K: from the address set
+            'UPEN': 0.0, 'UPOFS': 150.0,
             'ASEN': 0.0, 'ASRPM': 850.0, 'ASGAIN': 0.03, 'ASMAX': 10.0, 'ASVMAX': 20.0,
             'TGEN': 0.0, 'TDEF': 1.0, 'TFON': 2000.0, 'TFOFF': 1500.0, 'TWIN': 364, 'TFBT': 545,  # 2 s / 3 s at ~5.5 ms
             'CDLY': 27,                                                                          # ~150 ms
@@ -63,6 +63,14 @@ DEFAULTS = {'EN': 0.0, 'MAXPCT': 30.0, 'PMAX': 3.0, 'VMIN': 15.0, 'BRK': None, '
 FLOATS = ('EN', 'MAXPCT', 'PMAX', 'VMIN', 'GAIN', 'DGAIN', 'OFS', 'MAXRPM', 'UPEN', 'UPOFS',
           'ASEN', 'ASRPM', 'ASGAIN', 'ASMAX', 'ASVMAX', 'TGEN', 'TDEF', 'TFON', 'TFOFF', 'MINDEC')
 WORDS = ('MAXT', 'TWIN', 'TFBT', 'CDLY')        # u16 (calls)
+# Gearing (0.9.55): final drive, gear ratios 1st-6th and the speed constant, at 0xFD000 (free flash, not checksummed).
+# Each gear's RPM per km/h is worked out in the ECU as gear ratio * final drive * constant, so a different gearbox or
+# diff is just a table edit. Up to 0.9.54 it was one RPM-per-km/h table per gear at 0xFE328 (OLD_K); installing over
+# that works the ratios back out of it, so the car behaves exactly as before.
+GTBL = {'FD': 0xFD000, 'GR': 0xFD004, 'KC': 0xFD01C}
+GTBL_START, GTBL_END = 0xFD000, 0xFD020
+GEAR_LIMITS = {'FD': (2.0, 6.0), 'GR': (0.3, 6.0), 'KC': (5.0, 15.0)}   # a gear ratio of 0 = no such gear
+OLD_K = 0xFE328
 SW_ON, SW_OFF, TAPS, SW_VMAX, CAP_FB_RPM, CAP_FB_T = 0x5AA5, 0xA55A, 3, 3.0, 4000.0, 1100
 # Clutch hold delay: the clutch must stay down this many calls (without coming up) before downshift rev-match or upshift
 # hold may act. Enforced in code: 0 calls (no delay, the old behaviour) .. 91 calls (~500 ms). NC Patcher's slider keeps
@@ -138,6 +146,8 @@ def _assemble(A=None):
     a.lit('movl', 2, 'P_STATE')                       # r2 = &state
     a.lit('movl', 1, 'P_APPIN'); W(0xF318)            # fr3 = real pedal
     a.L('AFTERAPP')                                   # (second entry joins here with its own fr3)
+    a.lit('movl', 1, 'P_FD'); W(0xF818)               # fr8 = final drive
+    a.lit('movl', 1, 'P_KC'); W(0xF018); W(0xF802)    # fr8 *= RPM per km/h at 1:1 -> a gear's RPM per km/h = ratio * fr8
     a.lit('movl', 1, 'P_RPM'); W(0xF418)              # fr4 = rpm
     a.lit('movl', 1, 'P_VSS'); W(0xF518)              # fr5 = speed
     # ---- deceleration estimate (every call): decel_ema += alpha*((prev - speed)*rate - decel_ema); prev = speed
@@ -203,8 +213,8 @@ def _assemble(A=None):
     W(0xF505); a.br('bf', 'NA1')                      # T = speed > 10 ? (fcmp/gt fr0,fr5)
     W(0xF14C); W(0xF153)                              # fr1 = rpm ; fr1 /= speed  -> ratio
     a.lit('mova', 0, 'C_TOL'); W(0xF708)              # fr7 = 0.08
-    a.lit('movl', 1, 'P_K'); W(0xE301)                # r1 = &K[0] ; r3 = 1
-    a.L('GLOOP'); W(0xF019)                           # fmov.s @r1+,fr0   K
+    a.lit('movl', 1, 'P_GR'); W(0xE301)               # r1 = &ratio[0] ; r3 = 1
+    a.L('GLOOP'); W(0xF019); W(0xF082)                # fr0 = K = ratio * fr8 (RPM per km/h in this gear)
     W(0xF68D); W(0xF065); a.br('bf', 'GNEXT')         # fldi0 fr6 ; T = K > 0
     W(0xF21C); W(0xF201); W(0xF25D)                   # fr2 = ratio - K ; fabs fr2
     W(0xF60C); W(0xF672)                              # fr6 = K ; fr6 *= tol
@@ -251,7 +261,7 @@ def _assemble(A=None):
     W(0xE101); W(0x3013); a.br('bf', 'NOTACT')        # up:   gear >= 1
     W(0xE105); W(0x3017); a.br('bt', 'NOTACT')        #       gear <= 5 ; index = gear (one gear higher)
     a.L('KIDX'); W(0x4008)                            # r0 = index*4
-    a.lit('movl', 1, 'P_K'); W(0x310C); W(0xF018)     # fr0 = K[index]
+    a.lit('movl', 1, 'P_GR'); W(0x310C); W(0xF018); W(0xF082)   # fr0 = K = ratio[index] * fr8
     W(0xF18D); W(0xF015); a.br('bf', 'NOTACT')        # K > 0 (gear exists)
     W(0xF052)                                         # fr0 = speed * K
     W(0x2338); a.br('bt', 'UOFS')                     # upshift -> UpOffset
@@ -292,7 +302,7 @@ def _assemble(A=None):
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([('P_STATE', P(RAM_STATE)), ('P_APPIN', P(A['pedal_in'])), ('P_RPM', P(A['rpm'])), ('P_VSS', P(A['speed'])),
             ('P_CLUTCH', P(A['clutch'])), ('P_MAXT', P(TBL['MAXT'])), ('P_CAPT', P(CAP_T)), ('C_10', F(10.0)),
-            ('C_TOL', F(GEAR_TOL)), ('P_K', P(TBL['K'])), ('P_EN', P(TBL['EN'])), ('P_BRKTBL', P(TBL['BRK'])),
+            ('C_TOL', F(GEAR_TOL)), ('P_GR', P(GTBL['GR'])), ('P_FD', P(GTBL['FD'])), ('P_KC', P(GTBL['KC'])), ('P_EN', P(TBL['EN'])), ('P_BRKTBL', P(TBL['BRK'])),
             ('P_HIMASK', P(0xFFFF0000)), ('P_PMAX', P(TBL['PMAX'])), ('P_VMIN', P(TBL['VMIN'])), ('P_OFS', P(TBL['OFS'])),
             ('P_MAXRPM', P(TBL['MAXRPM'])), ('P_GAIN', P(TBL['GAIN'])), ('P_DGAIN', P(TBL['DGAIN'])),
             ('P_MAXPCT', P(TBL['MAXPCT'])), ('C_CAP', F(CAP_PCT)), ('P_CRF', P(A['cruise_flag'])), ('P_APPOUT', P(A['pedal_out'])),
@@ -317,8 +327,39 @@ def write_tables(rom, vals):
     rom[0xFE314:0xFE316] = b'\xFF\xFF'
     for k in WORDS:
         rom[TBL[k]:TBL[k] + 2] = struct.pack('>H', int(vals[k]))
-    for i, k in enumerate(vals['K']):
-        rom[TBL['K'] + 4 * i:TBL['K'] + 4 * i + 4] = struct.pack('>f', k)
+    clamp = lambda k, v: max(GEAR_LIMITS[k][0], min(GEAR_LIMITS[k][1], float(v)))
+    rom[GTBL['FD']:GTBL['FD'] + 4] = struct.pack('>f', clamp('FD', vals['FD']))
+    rom[GTBL['KC']:GTBL['KC'] + 4] = struct.pack('>f', clamp('KC', vals['KC']))
+    gr = (list(vals['GR']) + [0.0] * 6)[:6]
+    for i, r in enumerate(gr):                         # 0 (or nonsense) = no such gear
+        r = float(r) if r == r and r > 0 else 0.0
+        rom[GTBL['GR'] + 4 * i:GTBL['GR'] + 4 * i + 4] = struct.pack('>f', clamp('GR', r) if r else 0.0)
+
+
+def read_gearing(rom):
+    """the gearing tables (final drive, ratios, constant) -> dict, or None if they aren't there (before 0.9.55)"""
+    kc = struct.unpack_from('>f', rom, GTBL['KC'])[0]
+    if not (kc == kc and GEAR_LIMITS['KC'][0] <= kc <= GEAR_LIMITS['KC'][1]): return None
+    return {'FD': struct.unpack_from('>f', rom, GTBL['FD'])[0], 'KC': kc,
+            'GR': [struct.unpack_from('>f', rom, GTBL['GR'] + 4 * i)[0] for i in range(6)]}
+
+
+def gearing_from_k(K, fd, kc=AD.RPM_PER_KMH_FACTOR, factory=()):
+    """RPM-per-km/h per gear (the old table / an address set's 'gears') -> ratios for this final drive and constant,
+    so ratio * final drive * constant gives the same numbers back. A ratio within 0.2 % of the ECU's own factory ratio
+    is shown as that ratio (the old numbers were rounded to 0.1 rpm per km/h); one tuned further keeps its exact value."""
+    out = []
+    for i, k in enumerate((list(K) + [0.0] * 6)[:6]):
+        r = k / (fd * kc) if k == k and k > 0 else 0.0
+        f = factory[i] if i < len(factory) else 0.0
+        out.append(round(f, 4) if r and f and abs(r - f) <= 0.002 * f else round(r, 4))
+    return {'FD': fd, 'KC': kc, 'GR': out}
+
+
+def factory_gearing(rom):
+    """(final drive, ratios) from the ECU's own gear-ratio table, or (4.1, ()) if it isn't found"""
+    gb = AD.gearbox(rom)
+    return (round(gb['final'], 4), [round(r, 4) for r in gb['ratios']]) if gb else (4.1, ())
 
 
 def install(rom, table_values=None, keep_common=True, A=None):
@@ -356,7 +397,16 @@ def install(rom, table_values=None, keep_common=True, A=None):
     had_rev = cur == CODE
     free = [(0xFE300, 0xFE380), (0xFE3C0, CODE_END)] if via_tc else [(0xFE300, CODE_END)]   # FE380-FE3BF: TC's tables
     assert had_rev or all(b == 0xFF for s, e in free for b in rom[s:e]), 'rev-match area 0xFE300-0xFE7FF is not empty'
-    vals = dict(DEFAULTS); vals['BRK'] = A['brake']; vals['K'] = list(A['gears'])
+    gearing = read_gearing(rom) if had_rev else None
+    assert gearing or all(b == 0xFF for b in rom[GTBL_START:GTBL_END]), \
+        f'flash 0x{GTBL_START:05X}-0x{GTBL_END - 1:05X} (rev-match gearing) is not empty - another patch is using it'
+    vals = dict(DEFAULTS); vals['BRK'] = A['brake']
+    fd0, gr0 = factory_gearing(rom)
+    vals.update(gearing_from_k(A['gears'], fd0, factory=gr0))         # factory gearing (the address set's numbers)
+    if had_rev and keep_common and gearing:            # gearing tables there already: keep them
+        vals.update(gearing)
+    elif had_rev and keep_common:                      # before 0.9.55: work the ratios back from its RPM-per-km/h table
+        vals.update(gearing_from_k([struct.unpack_from('>f', rom, OLD_K + 4 * i)[0] for i in range(6)], fd0, factory=gr0))
     if had_rev and keep_common:    # already rev-match (any version): keep every current table value
         for k in FLOATS:
             v = struct.unpack_from('>f', rom, TBL[k])[0]
@@ -367,7 +417,6 @@ def install(rom, table_values=None, keep_common=True, A=None):
             v = struct.unpack_from('>H', rom, TBL[k])[0]
             if v != 0xFFFF:        # erased (table not present in older version) -> keep default
                 vals[k] = v
-        vals['K'] = [struct.unpack_from('>f', rom, TBL['K'] + 4 * i)[0] for i in range(6)]
     vals.update(table_values or {})
     rom[0xFE300:0xFE380] = b'\xFF' * 0x80
     rom[CODE:CODE_END] = b'\xFF' * (CODE_END - CODE)   # remove any older rev-match code

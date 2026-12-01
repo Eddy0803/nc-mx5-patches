@@ -23,9 +23,10 @@ AD = importlib.util.module_from_spec(spec); spec.loader.exec_module(AD)
 # patch kind (from the file name) -> (suffix, table ranges: settings you may have changed, skipped when checking
 # a ROM before removal and erased on removal)
 KINDS = {'_igncut.patch': ('igncut', [(0xFE180, 0xFE1B0)]),
-         '_downshift_revmatch.patch': ('revmatch', [(0xFE300, 0xFE380)]),
+         '_downshift_revmatch.patch': ('revmatch', [(0xFE300, 0xFE380), (0xFD000, 0xFD020)]),   # + gearing (0.9.55)
          '_overrun.patch': ('overrun', [(0xFF000, 0xFF060)])}
-FREE = (0xFE000, 0xFF400)       # where the patches' code and tables live: erased (0xFF) in a stock ROM
+FREE = [(0xFD000, 0xFD020), (0xFE000, 0xFF400)]   # where the patches' code and tables live: erased (0xFF) in a stock ROM
+in_free = lambda i: any(a <= i < b for a, b in FREE)
 
 
 def signature(kind, A):
@@ -70,7 +71,7 @@ def main():
         sys.exit('patch site does not match the factory or the patched code - refusing '
                  '(another patch there, or a different calibration)')
     in_tables = lambda i: any(a <= i < b for a, b in tables)
-    area = [i for i in range(*FREE) if delta[i] or in_tables(i)]
+    area = [i for a, b in FREE for i in range(a, b) if delta[i] or in_tables(i)]
     if mode == 'apply':     # the patch's code / table area must still be empty (erased flash)
         if any(rom[i] != 0xFF for i in area):
             sys.exit('the free area this patch uses is not empty in your ROM - another patch is using it; refusing')
@@ -80,7 +81,7 @@ def main():
                      'removing it with this file would corrupt it; refusing')
 
     for i in range(6, len(rom)):
-        if in_tables(i) and FREE[0] <= i < FREE[1]:
+        if in_tables(i) and in_free(i):
             rom[i] = 0xFF if mode == 'remove' else rom[i] ^ delta[i]
         elif delta[i]:
             rom[i] ^= delta[i]

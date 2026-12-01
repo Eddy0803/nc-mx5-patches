@@ -40,7 +40,7 @@ SITE_KEYS = {'spark_site': 0x4DAE8, 'crosscheck_load': 0xB5FF0, 'fuelcut_load': 
 WINDOWS = [(16, 16), (12, 12), (8, 12), (12, 8), (8, 8), (6, 6), (4, 8), (8, 4), (4, 4),
            (0, 16), (0, 12), (0, 8), (16, 1), (12, 1), (8, 1)]          # centred, then starting / ending at the site
 MIN_SHARE, MIN_AGREE = 0.75, 2
-PATCH_AREAS = [(0xFE000, 0xFE300), (0xFE300, 0xFE800)]
+PATCH_AREAS = [(0xFD000, 0xFD020), (0xFE000, 0xFE300), (0xFE300, 0xFE800)]   # FD000: rev-match gearing (0.9.55)
 
 
 # ---------------------------------------------------------------- masked pattern search

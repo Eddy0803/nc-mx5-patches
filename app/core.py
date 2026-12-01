@@ -375,12 +375,14 @@ def with_switches(A):
 
 
 def defs_source(A):
-    if A['cal'] == 'LFJ1EE': return os.path.join(BASE, 'ncflash', 'lfj1ee_custom_tables.xml')
-    c = A['cal'].lower()
-    for folder in (PORTS, os.path.join(BASE, 'patches')):          # the user's own port first, then the bundled one
-        p = os.path.join(folder, c, f'{c}_custom_tables.xml')
-        if os.path.exists(p): return p
-    return None
+    """the patch table definitions for this calibration. LFJ1EE's file; for any other calibration the same tables (same
+    addresses everywhere) without those of patches it can't have, written fresh each time so they never fall behind"""
+    src = os.path.join(BASE, 'ncflash', 'lfj1ee_custom_tables.xml')
+    if A['cal'] == 'LFJ1EE': return src
+    out = os.path.join(DATA, 'defs'); os.makedirs(out, exist_ok=True)
+    p = os.path.join(out, f"{A['cal'].lower()}_custom_tables.xml")
+    open(p, 'w', encoding='utf-8').write(DEFS.for_calibration(A['cal'], rev_available(A), overrun_available(A), tc_available(A), src))
+    return p
 
 
 def ncflash_definition(cal):

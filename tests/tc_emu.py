@@ -175,7 +175,7 @@ def tick():
     second = DUAL and ENTRY[0] % 2 == 1; ENTRY[0] += 1      # two-path software: alternate the two task lists
     c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; sp = c.r[15]; c.call(TC.ENTRY2 if second else 0xFE800)
     assert c.r[15] == sp, 'stack unbalanced'
-    assert c.tr <= {0, 1, 2, 3, 15} and c.tf <= set(range(8)), (c.tr, c.tf)
+    assert c.tr <= {0, 1, 2, 3, 15} and c.tf <= set(range(9)), (c.tr, c.tf)   # fr8: rev-match gearing
     return R(FLAG, 1)[0], R(LVL, 1)[0], b2f(R(A['pedal_out'], 4))
 
 def run(calls, *w, **kw):

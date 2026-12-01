@@ -23,8 +23,11 @@
 <scaling name="sw_win" units="calls ~5.5 ms (364 = 2 s)" toexpr="x" frexpr="x" format="%0.0f" min="50" max="2000" inc="10" storagetype="uint16" endian="big"/>
 <scaling name="sw_fbt" units="calls ~5.5 ms (545 = 3 s, max 1100)" toexpr="x" frexpr="x" format="%0.0f" min="0" max="1100" inc="10" storagetype="uint16" endian="big"/>
 <scaling name="rm_cdly" units="ms the clutch must be held (0-500, 0 = no delay; 50-400 recommended)" toexpr="x*5.5" frexpr="x/5.5" format="%0.0f" min="0" max="500" inc="5.5" storagetype="uint16" endian="big"/>
+<scaling name="rm_decel" units="km/h/s braking before a downshift blip (0 = every braked downshift; sporty ~5-12; approximate, tune on car)" toexpr="x" frexpr="x" format="%0.1f" min="0" max="40" inc="0.5" storagetype="float" endian="big"/>
 <scaling name="sw_rpm" units="rpm (max 4000)" toexpr="x" frexpr="x" format="%0.0f" min="1000" max="4000" inc="50" storagetype="float" endian="big"/>
-<scaling name="rm_k" units="rpm per km/h" toexpr="x" frexpr="x" format="%0.1f" min="0" max="200" inc="0.5" storagetype="float" endian="big"/>
+<scaling name="rm_fd" units="final drive ratio (e.g. 4.100)" toexpr="x" frexpr="x" format="%0.3f" min="2" max="6" inc="0.001" storagetype="float" endian="big"/>
+<scaling name="rm_gr" units="gear ratio (0 = no such gear)" toexpr="x" frexpr="x" format="%0.3f" min="0" max="6" inc="0.001" storagetype="float" endian="big"/>
+<scaling name="rm_kc" units="rpm per km/h at a 1:1 overall ratio" toexpr="x" frexpr="x" format="%0.2f" min="5" max="15" inc="0.01" storagetype="float" endian="big"/>
 <scaling name="ov_pct" units="%" toexpr="x" frexpr="x" format="%0.0f" min="0" max="100" inc="5" storagetype="float" endian="big"/>
 <scaling name="ov_sec" units="s (max 5)" toexpr="x" frexpr="x" format="%0.1f" min="0" max="5" inc="0.1" storagetype="float" endian="big"/>
 <scaling name="ov_rpm" units="rpm" toexpr="x" frexpr="x" format="%0.0f" min="1500" max="7500" inc="100" storagetype="float" endian="big"/>
@@ -38,8 +41,14 @@
 <scaling name="ov_spwin" units="s (0.3-5): TCS off then on within this toggles sport mode" toexpr="x" frexpr="x" format="%0.1f" min="0.3" max="5" inc="0.1" storagetype="float" endian="big"/>
 <scaling name="ov_hex8" units="hex byte (mask, value when TCS is off)" toexpr="x" frexpr="x" format="%02x" min="0" max="255" inc="1" storagetype="uint8" endian="big"/>
 <scaling name="tc_kmh" units="km/h" toexpr="x" frexpr="x" format="%0.1f" min="0" max="30" inc="0.5" storagetype="float" endian="big"/>
-<scaling name="tc_slippct" units="% of road speed" toexpr="x" frexpr="x" format="%0.0f" min="0" max="50" inc="1" storagetype="float" endian="big"/>
+<scaling name="tc_slippct" units="% of road speed" toexpr="x" frexpr="x" format="%0.0f" min="5" max="20" inc="1" storagetype="float" endian="big"/>
 <scaling name="tc_vmin" units="km/h (front wheels, min 2)" toexpr="x" frexpr="x" format="%0.0f" min="2" max="100" inc="1" storagetype="float" endian="big"/>
+<scaling name="tc_kp" units="Kp (proportional)" toexpr="x" frexpr="x" format="%0.2f" min="0.1" max="5" inc="0.1" storagetype="float" endian="big"/>
+<scaling name="tc_deg" units="deg" toexpr="x" frexpr="x" format="%0.1f" min="0" max="10" inc="0.5" storagetype="float" endian="big"/>
+<scaling name="tc_lvl" units="% intervention" toexpr="x" frexpr="x" format="%0.0f" min="0" max="95" inc="5" storagetype="float" endian="big"/>
+<scaling name="tc_thr" units="% less throttle" toexpr="x" frexpr="x" format="%0.0f" min="0" max="50" inc="5" storagetype="float" endian="big"/>
+<scaling name="tc_ki" units="Ki per call (integral)" toexpr="x" frexpr="x" format="%0.3f" min="0" max="2" inc="0.05" storagetype="float" endian="big"/>
+<scaling name="tc_kd" units="Kd (derivative)" toexpr="x" frexpr="x" format="%0.2f" min="0" max="5" inc="0.1" storagetype="float" endian="big"/>
 <scaling name="tc_calls" units="calls of ~5.5 ms" toexpr="x" frexpr="x" format="%0.0f" min="0" max="255" inc="1" storagetype="uint8" endian="big"/>
 <scaling name="tc_pct" units="% pedal" toexpr="x" frexpr="x" format="%0.0f" min="0" max="100" inc="5" storagetype="float" endian="big"/>
 

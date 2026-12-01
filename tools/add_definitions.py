@@ -54,13 +54,25 @@ RETIRED_TABLES = {
     # Rate replaced by Kp at fe38c, Ki at fe3b4, Kd at fe3b8)
     'TC - Full Intervention at Slip, x the allowed slip over it (custom patch)': 'fe3a8',
     'TC - Ease Off Rate, level steps per call (255 = full) (custom patch)': 'fe3a2',
+    # rev-match up to 0.9.54: one RPM-per-km/h number per gear; now final drive x gear ratio x constant (0xFD000)
+    'Rev Match - RPM per km/h, 1st to 6th, 0 = no gear (custom patch)': 'fe328',
 }
-RETIRED_SCALINGS = {'blip_len', 'igncut_flatrpm', 'ov_fuel', 'tc_accel', 'tc_alpha', 'tc_dt', 'tc_rate', 'tc_full', 'tc_decay'}
+RETIRED_SCALINGS = {'blip_len', 'igncut_flatrpm', 'ov_fuel', 'tc_accel', 'tc_alpha', 'tc_dt', 'tc_rate', 'tc_full', 'tc_decay', 'rm_k'}
 GROUPS = {'igncut': ('Engine Limiter - RPM Ignition Cut', 'Engine Limiter - Overheat Protection'),
           'revmatch': ('DBW - Downshift Rev Match', 'DBW - Upshift Hold', 'DBW - Rev Match / Upshift Hold - Shared',
                        'DBW - Anti-Stall'),
           'overrun': ('Spark - Overrun Crackle',),
           'tc': ('Traction Control - Spark Cut',)}
+
+
+def for_calibration(cal, rev=True, ov=True, tc=True, source=SOURCE):
+    """the patch table definitions for another calibration: the LFJ1EE ones (the patch areas are at the same addresses on
+    every calibration), without the tables of patches that calibration can't have. Built from the current file every
+    time, so a ported calibration gets every table the LFJ1EE one has."""
+    txt = open(source, encoding='utf-8-sig').read().replace('(NC Flash / EcuFlash metadata format, LFJ1EE)',
+                                                             f'(NC Flash / EcuFlash metadata format, {cal})')
+    drop = [k for k, on in (('DBW - ', rev), ('Overrun - ', ov), ('Traction Control - ', tc)) if not on]
+    return '\n'.join(l for l in txt.splitlines() if not any(d in l for d in drop)) + '\n'
 
 
 def read_source(only, source=SOURCE):

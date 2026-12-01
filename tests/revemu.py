@@ -89,7 +89,7 @@ R = lambda a, n: bytes(ram[a - 0xFFFF0000:a - 0xFFFF0000 + n])
 def tables(en=1.0, maxpct=30.0, pmax=3.0, vmin=15.0, brk=None, maxt=270, gain=0.03, dgain=0.3, ofs=0.0, maxrpm=6000.0,
            K=(113.8, 68.5, 48.3, 36.3, 29.5, 0.0), upen=0.0, upofs=0.0,   # tests use the 5-speed gearing
            asen=0.0, asrpm=850.0, asgain=0.03, asmax=10.0, asvmax=20.0,
-           tgen=0.0, tdef=1.0, tfon=2000.0, tfoff=1500.0, twin=364, tfbt=545, cdly=27, mindec=0.0):
+           tgen=0.0, tdef=1.0, tfon=2000.0, tfoff=1500.0, twin=364, tfbt=545, cdly=27, mindec=0.0, fd=1.0, kc=1.0):
     for a, v in ((0xFE300, en), (0xFE304, maxpct), (0xFE308, pmax), (0xFE30C, vmin), (0xFE318, gain), (0xFE31C, dgain),
                  (0xFE320, ofs), (0xFE324, maxrpm), (0xFE340, upen), (0xFE344, upofs),
                  (0xFE350, asen), (0xFE354, asrpm), (0xFE358, asgain), (0xFE35C, asmax), (0xFE360, asvmax),
@@ -98,7 +98,10 @@ def tables(en=1.0, maxpct=30.0, pmax=3.0, vmin=15.0, brk=None, maxt=270, gain=0.
     rom[0xFE374:0xFE376] = struct.pack('>H', twin); rom[0xFE376:0xFE378] = struct.pack('>H', tfbt)
     rom[0xFE378:0xFE37A] = struct.pack('>H', cdly)
     rom[0xFE310:0xFE314] = struct.pack('>I', A['brake'] if brk is None else brk); rom[0xFE316:0xFE318] = struct.pack('>H', maxt)
-    for i, k in enumerate(K): rom[0xFE328 + 4 * i:0xFE32C + 4 * i] = f2b(k)
+    # gearing tables (0xFD000): final drive, ratios 1st-6th, RPM per km/h at 1:1. Final drive 1 and constant 1 make each
+    # ratio the gear's RPM per km/h, so K below reads as before
+    rom[0xFD000:0xFD004] = f2b(fd); rom[0xFD01C:0xFD020] = f2b(kc)
+    for i, k in enumerate(K): rom[0xFD004 + 4 * i:0xFD008 + 4 * i] = f2b(k)
 def inputs(clutch, brake, pedal, rpm, vss, cruise=0):
     S(A['clutch'], bytes([clutch])); S(A['brake'], bytes([brake]))
     S(A['pedal_in'], f2b(pedal)); S(A['rpm'], f2b(rpm)); S(A['speed'], f2b(vss)); S(A['cruise_flag'], bytes([cruise]))
@@ -112,7 +115,7 @@ def tick():
     stop = (A['pedal_copy2'] if second else A.get('pedal_copy')) if A.get('pedal_override') else None
     c = CPU(rom, ram); c.call(0xFE3C0 if second else 0xFE400, stop_at=stop)
     assert not c.stopped, 'handed over to the factory pedal routine'
-    assert c.tr <= {0, 1, 2, 3} and c.tf <= set(range(8)), (c.tr, c.tf)
+    assert c.tr <= {0, 1, 2, 3} and c.tf <= set(range(9)), (c.tr, c.tf)      # fr8: RPM per km/h per gear ratio
     return b2f(R(A['pedal_out'], 4)), R(0xFFFFAC12, 1)[0], struct.unpack('>H', R(0xFFFFAC10, 2))[0], R(0xFFFFAC13, 1)[0]
 
 ROMDROP_RAM = ((0xFFFFAC08, 0xFFFFAC0C), (0xFFFFAC18, 0xFFFFAC22))   # romdrop's own RAM: flex fuel AC08-0B, VOLEFF AC18, VOLFLOW AC1C, FS/LC AC20-21
@@ -181,6 +184,24 @@ inputs(1, 1, 0.0, 2000.0, 2000 / 113.8 + 0.0); o = tick()
 check('in 1st (no lower gear): inactive', o[0] == 0.0 and o[1] == 0, str(o))
 inputs(0, 0, 0.0, 3000.0, 3000 / 29.5); tick(); inputs(1, 1, 0.0, 3000.0, 3000 / 29.5); o = tick()
 check('5th -> 4th target uses K[4th]=36.3', o[1] == 1 and o[0] > 0, str(o))
+# gearing tables: a 10% shorter final drive (diff swap) moves gear detection and the blip target up 10%
+gd = []
+for fd in (1.0, 1.1):
+    tables(fd=fd); S(0xFFFFAC13, bytes([0]))
+    inputs(0, 0, 0.0, 40 * 48.3 * 1.1, 40.0); tick(); gd.append(R(0xFFFFAC13, 1)[0])
+check('final drive 1.1: 3rd detected at 10% higher revs (and not with the old 1.0)', gd == [0, 3], str(gd))
+bl = []
+for fd in (1.0, 1.1):                                  # 3 -> 2 at 40 km/h: target 40 * 68.5 * fd
+    tables(fd=fd, gain=0.03, dgain=0.0); S(0xFFFFAC13, bytes([3])); inputs(1, 1, 0.0, 2800.0, 40.0); S(0xFFFFAC14, f2b(2800.0))
+    bl.append(tick()[0])
+check('final drive 1.1: downshift target 3014 rpm, so at 2800 rpm it still blips (the old 2740 target would not)',
+      bl[0] == 0.0 and bl[1] > 0, str(bl))
+gk = []
+for kc, fd in ((8.85, 113.8 / 8.85 / 113.8), (1.0, 1.0)):   # the same numbers split differently between ratio, diff and constant
+    tables(fd=fd, kc=kc, K=tuple(k for k in (113.8, 68.5, 48.3, 36.3, 29.5, 0.0))); S(0xFFFFAC13, bytes([0]))
+    inputs(0, 0, 0.0, 3000.0, 3000 / 48.3); tick(); gk.append(R(0xFFFFAC13, 1)[0])
+check('ratio x final drive x constant is what counts (constant 8.85 with a matching final drive = 1:1 tables)', gk == [3, 3], str(gk))
+tables()
 tables(maxpct=80.0); inputs(0, 0, 0.0, 1500.0, 40.0 * 48.3 / 48.3 * 1500 / 1500 * 1500 / (40 * 48.3) * 40); tick()
 S(0xFFFFAC13, bytes([3])); inputs(1, 1, 0.0, 1000.0, 40.0); S(0xFFFFAC14, f2b(1000.0)); o = tick()
 check('MaxPct 80 capped at 40', abs(o[0] - 40.0) < 1e-4, str(o))

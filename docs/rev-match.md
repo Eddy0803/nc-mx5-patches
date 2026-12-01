@@ -137,7 +137,9 @@ Rev-match opens the throttle without your foot on the pedal, so every way it can
 | `FE318` | Gain, % pedal per rpm below target | 0.03 |
 | `FE31C` | Damping, % per rpm rise per call | 0.3 |
 | `FE324` | Max target RPM | 6000 |
-| `FE328` | RPM per km/h, 1st–6th (0 = no such gear) | 113.8, 68.5, 48.3, 36.3, 29.5, 0 |
+| `FD000` | Gearing - Final drive ratio | your ECU's factory value (4.100) |
+| `FD004` | Gearing - Gear ratios, 1st–6th (0 = no such gear) | your ECU's factory values (5-speed: 3.136, 1.888, 1.330, 1.000, 0.814, 0) |
+| `FD01C` | Gearing - RPM per km/h at a 1:1 overall ratio (speed calibration) | 8.85 |
 
 ### `DBW - Anti-Stall`
 | Address | Table | Default |
@@ -148,10 +150,15 @@ Rev-match opens the throttle without your foot on the pedal, so every way it can
 | `FE35C` | Max pedal % (limit 20) | 10 |
 | `FE360` | Max speed, km/h | 20 |
 
-## Set the RPM-per-km/h table for your car
-The defaults are for the **5-speed** (gears 3.136 / 1.888 / 1.330 / 1.000 / 0.814, final drive 4.10, stock tyre size), and the 6th entry is 0. A **6-speed**, a different final drive or different tyres need different values. The easiest way to get them is from a datalog:
-1. Drive steadily in each gear with the clutch fully up.
-2. Run `python tools/gearcal.py your.bin your_log.csv` to get the measured RPM per km/h for each gear.
+## Gearing: a different diff or gearbox
+Rev-match needs to know how many rpm each gear gives per km/h: to tell which gear you're in (when the clutch comes up) and what rpm the next gear down needs. It works that out in the ECU as **gear ratio × final drive × 8.85**, from three tables in NC Flash (or NC Patcher tab 3), under **DBW - Rev Match / Upshift Hold - Shared**:
+
+- **Final drive ratio** and **Gear ratios, 1st–6th** start at **your ECU's own factory values** (a 6-speed gets its 6-speed ratios; a 5-speed has 0 for 6th).
+- Fitted a **different diff** (e.g. a 4.30)? Change the final drive. A **different gearbox or gear set**? Change the gear ratios. Nothing else is needed, no re-patching.
+- **Tyre size doesn't matter:** the ECU's own speed comes from wheel rotation too, so a bigger or smaller tyre changes rpm and indicated speed together.
+- **RPM per km/h at 1:1** (8.85) is the speed calibration. Leave it unless gear detection is off by the same % in every gear (check with a datalog of RPM and Speed: measured rpm per km/h ÷ (ratio × final drive)). `python tools/gearcal.py your.bin your_log.csv` measures rpm per km/h per gear from a log.
+
+Up to 0.9.54 this was one "RPM per km/h" table per gear (`FE328`). Re-patching with 0.9.55 or later works the ratios out of it, so the car behaves the same (within 0.2%; any values you'd tuned are kept exactly). The old table is removed from NC Flash when you click "Show the new tables in NC Flash".
 
 ## Tuning
 | Symptom | Change |

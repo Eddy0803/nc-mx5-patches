@@ -10,7 +10,7 @@ romdrop's own LFJ1EE patch was applied to a stock LFJ1EE ROM (as romdrop does), 
 | Check | Result |
 |---|---|
 | Code romdrop changes vs. the code sites the patches hook | **No overlap.** romdrop changes 59 byte ranges; none touch the ignition-cut, rev-match or overrun hook sites, their literals, or the factory routines they rely on. |
-| Free flash | **No overlap.** romdrop's added code is at `0xFB9D0`–`0xFC843`. The patches use `0xFE000`–`0xFE19F`, `0xFE200`–`0xFEBFF` (ignition-cut overheat cap, rev-match, traction control), `0xFEC00`–`0xFEFFF` (OBD live data) and `0xFF000`–`0xFF3FF`. |
+| Free flash | **No overlap.** romdrop's added code is at `0xFB9D0`–`0xFC843`. The patches use `0xFD000`–`0xFD01F` (rev-match gearing), `0xFE000`–`0xFE19F`, `0xFE200`–`0xFEBFF` (ignition-cut overheat cap, rev-match, traction control), `0xFEC00`–`0xFEFFF` (OBD live data) and `0xFF000`–`0xFF3FF`. romdrop changes `0xF3E70`–`0xF3EA7`, `0xFB9D0`–`0xFC843` and 4 bytes at `0xFFC4C`, and nothing points into the patches' areas. |
 | RAM | **No overlap** (from 0.9.24). romdrop uses `FFFFAB00`, `FFFFAC00`–`AC0D` (including the flex-fuel CAN buffer at `AC00`–`AC07`) and `FFFFAC18`–`AC3B`. The patches use `AC10`–`AC17`, `AC40`–`AC4C` (traction control), `AC50`–`AC59` and `ACD0`–`ACE3`. Every way romdrop addresses its RAM was traced, including 16-bit addresses and moving pointers. |
 | Installing | NC Patcher's installers accept a romdrop ROM for all three patches. |
 | Emulator tests | The ignition-cut, rev-match and overrun emulators all pass on the combined ROM. |
