@@ -79,7 +79,7 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
    | Ignition cut | launch RPM, flat-shift RPM, retard, offset, flat-shift pedal threshold, split speed, coil dwell |
    | Rev-match | rev-match, upshift hold, anti-stall and the downshift on/off switch, each on or off; a slider for the clutch hold delay (recommended 50–400 ms: how long the clutch must be down before the throttle opens) |
    | Overrun crackle | on or off, Strength (spark: mild to aggressive slider), duration after lift-off, fuel during the burst (lambda 0.80–1.20 at each of the 4 RPM points, with a **Ford defaults** button), **Sport mode only** (needs the TCS byte from tab 1; see [overrun.md](overrun.md#sport-mode-tcs-button)) |
-   | Traction control | on or off, **Slip allowed** (km/h, plus % of speed: how much faster a rear wheel may turn than the front on its side; raise it if it cuts too early), only above a pedal %. Needs the ignition cut (it cuts spark through it). See [traction-control.md](traction-control.md) |
+   | Traction control | withdrawn until it has been tested on a car: the box only offers to **remove** it from a file that already has it |
    | OBD live data | no settings: the ECU also answers extra OBD-II PIDs with the four wheel speeds and the patches' live states, so tab 4 and an OpenPort can log them while you drive. Only adds answers; never changes how the engine runs. See [obd-live-data.md](obd-live-data.md) |
 
    Fine tuning (gains, offsets, gearing, overrun limits) is done in NC Flash. See [overrun.md](overrun.md) before turning the crackle on.
@@ -102,7 +102,7 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
 
 **Supported calibrations:** 85 manual calibrations are built in (see [calibrations.md](calibrations.md)), so most stock files are recognised straight away. Calibrations without rev-match (4 of them) have rev-match and traction control greyed out.
 
-**Unticked patches are left as they are:** "Install / keep this patch" off means the app doesn't touch that patch, it doesn't remove it. To stop one working, untick its "on" box (e.g. **Traction control on**) and save.
+**Unticked patches are left as they are:** "Install / keep this patch" off means the app doesn't touch that patch, it doesn't remove it. To stop one working, untick its "on" box (e.g. **Overrun on**) and save.
 
 **Unsupported calibration:** the app says so. A manual calibration that isn't built in can be ported with `tools/port.py` ([porting.md](porting.md)); NC Patcher then recognises it, and a port of your own is used instead of a built-in one for the same calibration.
 

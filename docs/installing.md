@@ -18,11 +18,7 @@ python scripts/apply_patch.py "stock - igncut - revmatch.bin" patches/lfj1ee/lfj
 
 Use any patch on its own, or several in any order.
 
-**Traction control** (optional, needs the ignition cut) has no `.patch` file, because it shares the task slot with rev-match. Install it with NC Patcher or with:
-```
-python scripts/build_tc.py "stock - igncut - revmatch - overrun.bin" EN=1
-```
-See [traction-control.md](traction-control.md).
+**Traction control has been withdrawn** until it has been tested properly on a car: NC Patcher no longer installs it. If your file already has it, NC Patcher's tab 2 can take it out (the ignition cut and rev-match keep working).
 
 **To remove a patch,** run the same command on the patched file. It refuses if the ROM holds a different version of the patch, because removing it with the wrong file would corrupt the ROM.
 
@@ -41,7 +37,6 @@ python scripts/upgrade_overrun.py "stock - igncut - revmatch - overrun - igncut 
 - **Overheat protection** (part of the ignition cut): off. When on: the rev limit drops above 110 °C coolant, to 5000 rpm at 120 °C.
 - **Rev-match, upshift hold and anti-stall:** all off. When on: 30% max throttle (code limit 40%), 1.5 s max hold, 150 ms clutch hold delay (recommended 50–400 ms, code limit 0–500 ms), from 15 km/h. See [rev-match.md](rev-match.md#safety-limits-and-why-theyre-set-where-they-are) for why.
 - **Overrun crackle:** off.
-- **Traction control:** off. When on: cuts while a rear wheel turns more than 3 km/h + 10% faster than the front on its side, only above 20% pedal, 5 km/h and 2,000 rpm; never with the brake on, the clutch down (or 0.1 s after), or stale wheel-speed data.
 
 Run any script with no arguments to see every option. They're described in [ignition-cut.md](ignition-cut.md), [rev-match.md](rev-match.md) and [overrun.md](overrun.md).
 

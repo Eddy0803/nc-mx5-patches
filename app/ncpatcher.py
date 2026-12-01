@@ -41,7 +41,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '0.9.61 beta'
+VERSION = '0.9.62 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -500,13 +500,21 @@ class App(tk.Tk):
         autowrap(self.ov_sport_note, o)
         autowrap(lam_hint, o); autowrap(self.ov_note, o)
         # traction control (scaled: timing, dropped sparks, throttle; through the ignition cut)
-        self.tc_on, self.tc_en = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        # Withdrawn from the public app until tested on a car (core.TC_ON): then this box only offers to remove it from a
+        # file that already has it.
+        self.tc_on, self.tc_en, self.tc_rm = tk.BooleanVar(value=False), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.tc_vars = {k: tk.StringVar() for k in ('SLIPKMH', 'SLIPPCT', 'PMIN')}
-        c = ttk.LabelFrame(t, text='Traction control (wheel slip: timing, sparks, throttle)'); c.pack(fill='x', padx=px(8), pady=(px(6), px(6)))
-        self.tc_chk = ttk.Checkbutton(c, text='Install / keep this patch', variable=self.tc_on); self.tc_chk.grid(row=0, column=0, sticky='w', **PAD)
-        ttk.Checkbutton(c, text='Traction control on', variable=self.tc_en).grid(row=0, column=1, sticky='w', **PAD)
+        c = ttk.LabelFrame(t, text='Traction control (wheel slip: timing, sparks, throttle)' if core.TC_ON else
+                           'Traction control (withdrawn until it has been tested on a car)')
+        c.pack(fill='x', padx=px(8), pady=(px(6), px(6)))
+        if core.TC_ON:
+            self.tc_chk = ttk.Checkbutton(c, text='Install / keep this patch', variable=self.tc_on)
+        else:
+            self.tc_chk = ttk.Checkbutton(c, text='Remove traction control from this file', variable=self.tc_rm, state='disabled')
+        self.tc_chk.grid(row=0, column=0, sticky='w', **PAD)
+        if core.TC_ON: ttk.Checkbutton(c, text='Traction control on', variable=self.tc_en).grid(row=0, column=1, sticky='w', **PAD)
         for col, (k, label, tip) in enumerate((('SLIPPCT', 'Slip', '% of speed (5-20)'), ('SLIPKMH', 'plus floor', 'km/h'),
-                                               ('PMIN', 'Only above pedal', '%'))):
+                                               ('PMIN', 'Only above pedal', '%')) if core.TC_ON else ()):
             f2 = ttk.Frame(c); f2.grid(row=1, column=col, sticky='w', **PAD)
             ttk.Label(f2, text=label).pack(side='left', padx=(0, px(4)))
             ttk.Entry(f2, textvariable=self.tc_vars[k], width=6).pack(side='left')
@@ -520,6 +528,10 @@ class App(tk.Tk):
                                 'dropped sparks (never two in a row, never a full cut). It releases the moment grip returns. Off with the brake on, the clutch '
                                 'down (and ~0.1 s after), below 5 km/h, 2000 rpm or the pedal setting. Raise "Slip %" if it acts too '
                                 'early; more settings in NC Flash. Needs the ignition cut. Not yet tested on a car.')
+        if not core.TC_ON:
+            self.tc_note_default = ('Traction control has been withdrawn until it has been tested properly on a car, so it '
+                                    'can\'t be installed. If this file already has it, tick the box above to take it out: the '
+                                    'ignition cut and rev-match keep working as before.')
         self.tc_note.config(text=self.tc_note_default)
         # OBD live data (extra mode $01 PIDs for datalogging while driving)
         self.ob_on = tk.BooleanVar(value=False)
@@ -566,7 +578,7 @@ class App(tk.Tk):
             tcv.update({k: v for k, v in cur.items() if k in tcv and v == v})
         elif cur.get('EN') == cur.get('EN') and cur.get('EN') is not None:
             tcv['EN'] = cur['EN']
-        self.tc_on.set(bool((st or {}).get('tc'))); self.tc_en.set(tcv['EN'] > 0)
+        self.tc_on.set(core.TC_ON and bool((st or {}).get('tc'))); self.tc_en.set(tcv['EN'] > 0); self.tc_rm.set(False)
         for k, v in self.tc_vars.items(): v.set(f'{tcv[k]:g}')
         self.ob_on.set(bool((st or {}).get('obdpid')))
         self.fill_addresses(st)
@@ -763,10 +775,14 @@ class App(tk.Tk):
             self.ov_on.set(False)
             self.ov_note.config(text='Overrun is not available for this calibration.')
         tc_ok = core.tc_available(A)
-        self.tc_chk.config(state='normal' if tc_ok else 'disabled')
-        if not tc_ok: self.tc_on.set(False)
-        self.tc_note.config(text=self.tc_note_default if tc_ok else 'Traction control is not available for this calibration: it '
-                            'runs from the same place in the throttle software as rev-match (see docs/calibrations.md).')
+        if not core.TC_ON:                                  # withdrawn: only offer to remove it from a file that has it
+            self.tc_chk.config(state='normal' if st['tc'] else 'disabled')
+            self.tc_note.config(text=self.tc_note_default + ('' if st['tc'] else ' This file doesn\'t have it.'))
+        else:
+            self.tc_chk.config(state='normal' if tc_ok else 'disabled')
+            if not tc_ok: self.tc_on.set(False)
+            self.tc_note.config(text=self.tc_note_default if tc_ok else 'Traction control is not available for this calibration: it '
+                                'runs from the same place in the throttle software as rev-match (see docs/calibrations.md).')
         ob_ok = core.obdpid_available(rom, A)
         self.ob_chk.config(state='normal' if ob_ok else 'disabled')
         if not ob_ok: self.ob_on.set(False)
@@ -803,8 +819,8 @@ class App(tk.Tk):
                 if self.ov_sport.get() and not tcs:
                     raise ValueError('sport mode needs the TCS byte in the addresses box (find it with the TCS button step in tab 1)')
                 if tcs: ov.update(tcs)
-            tc = None
-            if self.tc_on.get():
+            tc = False if (not core.TC_ON and self.tc_rm.get()) else None
+            if core.TC_ON and self.tc_on.get():
                 try:
                     tc = {k: float(v.get()) for k, v in self.tc_vars.items()}
                 except ValueError:

@@ -23,6 +23,15 @@ PORT = _load('tools/port.py', 'port')
 DEFS = _load('tools/add_definitions.py', 'add_definitions')
 CODE_RV = RV.CODE
 
+# Traction control is withdrawn from the public app until it has been tested on a car: it isn't offered, and its tables
+# aren't added to NC Flash. A file that already has it is still recognised, and can have it removed. A local-only
+# switch (app/local_features.py, never published) turns it back on for testing.
+try:
+    import local_features
+    TC_ON = bool(getattr(local_features, 'TRACTION_CONTROL', False))
+except ImportError:
+    TC_ON = False
+
 
 def read_rom(path):
     b = open(path, 'rb').read()
@@ -107,7 +116,8 @@ def obdpid_available(rom, A):
 
 
 def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, obd=None):
-    """igncut / revmatch / overrun / tc: dict of table values (None = leave that patch alone). obd: True = install /
+    """igncut / revmatch / overrun / tc: dict of table values (None = leave that patch alone; tc=False removes traction
+    control). obd: True = install /
     refresh the OBD live data PIDs (None = leave alone). Returns notes.
     Traction control drops sparks and pulls timing through the ignition cut, so it needs that installed (now or already)."""
     notes = []
@@ -131,7 +141,10 @@ def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, obd=None):
         if not overrun_available(A): raise ValueError(f"overrun is not available for {A['cal']} (port it again with this version)")
         n = OV.install(rom, overrun, A=A)
         notes.append('overrun installed' if n == ['fresh install'] else 'overrun settings updated')
-    if tc is not None:
+    if tc is False:                                    # take traction control out (whatever ran under it keeps running)
+        if TC.remove(rom, A): notes.append('traction control removed')
+    elif tc is not None:
+        if not TC_ON: raise ValueError('traction control is withdrawn until it has been tested on a car')
         if not tc_available(A): raise ValueError(f"traction control is not available for {A['cal']}")
         if not state(rom, A)['igncut']:
             raise ValueError('traction control needs the ignition cut (it drops sparks and pulls timing through it): tick the ignition cut too')
@@ -442,10 +455,11 @@ def defs_source(A):
     """the patch table definitions for this calibration. LFJ1EE's file; for any other calibration the same tables (same
     addresses everywhere) without those of patches it can't have, written fresh each time so they never fall behind"""
     src = os.path.join(BASE, 'ncflash', 'lfj1ee_custom_tables.xml')
-    if A['cal'] == 'LFJ1EE': return src
+    if A['cal'] == 'LFJ1EE' and TC_ON: return src
     out = os.path.join(DATA, 'defs'); os.makedirs(out, exist_ok=True)
     p = os.path.join(out, f"{A['cal'].lower()}_custom_tables.xml")
-    open(p, 'w', encoding='utf-8').write(DEFS.for_calibration(A['cal'], rev_available(A), overrun_available(A), tc_available(A), src))
+    open(p, 'w', encoding='utf-8').write(DEFS.for_calibration(A['cal'], rev_available(A), overrun_available(A),
+                                                             TC_ON and tc_available(A), src))
     return p
 
 

@@ -1,5 +1,8 @@
 # Traction control (wheel slip, closed-loop PID)
 
+> [!WARNING]
+> **Traction control has been withdrawn** until it has been tested properly on a car: NC Patcher no longer installs it. If your file already has it, NC Patcher's tab 2 can take it out (the ignition cut and rev-match keep working). This page describes the withdrawn code, kept for reference.
+
 **Status: 🧪 emulator-tested, not yet tested on a car.** It passes the emulator tests (`tests/tc_emu.py`), including a closed-loop wheelspin simulation. Test it yourself, carefully, before relying on it.
 
 ## What it does
