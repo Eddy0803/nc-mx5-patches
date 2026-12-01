@@ -4,7 +4,7 @@ NC Patcher's **Datalog** tab (tab 4) logs your car with the engine running, show
 
 ## What it can log
 
-- **Standard OBD-II**, any NC: RPM, speed, coolant, intake air, throttle, pedal, load, timing, short- and long-term fuel trim, MAF, battery voltage, commanded and measured lambda (whichever your ECU supports).
+- **Standard OBD-II**, any NC: RPM, speed, coolant, intake air, throttle, pedal, load, timing, short- and long-term fuel trim, MAF, **manifold pressure (MAP) and barometric pressure** (kPa), battery voltage, commanded and measured lambda (whichever your ECU supports).
 - **With the OBD live data patch** flashed (tab 2): the four wheel speeds, the clutch and brake switches, throttle added by the patches, and every patch's live state: auto-blip allowed and deceleration, rev-match gear, traction-control level and cuts, overrun on / armed / time left / retard, ignition-cut mode and cut RPM. NC Patcher also works out **Rear slip** from the wheel speeds. See [obd-live-data.md](obd-live-data.md).
 - **Mazda's own values**, any NC, no patch: **knock retard**, cam timing, throttle plate angle, injector pulse width, target idle, generator, sensor voltages, switches and outputs. See [Mazda's own values](#mazdas-own-values-mode-22) below.
 
@@ -46,6 +46,7 @@ Channels that measure something with other common units can be shown in the one 
 | MAF | g/s, kg/h, lb/min |
 | Commanded lambda, measured lambda | lambda, AFR petrol (× 14.7), AFR E85 (× 9.765) |
 | Overrun time left | s, ms |
+| MAP, baro | kPa, psi, bar, inHg |
 
 - **One channel or all of them:** the top of the menu changes just that channel; **All speed channels in mph** (and so on) changes every channel that measures the same thing at once.
 - The new unit is used everywhere you **see** the value: the channel list (its name changes too, e.g. *Speed mph*), gauges and their scales, chart panes, histogram axes and cells, and the ranges and histogram breakpoints you type.
@@ -130,6 +131,7 @@ If any channel in the formula has no value at that moment (or it divides by zero
 | RPM per km/h | `{RPM} / max({Speed km/h}, 1)` | Steady in each gear: shows which gear you're in |
 | WOT | `1 if {Throttle %} > 90 else 0` | 1 at full throttle |
 | Airflow per rev | `{MAF g/s} / max({RPM}, 1) * 1000` | A load figure from the MAF |
+| Vacuum kPa | `{Baro kPa} - {MAP kPa}` | Manifold vacuum (0 at full throttle, about 65 kPa at idle) |
 | Left rear slip | `{Rear left km/h} - {Front left km/h}` | Needs the OBD live data patch |
 | Rear vs front % | `({Rear left km/h} + {Rear right km/h}) / max({Front left km/h} + {Front right km/h}, 1) * 100 - 100` | Overall wheelspin %; needs the OBD live data patch |
 

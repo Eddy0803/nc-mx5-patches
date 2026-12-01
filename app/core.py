@@ -259,6 +259,7 @@ OBD_LOGCFG = [  # standard mode $01 (any NC ECU); the ECU must support a PID or 
     ('Intake air C', 0x0F, 8, 'x,40,-', True), ('Throttle %', 0x11, 8, 'x,100,*,255,/', True), ('Load %', 0x04, 8, 'x,100,*,255,/', True),
     ('Timing deg', 0x0E, 8, 'x,2,/,64,-', True), ('STFT %', 0x06, 8, 'x,128,-,100,*,128,/', True),
     ('LTFT %', 0x07, 8, 'x,128,-,100,*,128,/', True), ('MAF g/s', 0x10, 16, 'x,100,/', True),
+    ('MAP kPa', 0x0B, 8, 'x', False), ('Baro kPa', 0x33, 8, 'x', False),
     ('Pedal %', 0x49, 8, 'x,100,*,255,/', False), ('Battery V', 0x42, 16, 'x,1000,/', False),
     ('Commanded lambda', 0x44, 16, 'x,32768,/', False), ('Lambda front O2', 0x34, 32, 'x,65536,/,32768,/', False)]
 

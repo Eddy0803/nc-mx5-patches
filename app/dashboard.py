@@ -22,7 +22,7 @@ N_DIALS, N_BARS = 6, 8
 # default display ranges (gauges, chart scales); anything else scales to its data
 RANGES = {'RPM': (0, 8000), 'Speed km/h': (0, 240), 'Coolant C': (-20, 130), 'Intake air C': (-20, 80), 'Throttle %': (0, 100),
           'Pedal %': (0, 100), 'Load %': (0, 100), 'Timing deg': (-10, 50), 'STFT %': (-25, 25), 'LTFT %': (-25, 25),
-          'MAF g/s': (0, 150), 'Battery V': (10, 16), 'Commanded lambda': (0.6, 1.4), 'Lambda (front O2)': (0.6, 1.4),
+          'MAF g/s': (0, 150), 'MAP kPa': (0, 110), 'Baro kPa': (60, 110), 'Battery V': (10, 16), 'Commanded lambda': (0.6, 1.4), 'Lambda (front O2)': (0.6, 1.4),
           'Front left km/h': (0, 240), 'Front right km/h': (0, 240), 'Rear left km/h': (0, 240), 'Rear right km/h': (0, 240),
           'Decel km/h/s': (0, 40), 'TC level %': (0, 100), 'Throttle added %': (-50, 50), 'Rev-match gear': (0, 6),
           'Overrun time left s': (0, 5), 'Overrun retard deg': (0, 45), 'Ignition cut mode': (0, 3), 'Ignition cut RPM': (0, 8000),
@@ -116,10 +116,11 @@ QTY = {'speed': [('km/h', 1, 0), ('mph', 1 / 1.609344, 0), ('m/s', 1 / 3.6, 0)],
        'accel': [('km/h/s', 1, 0), ('mph/s', 1 / 1.609344, 0), ('m/s²', 1 / 3.6, 0), ('g', 1 / 3.6 / 9.80665, 0)],
        'flow': [('g/s', 1, 0), ('kg/h', 3.6, 0), ('lb/min', 60 / 453.59237, 0)],
        'lambda': [('lambda', 1, 0), ('AFR petrol', 14.7, 0), ('AFR E85', 9.765, 0)],
-       'time': [('s', 1, 0), ('ms', 1000, 0)]}
-QTY_NAME = {'speed': 'speed', 'temp': 'temperature', 'accel': 'deceleration', 'flow': 'air flow', 'lambda': 'lambda', 'time': 'time'}
+       'time': [('s', 1, 0), ('ms', 1000, 0)],
+       'pressure': [('kPa', 1, 0), ('psi', 1 / 6.894757, 0), ('bar', 0.01, 0), ('inHg', 1 / 3.386389, 0)]}
+QTY_NAME = {'speed': 'speed', 'temp': 'temperature', 'accel': 'deceleration', 'flow': 'air flow', 'lambda': 'lambda', 'time': 'time', 'pressure': 'pressure'}
 LAMBDA_CHANNELS = ('Commanded lambda', 'Lambda (front O2)')
-SUFFIX = (('accel', ' km/h/s'), ('speed', ' km/h'), ('temp', ' C'), ('flow', ' g/s'), ('time', ' s'))
+SUFFIX = (('accel', ' km/h/s'), ('speed', ' km/h'), ('temp', ' C'), ('flow', ' g/s'), ('time', ' s'), ('pressure', ' kPa'))
 
 
 def quantity(name, kind=None):
@@ -888,6 +889,10 @@ ALIASES = [
     (r'timing advance|^ignition timing|^spark advance', 'Timing deg', None),
     (r'short term fuel trim|^stft', 'STFT %', None), (r'long term fuel trim|^ltft', 'LTFT %', None),
     (r'mass air ?flow.*g/s|^maf\b(?!.*volt)', 'MAF g/s', None),
+    (r'(manifold (absolute )?pressure|^map\b)(?!.*(volt|\bv\b|\(v\))).*psi', 'MAP kPa', lambda x: x * 6.894757),
+    (r'(manifold (absolute )?pressure|^map\b)(?!.*(volt|\bv\b|\(v\)))(?!.*(inhg|bar\b))', 'MAP kPa', None),
+    (r'baro(metric)?( pressure)?(?!.*(volt|\bv\b|\(v\))).*psi', 'Baro kPa', lambda x: x * 6.894757),
+    (r'^baro(metric)?( pressure)?\b(?!.*(volt|\bv\b|\(v\)))(?!.*(inhg|bar\b))|barometric pressure(?!.*(volt|\bv\b|\(v\)))', 'Baro kPa', None),
     (r'^(relative |absolute )?throttle position(?!.*°)|^throttle ?\(%', 'Throttle %', None),   # percent only, not angle in degrees
     (r'accelerator pedal|^pedal position', 'Pedal %', None),
     (r'calculated (engine )?load|^engine load', 'Load %', None),

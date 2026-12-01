@@ -140,7 +140,7 @@ Edit any table in the ECU file loaded in tab 2.
 
 ## Tab 4: Datalog
 Logs from the car through the connection made in tab 1, **with the engine running**. Read-only, over OBD-II (standard mode $01 and Mazda's mode $22): the NC refuses memory (RAM) reads once the engine runs, so nothing is read by address.
-- **Standard OBD-II**, any NC ECU: the values the ECU says it supports (RPM, speed, coolant, intake air, throttle, pedal, load, timing, fuel trims, MAF, battery voltage, lambda).
+- **Standard OBD-II**, any NC ECU: the values the ECU says it supports (RPM, speed, coolant, intake air, throttle, pedal, load, timing, fuel trims, MAF, manifold and barometric pressure, battery voltage, lambda).
 - **With the OBD live data patch** flashed (tab 2), also: the **four wheel speeds** and **rear slip**, the **clutch and brake switches**, **throttle added** by the patches, and every patch's state (auto-blip allowed and deceleration, rev-match gear, TC level and cuts, overrun, ignition-cut mode and cut RPM). The app checks for the patch when you start, and greys out what this ECU doesn't answer. See [obd-live-data.md](obd-live-data.md).
 - **Mazda's own values** (mode $22), any NC ECU, no patch: **knock retard**, cam timing (actual, error, solenoid duty), throttle plate angle and target, injector pulse width, target lambda trim, target idle RPM, EGR steps, generator voltage / target / field duty, sensor voltages, switches (clutch, brake, neutral, in gear, power steering, A/C) and outputs (fans, IMRC, IMTV, fuel pump relay, check-engine light, stored fault codes). Each was checked against the ECU's own table of these values; see the [Datalogger guide](datalogger.md#mazdas-own-values-mode-22).
 

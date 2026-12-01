@@ -52,7 +52,9 @@ OBD_PIDS = {
     0x11: ('Throttle %', 1, lambda d: d[0] * 100 / 255), 0x49: ('Pedal %', 1, lambda d: d[0] * 100 / 255),
     0x04: ('Load %', 1, lambda d: d[0] * 100 / 255), 0x0E: ('Timing deg', 1, lambda d: d[0] / 2 - 64),
     0x06: ('STFT %', 1, lambda d: (d[0] - 128) * 100 / 128), 0x07: ('LTFT %', 1, lambda d: (d[0] - 128) * 100 / 128),
-    0x10: ('MAF g/s', 2, lambda d: (d[0] * 256 + d[1]) / 100), 0x42: ('Battery V', 2, lambda d: (d[0] * 256 + d[1]) / 1000),
+    0x10: ('MAF g/s', 2, lambda d: (d[0] * 256 + d[1]) / 100),
+    0x0B: ('MAP kPa', 1, lambda d: d[0]), 0x33: ('Baro kPa', 1, lambda d: d[0]),     # manifold / barometric pressure, absolute
+    0x42: ('Battery V', 2, lambda d: (d[0] * 256 + d[1]) / 1000),
     0x44: ('Commanded lambda', 2, lambda d: (d[0] * 256 + d[1]) / 32768),
     0x34: ('Lambda (front O2)', 4, lambda d: (d[0] * 256 + d[1]) / 32768),
 }
