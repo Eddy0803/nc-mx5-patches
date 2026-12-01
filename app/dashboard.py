@@ -585,11 +585,14 @@ class Dashboard:
         self.cfg[key][i] = n; self.use(n); self.save_cfg()
 
     def channel_menu(self, m, pick):
-        for g in (STD_GROUP, PATCH_GROUP, MATH_GROUP, LOG_GROUP):
+        for g in (STD_GROUP, PATCH_GROUP, MAZDA_GROUP, MATH_GROUP, LOG_GROUP):
             names = [n for n, c in self.chans.items() if c.group == g]
             if not names: continue
-            sub = tk.Menu(m, tearoff=0)
-            for n in names: sub.add_command(label=n, command=lambda n=n: pick(n))
+            sub = tk.Menu(m, tearoff=0); subs = {}
+            for n in names:
+                s = self.chans[n].sub                  # Mazda values: one sub-menu per kind, as in the channel list
+                if s and s not in subs: subs[s] = tk.Menu(sub, tearoff=0); sub.add_cascade(label=s, menu=subs[s])
+                (subs[s] if s else sub).add_command(label=n, command=lambda n=n: pick(n))
             m.add_cascade(label=g, menu=sub)
 
     # ---- chart vs time
