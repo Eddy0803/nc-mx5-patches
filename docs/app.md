@@ -143,7 +143,7 @@ Logs from the car through the connection made in tab 1, **with the engine runnin
 - **Standard OBD-II**, any NC ECU: the values the ECU says it supports (RPM, speed, coolant, intake air, throttle, pedal, load, timing, fuel trims, MAF, battery voltage, lambda).
 - **With the OBD live data patch** flashed (tab 2), also: the **four wheel speeds** and **rear slip**, the **clutch and brake switches**, **throttle added** by the patches, and every patch's state (auto-blip allowed and deceleration, rev-match gear, TC level and cuts, overrun, ignition-cut mode and cut RPM). The app checks for the patch when you start, and greys out what this ECU doesn't answer. See [obd-live-data.md](obd-live-data.md).
 
-The tab is laid out like a scan-tool dashboard (HP Tuners' VCM Scanner style):
+The tab is laid out like a scan-tool dashboard (HP Tuners' VCM Scanner style). The step-by-step **[Datalogger guide](datalogger.md)** covers it all, with math-channel examples; the **Guide** button in the tab opens the same guide.
 
 | Area | What it does |
 |---|---|

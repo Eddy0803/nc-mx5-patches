@@ -18,6 +18,7 @@ for cal in sorted(os.listdir(os.path.join(ROOT, 'patches'))):
         if f.endswith(('.json', '.xml', '.md')):
             datas.append((os.path.join(d, f), os.path.join('patches', cal)))
 datas.append((os.path.join(ROOT, 'LICENSE'), '.'))
+datas.append((os.path.join(ROOT, 'docs', 'datalogger.md'), 'docs'))   # the Datalog tab's Guide button shows it
 datas.append((os.path.join(SPECPATH, 'ncpatcher.ico'), 'app'))
 datas.append((os.path.join(SPECPATH, 'stock_lfj1ee.json'), 'app'))   # built-in stock single values (editor)          # window icon (the exe icon is set below)
 

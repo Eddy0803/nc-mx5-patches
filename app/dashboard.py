@@ -208,6 +208,7 @@ class Dashboard:
         ttk.Checkbutton(bar, text='Watch only (no file)', variable=self.view_only).pack(side='left', padx=px(8))
         ttk.Button(bar, text='Open log...', command=self.open_log).pack(side='left', padx=(px(4), 0))
         ttk.Button(bar, text='+ Math channel', command=lambda: MathDialog(self)).pack(side='left', padx=px(6))
+        ttk.Button(bar, text='Guide', command=lambda: GuideWindow(self.app, self.T)).pack(side='left')
         ttk.Button(bar, text='OpenPort SD-card file (logcfg.txt)...', command=lambda: LG.LogcfgDialog(self.app, self.px)).pack(side='right')
         self.stat = ttk.Label(bar, text='Connect in tab 1 to log, or open a saved log.', style='Hint.TLabel')
         self.stat.pack(side='left', padx=px(10))
@@ -943,3 +944,74 @@ class HistDialog(tk.Toplevel):
         for n in (h['v'], h['x'], h['y']): d.use(n)
         d.save_cfg(); d.fill_hlist(); d.hlist.selection_clear(0, 'end'); d.hlist.selection_set(sel); d.draw_hist()
         self.destroy()
+
+
+GUIDE = os.path.join(core.BASE, 'docs', 'datalogger.md')
+
+
+class GuideWindow(tk.Toplevel):
+    """the datalogger guide (docs/datalogger.md, the same text as on GitHub), rendered: headings, lists, tables, bold, code"""
+    _open = None
+
+    def __init__(self, app, T):
+        if GuideWindow._open and GuideWindow._open.winfo_exists():
+            GuideWindow._open.lift(); GuideWindow._open.focus_set(); return
+        super().__init__(app); GuideWindow._open = self
+        self.title('Datalogger guide'); self.configure(bg=T.BG); self.geometry('900x760')
+        try:
+            md = open(GUIDE, encoding='utf-8').read()
+        except OSError:
+            md = '# Datalogger guide\n\nThe guide file is missing (docs/datalogger.md). It is also on GitHub: docs/datalogger.md.'
+        t = tk.Text(self, wrap='word', bg=T.SURFACE, fg=T.TEXT, insertbackground=T.TEXT, relief='flat', padx=18, pady=14,
+                    font=('Segoe UI', 10), spacing1=2, spacing3=2, cursor='arrow')
+        sb = ttk.Scrollbar(self, orient='vertical', command=t.yview); t.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y'); t.pack(side='left', fill='both', expand=True)
+        t.tag_configure('h1', font=('Segoe UI', 16, 'bold'), foreground=T.ACCENT, spacing1=4, spacing3=8)
+        t.tag_configure('h2', font=('Segoe UI', 13, 'bold'), foreground=T.TEXT, spacing1=14, spacing3=4)
+        t.tag_configure('h3', font=('Segoe UI', 11, 'bold'), foreground=T.TEXT2, spacing1=10, spacing3=2)
+        t.tag_configure('b', font=('Segoe UI', 10, 'bold'))
+        t.tag_configure('code', font=('Consolas', 10), background=T.RAISED, foreground=T.EDITED)
+        t.tag_configure('li', lmargin1=16, lmargin2=32); t.tag_configure('li2', lmargin1=36, lmargin2=52)
+        t.tag_configure('row', lmargin1=16, lmargin2=40, spacing1=1, spacing3=1)
+        t.tag_configure('rowh', lmargin1=16, lmargin2=40, foreground=T.MUTED, font=('Segoe UI', 9, 'bold'))
+        self.render(t, md); t.configure(state='disabled')
+        self.bind('<Escape>', lambda e: self.destroy())
+
+    @staticmethod
+    def inline(t, text, base=()):
+        """**bold**, `code`, [text](link) -> text"""
+        text = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', text)
+        for part in re.split(r'(\*\*[^*]+\*\*|`[^`]+`)', text):
+            if part.startswith('**') and part.endswith('**') and len(part) > 4: t.insert('end', part[2:-2], base + ('b',))
+            elif part.startswith('`') and part.endswith('`') and len(part) > 2: t.insert('end', part[1:-1], base + ('code',))
+            elif part: t.insert('end', part, base)
+
+    def render(self, t, md):
+        head = None                                     # a table's header cells (its first row)
+        for line in md.splitlines():
+            s = line.strip()
+            if s.startswith('|'):
+                cells = [c.strip() for c in s.strip('|').split('|')]
+                if any(cells) and all(re.fullmatch(r':?-{3,}:?', c) for c in cells if c): continue   # the |---| line
+                if head is None:
+                    head = cells
+                    if any(head): t.insert('end', '   '.join(h for h in head if h) + '\n', ('rowh',))
+                    continue
+                t.insert('end', '• ', ('row',))
+                first = True
+                for c in cells:
+                    if not c: continue
+                    if not first: t.insert('end', '  —  ', ('row',))
+                    self.inline(t, c, ('row',) + (('b',) if first else ()))
+                    first = False
+                t.insert('end', '\n', ('row',)); continue
+            head = None
+            if s.startswith('### '): t.insert('end', s[4:] + '\n', ('h3',))
+            elif s.startswith('## '): t.insert('end', s[3:] + '\n', ('h2',))
+            elif s.startswith('# '): t.insert('end', s[2:] + '\n', ('h1',))
+            elif re.match(r'^\s{2,}- ', line): t.insert('end', '◦ ', ('li2',)); self.inline(t, s[2:], ('li2',)); t.insert('end', '\n', ('li2',))
+            elif s.startswith('- '): t.insert('end', '• ', ('li',)); self.inline(t, s[2:], ('li',)); t.insert('end', '\n', ('li',))
+            elif re.match(r'^\d+\. ', s):
+                n, rest = s.split(' ', 1); t.insert('end', n + ' ', ('li', 'b')); self.inline(t, rest, ('li',)); t.insert('end', '\n', ('li',))
+            elif s: self.inline(t, s); t.insert('end', '\n')
+            else: t.insert('end', '\n')
