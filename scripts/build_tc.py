@@ -43,20 +43,24 @@ here = os.path.dirname(os.path.abspath(__file__))
 def _load(name):
     s = importlib.util.spec_from_file_location(name, os.path.join(here, name + '.py'))
     m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
-SA, AD, IG = _load('sh_asm'), _load('addrs'), _load('build_igncut')
+SA, AD, IG, RV = _load('sh_asm'), _load('addrs'), _load('build_igncut'), _load('build_revmatch')
 Asm = SA.Asm
 
 CODE, CODE_END = 0xFE800, 0xFEA00
-REVMATCH = 0xFE400                    # rev-match's code (build_revmatch.CODE)
+REVMATCH = RV.CODE                    # rev-match's code (build_revmatch.CODE)
 # two-path throttle software (address set has pedal_copy2 / task_literals2): TC's second entry, for the second task list,
 # calls what that list ran before through NEXT2 (the second factory copy, or rev-match's second entry), then runs the same
 # TC code (shared state, so it runs from both lists at LFJ1EE's rate)
-ENTRY2, NEXT2 = 0xFE9C0, 0xFE3B8
-REVMATCH2 = 0xFE7C0                   # rev-match's second entry (build_revmatch.ENTRY2)
+ENTRY2, NEXT2 = 0xFE9C0, 0xFE9FC      # second entry; its chain pointer lives in TC's code region, not the table slot it used to share with Kd
+NEXT2_LEGACY = 0xFE3B8                # old NEXT2 slot (= TBL['KD']): pre-fix two-path installs kept the pointer here - migrate them
+REVMATCH2 = RV.ENTRY2                 # rev-match's second entry (build_revmatch.ENTRY2; derived so it can't drift)
 TBL = {'EN': 0xFE380, 'SLIPKMH': 0xFE384, 'SLIPPCT': 0xFE388, 'KP': 0xFE38C, 'VMIN': 0xFE390, 'PMIN': 0xFE394,
        'RPMMIN': 0xFE398, 'LOCK': 0xFE39D, 'VER': 0xFE39E, 'MAXACT': 0xFE3A0, 'REST': 0xFE3A1, 'TRET': 0xFE3A4,
        'CUTST': 0xFE3AC, 'THR': 0xFE3B0, 'KI': 0xFE3B4, 'KD': 0xFE3B8, 'NEXT': 0xFE3BC}
 TBL_START, TBL_END = 0xFE380, 0xFE3C0
+# build_tc and build_revmatch each hold the other's entry/chain addresses: fail loudly if they ever drift apart
+assert (RV.CODE, RV.ENTRY2, RV.TC_CODE, RV.TC_NEXT, RV.TC_ENTRY2, RV.TC_NEXT2) == (REVMATCH, REVMATCH2, CODE, TBL['NEXT'], ENTRY2, NEXT2), \
+    'build_tc / build_revmatch address constants have drifted apart'
 FLOATS = ('EN', 'SLIPKMH', 'SLIPPCT', 'KP', 'VMIN', 'PMIN', 'RPMMIN', 'TRET', 'CUTST', 'THR', 'KI', 'KD')
 BYTES = ('LOCK', 'MAXACT', 'REST')
 VERSION = 4
@@ -101,7 +105,7 @@ def assemble2(A):
     W(0x4F22); a.lit('movl', 1, 'P_NEXT2'); a.br('bra', 'CALLN'); W(0x0009)
     a.pool([('P_NEXT2', struct.pack('>I', NEXT2))])
     stub = a.assemble()
-    assert ENTRY2 + len(stub) <= CODE_END
+    assert ENTRY2 + len(stub) <= NEXT2, 'TC second-entry stub overflows into its chain pointer'
     return stub
 
 
@@ -325,7 +329,7 @@ def install(rom, table_values=None, keep_tables=True, A=None):
     assert nxt in (pc, REVMATCH), f'unexpected task target 0x{nxt:08X} - refusing'
     if nxt == pc:
         assert rom[pc:pc + len(bytes.fromhex(A['pedal_copy_orig']))] == bytes.fromhex(A['pedal_copy_orig']), 'pedal-copy routine differs'
-    two = dual(A)
+    two = dual(A); migrated = False
     if two:
         hooks2, pc2 = A['task_literals2'], A['pedal_copy2']
         t2 = {struct.unpack_from('>I', rom, lit)[0] for lit in hooks2}
@@ -333,6 +337,9 @@ def install(rom, table_values=None, keep_tables=True, A=None):
         t2 = t2.pop()
         assert (t2 == ENTRY2) == had, 'traction control is only in one of the two task lists - refusing'
         nxt2 = struct.unpack_from('>I', rom, NEXT2)[0] if had else t2
+        if had and nxt2 not in (pc2, REVMATCH2):      # pre-fix install: the second-path pointer was in Kd's slot
+            legacy = struct.unpack_from('>I', rom, NEXT2_LEGACY)[0]
+            if legacy in (pc2, REVMATCH2): nxt2 = legacy; migrated = True
         assert nxt2 in (pc2, REVMATCH2) and (nxt2 == REVMATCH2) == (nxt == REVMATCH), \
             f'unexpected second task target 0x{nxt2:08X} - refusing'
         if nxt2 == pc2:
@@ -357,6 +364,7 @@ def install(rom, table_values=None, keep_tables=True, A=None):
             notes = ['traction control upgraded to wheel-slip detection: on/off kept, new slip settings at their defaults']
         for k in keep:
             if cur[k] == cur[k] and LIMITS[k][0] <= cur[k] <= LIMITS[k][1]: vals[k] = cur[k]
+        if migrated: vals['KD'] = DEFAULTS['KD']       # the old Kd slot held the chain pointer, not a real gain - reset it
     else:
         notes = [f'traction control installed (runs before {"rev-match" if nxt == REVMATCH else "the pedal copy"})']
     vals.update(table_values or {})

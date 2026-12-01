@@ -245,6 +245,7 @@ check('garbage counters and PID state at power-up: never two cuts in a row', no_
 reset(); inputs(50, 50, 50, 50, pedal=37.5); tick()
 check('pedal copy still done underneath (engine-side pedal = real pedal)', abs(b2f(R(A['pedal_out'], 4)) - 37.5) < 1e-4, f'{b2f(R(A["pedal_out"], 4))}')
 if nxt == TC.REVMATCH and struct.unpack_from('>f', rom, 0xFE300)[0] > 0:
+    rom[0xFE37C:0xFE380] = f2b(0.0)    # MinDecel 0: gate off so steady speed still blips (the decel gate itself is tested in revemu.py)
     reset(); run(30, 60, 60, 60, 60, pedal=0.0, rpm=2200.0); out = []
     for i in range(40):
         inputs(60, 60, 60, 60, clutch=1, brake=1, pedal=0.0, rpm=1500.0); tick(); out.append(b2f(R(A['pedal_out'], 4)))

@@ -78,7 +78,8 @@ TC_CODE, TC_NEXT = 0xFE800, 0xFE3BC
 # code (same state and timers, so it runs from both task lists at LFJ1EE's rate). With traction control in front, TC's
 # second entry (TC_ENTRY2) calls it through TC_NEXT2.
 ENTRY2 = 0xFE3C0        # second-entry stub lives in the free gap after TC's tables (FE3C0-FE3FF), so the main routine gets all of FE400-FE800
-TC_ENTRY2, TC_NEXT2 = 0xFE9C0, 0xFE3B8
+TC_ENTRY2, TC_NEXT2 = 0xFE9C0, 0xFE9FC   # TC's second entry and its second-path chain pointer (in TC's code region, clear of the tables)
+TC_NEXT2_LEGACY = 0xFE3B8                # where TC's second-path pointer used to live (it clashed with TC's Kd table); migrate on reinstall
 # Anti-stall (runs whenever rev-match is not active): speed <= ASVMAX, rpm > 300 (running, not cranking),
 # rpm < ASRPM -> virtual pedal = ASGAIN*(ASRPM - rpm), clamped to min(ASMAX, 20); out = max(real, it).
 # Mode while the clutch is down: brake ON  -> downshift: target gear = remembered gear - 1, offset OFS
@@ -343,6 +344,9 @@ def install(rom, table_values=None, keep_common=True, A=None):
         t2 = t2.pop()
         assert (t2 == TC_ENTRY2) == via_tc, 'traction control is only in one of the two task lists - refusing'
         cur2 = struct.unpack_from('>I', rom, TC_NEXT2)[0] if via_tc else t2
+        if via_tc and cur2 not in (pc2, ENTRY2):      # pre-fix install: TC's second-path pointer was in the old slot
+            legacy = struct.unpack_from('>I', rom, TC_NEXT2_LEGACY)[0]
+            if legacy in (pc2, ENTRY2): cur2 = legacy
         assert cur2 in (pc2, ENTRY2) and (cur2 == ENTRY2) == (cur == CODE), \
             f'second task literal 0x{hooks2[0]:05X} unexpected (0x{cur2:08X})'
         assert rom[pc2:pc2 + len(bytes.fromhex(A['pedal_copy2_orig']))] == bytes.fromhex(A['pedal_copy2_orig']), 'second pedal-copy routine differs'
