@@ -148,7 +148,7 @@ The tab is laid out like a scan-tool dashboard (HP Tuners' VCM Scanner style). T
 
 | Area | What it does |
 |---|---|
-| **Channels** (left) | Every channel, with its value. **Tick** the ones to log: fewer channels give more samples per second (up to 6 are read in one request). Greyed out = this ECU doesn't answer it. Right-click a channel to add it to a chart, set its range, or edit a math channel. Placing a channel on a gauge, chart or histogram ticks it for you. |
+| **Channels** (left) | Every channel, with its value. **Tick** the ones to log: fewer channels give more samples per second (up to 6 are read in one request). Greyed out = this ECU doesn't answer it. Right-click a channel to add it to a chart, set its range, change its **units** (speeds in km/h, mph or m/s; temperatures in °C, °F or K; deceleration, MAF, lambda as AFR, ...: display only, the log keeps the channel's own unit), or edit a math channel. Placing a channel on a gauge, chart or histogram ticks it for you. |
 | **Gauges** (centre) | 6 dials and 8 bars. Click one to choose its channel, set its range, or clear it. |
 | **Histograms** (top right) | A value averaged in an X-by-Y grid, e.g. timing by RPM and load, or STFT by RPM and load. **+** adds one: choose the value, the X and Y channels and their breakpoints (a list, or start:stop:step), and average, minimum, maximum or count. Each sample goes in the cell of its nearest breakpoints; cells are coloured blue (low) to red (high). **Reset** starts the counts again. |
 | **Chart vs time** (bottom) | Stacked panes, each channel on its own scale, with its current value on the left. Right-click a pane to add or remove channels, set ranges, or add / remove panes. **+ / −** or the mouse wheel zoom (2 s to an hour). |

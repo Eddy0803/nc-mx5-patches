@@ -41,7 +41,7 @@ DEFAULT_CFG = {
                'y': 'Load %', 'yb': [10, 20, 30, 40, 50, 60, 70, 80, 90, 100], 'stat': 'Average'},
               {'name': 'STFT', 'v': 'STFT %', 'x': 'RPM', 'xb': [1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000, 6500, 7000],
                'y': 'Load %', 'yb': [10, 20, 30, 40, 50, 60, 70, 80, 90, 100], 'stat': 'Average'}],
-    'math': [], 'ranges': {}, 'zoom': 30.0}
+    'math': [], 'ranges': {}, 'zoom': 30.0, 'units': {}}
 STATS = ('Average', 'Minimum', 'Maximum', 'Count')
 
 
@@ -105,6 +105,37 @@ def parse_breaks(text):
         out = [float(x) for x in t.split(',') if x.strip()]
     if len(out) < 2 or any(b <= a for a, b in zip(out, out[1:])): raise ValueError('give at least 2 breakpoints, in increasing order')
     return out
+
+
+# ---------------------------------------------------------------- units (display only)
+# A channel's values are always logged, saved and calculated in its own unit (the one in its name); only what you see
+# (list, gauges, charts, histogram labels and cells, ranges you type) is shown in the unit you pick.
+# quantity: [(unit, a, b)], shown = own value * a + b; the first is the channel's own unit
+QTY = {'speed': [('km/h', 1, 0), ('mph', 1 / 1.609344, 0), ('m/s', 1 / 3.6, 0)],
+       'temp': [('°C', 1, 0), ('°F', 1.8, 32), ('K', 1, 273.15)],
+       'accel': [('km/h/s', 1, 0), ('mph/s', 1 / 1.609344, 0), ('m/s²', 1 / 3.6, 0), ('g', 1 / 3.6 / 9.80665, 0)],
+       'flow': [('g/s', 1, 0), ('kg/h', 3.6, 0), ('lb/min', 60 / 453.59237, 0)],
+       'lambda': [('lambda', 1, 0), ('AFR petrol', 14.7, 0), ('AFR E85', 9.765, 0)],
+       'time': [('s', 1, 0), ('ms', 1000, 0)]}
+QTY_NAME = {'speed': 'speed', 'temp': 'temperature', 'accel': 'deceleration', 'flow': 'air flow', 'lambda': 'lambda', 'time': 'time'}
+LAMBDA_CHANNELS = ('Commanded lambda', 'Lambda (front O2)')
+SUFFIX = (('accel', ' km/h/s'), ('speed', ' km/h'), ('temp', ' C'), ('flow', ' g/s'), ('time', ' s'))
+
+
+def quantity(name, kind=None):
+    """what a channel measures, from the unit at the end of its name -> quantity or None (math channels: none)"""
+    if kind == 'math': return None
+    if name in LAMBDA_CHANNELS: return 'lambda'
+    for q, suffix in SUFFIX:
+        if name.endswith(suffix): return q
+    return None
+
+
+def unit_label(name, q, unit):
+    """the channel's name with its unit swapped: 'Speed km/h' in mph -> 'Speed mph'"""
+    if unit == QTY[q][0][0]: return name
+    suffix = dict(SUFFIX).get(q)
+    return name[:-len(suffix)] + ' ' + unit if suffix and name.endswith(suffix) else f'{name} ({unit})'
 
 
 def fmt(name, v):
@@ -194,6 +225,62 @@ class Dashboard:
             if n in old: c.avail = old[n].avail
         self.chans = ch
 
+    # ---- units (display only: see QTY)
+    def conv(self, n):
+        """-> (quantity, unit, a, b) for the unit this channel is shown in, or None (shown as logged)"""
+        c = self.chans.get(n); q = quantity(n, c.kind if c else None)
+        if not q: return None
+        want = self.cfg['units'].get(n)
+        for u, a, b in QTY[q]:
+            if u == want: return q, u, a, b
+        u, a, b = QTY[q][0]; return q, u, a, b
+
+    def dv(self, n, v):
+        """a value as shown"""
+        k = self.conv(n)
+        return round(v * k[2] + k[3], 4) if k and isinstance(v, (int, float)) and not isinstance(v, bool) else v
+
+    def back(self, n, v):
+        """a value typed in the shown unit -> the channel's own unit"""
+        k = self.conv(n)
+        return (v - k[3]) / k[2] if k else v
+
+    def label(self, n):
+        k = self.conv(n)
+        return unit_label(n, k[0], k[1]) if k else n
+
+    def drng(self, n, data=None):
+        """the display range in the shown unit; a converted default range is widened to round numbers"""
+        lo, hi = self.rng(n, data); k = self.conv(n)
+        if not k or (k[2] == 1 and k[3] == 0): return lo, hi
+        lo, hi = lo * k[2] + k[3], hi * k[2] + k[3]
+        if n in self.cfg['ranges']: return round(lo, 6), round(hi, 6)
+        step = 10 ** math.floor(math.log10(max(hi - lo, 1e-9) / 10))
+        for m in (1, 2, 5, 10):
+            if (hi - lo) / (step * m) <= 15: step *= m; break
+        return math.floor(lo / step + 1e-9) * step, math.ceil(hi / step - 1e-9) * step
+
+    def set_unit(self, n, unit, every=False):
+        """show channel n (or, every=True, every channel measuring the same thing) in this unit"""
+        q = quantity(n, self.chans[n].kind)
+        for x, c in self.chans.items():
+            if x == n or (every and quantity(x, c.kind) == q):
+                if unit == QTY[q][0][0]: self.cfg['units'].pop(x, None)
+                else: self.cfg['units'][x] = unit
+        self.save_cfg(); self.refresh_avail(); self.draw_hist()
+
+    def units_menu(self, m, n):
+        """adds a Units sub-menu for channel n (if it measures something that has other units)"""
+        k = self.conv(n)
+        if not k: return
+        q = k[0]; sub = tk.Menu(m, tearoff=0)
+        for u, a, b in QTY[q]:
+            sub.add_command(label=('● ' if u == k[1] else '    ') + u, command=lambda u=u: self.set_unit(n, u))
+        sub.add_separator()
+        for u, a, b in QTY[q]:
+            sub.add_command(label=f'All {QTY_NAME[q]} channels in {u}', command=lambda u=u: self.set_unit(n, u, every=True))
+        m.add_cascade(label=f'Units of {self.label(n)} ({k[1]})', menu=sub)
+
     def rng(self, name, data=None):
         r = self.cfg['ranges'].get(name)
         if r: return r
@@ -281,7 +368,7 @@ class Dashboard:
         self.refresh_avail()
 
     def tree_text(self, n):
-        return ('☑ ' if n in self.cfg['checked'] else '☐ ') + n
+        return ('☑ ' if n in self.cfg['checked'] else '☐ ') + self.label(n)
 
     def refresh_avail(self):
         for n, c in self.chans.items():
@@ -316,14 +403,15 @@ class Dashboard:
         sub.add_command(label='New pane', command=lambda: self.add_to_pane(len(self.cfg['panes']), n))
         m.add_cascade(label='Add to chart', menu=sub)
         m.add_command(label='Set range...', command=lambda: self.set_range(n))
+        self.units_menu(m, n)
         if self.chans[n].kind == 'math':
             m.add_separator(); m.add_command(label='Edit formula...', command=lambda: MathDialog(self, n))
             m.add_command(label='Delete math channel', command=lambda: self.del_math(n))
         m.tk_popup(e.x_root, e.y_root)
 
     def set_range(self, n):
-        lo, hi = self.rng(n, self.column(n))
-        s = ask_text(self.app, f'Range for {n}', 'Lowest and highest value (e.g. 0, 8000). Empty = automatic.', f'{lo:g}, {hi:g}')
+        lo, hi = self.drng(n, self.column(n))
+        s = ask_text(self.app, f'Range for {self.label(n)}', 'Lowest and highest value (e.g. 0, 8000). Empty = automatic.', f'{lo:g}, {hi:g}')
         if s is None: return
         if not s.strip(): self.cfg['ranges'].pop(n, None)
         else:
@@ -332,7 +420,7 @@ class Dashboard:
                 if b <= a: raise ValueError
             except ValueError:
                 messagebox.showerror('NC Patcher', 'Give two numbers, lowest first, e.g. 0, 8000.', parent=self.app); return
-            self.cfg['ranges'][n] = [a, b]
+            self.cfg['ranges'][n] = [self.back(n, a), self.back(n, b)]      # kept in the channel's own unit
         self.save_cfg()
 
     def del_math(self, n):
@@ -493,7 +581,7 @@ class Dashboard:
             if self.frame.winfo_ismapped():
                 row = self.current()
                 for n in self.chans:
-                    if self.tree.exists('c:' + n): self.tree.set('c:' + n, 'value', fmt(n, row.get(n, '')))
+                    if self.tree.exists('c:' + n): self.tree.set('c:' + n, 'value', fmt(n, self.dv(n, row.get(n, ''))))
                 self.draw_gauges(row); self.draw_chart(); self.draw_hist()
         finally:
             self.app.after(self.TICK_MS, self.tick)
@@ -524,7 +612,7 @@ class Dashboard:
         c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=FACE, outline=RIM, width=max(2, r * 0.05))
         if not name:
             c.create_text(cx, cy, text='click to\nchoose', fill='#5C6E8F', font=('Segoe UI', max(7, int(r * 0.12))), justify='center'); return
-        lo, hi = self.rng(name, self.column(name))
+        lo, hi = self.drng(name, self.column(name))
         a0, sweep = 225.0, 270.0
         for k in range(11):
             a = math.radians(a0 - sweep * k / 10)
@@ -538,7 +626,7 @@ class Dashboard:
         if name in ('RPM', 'Coolant C', 'Ignition cut RPM'):
             c.create_arc(cx - r * 0.9, cy - r * 0.9, cx + r * 0.9, cy + r * 0.9, start=a0 - sweep, extent=sweep * 0.12, style='arc',
                          outline='#D62828', width=max(2, r * 0.05))
-        v = row.get(name, '')
+        v = self.dv(name, row.get(name, ''))
         if isinstance(v, (int, float)):
             f = max(-0.02, min(1.02, (v - lo) / (hi - lo))); a = math.radians(a0 - sweep * f)
             c.create_line(cx, cy, cx + r * 0.8 * math.cos(a), cy - r * 0.8 * math.sin(a), fill=NEEDLE, width=max(2, r * 0.035))
@@ -546,17 +634,18 @@ class Dashboard:
         big = r > 45
         c.create_text(cx, cy + r * (0.42 if big else 0.36), text=fmt(name, v), fill='#FFFFFF',
                       font=('Consolas', max(7, int(r * (0.17 if big else 0.2))), 'bold'))
-        c.create_text(cx, cy + r * (0.7 if big else 0.68), text=name if big or len(name) <= 9 else name[:8] + '.', fill=TICK,
+        lb = self.label(name)
+        c.create_text(cx, cy + r * (0.7 if big else 0.68), text=lb if big or len(lb) <= 9 else lb[:8] + '.', fill=TICK,
                       font=('Segoe UI', max(6, int(r * (0.11 if big else 0.14)))))
 
     def vbar(self, c, x0, y0, x1, y1, name, row):
         c.create_rectangle(x0, y0 + 14, x1, y1, fill=FACE, outline=RIM)
         if not name:
             c.create_text((x0 + x1) / 2, (y0 + y1) / 2, text='+', fill='#5C6E8F', font=('Segoe UI', 12)); return
-        lo, hi = self.rng(name, self.column(name))
+        lo, hi = self.drng(name, self.column(name)); lb = self.label(name)
         room = max(3, int((x1 - x0) * 2.2 / 6))                         # the label may use the bar's slot, not its neighbours'
-        c.create_text((x0 + x1) / 2, y0 + 5, text=name if len(name) <= room else name[:room - 1] + '.', fill=TICK, font=('Segoe UI', 7))
-        v = row.get(name, '')
+        c.create_text((x0 + x1) / 2, y0 + 5, text=lb if len(lb) <= room else lb[:room - 1] + '.', fill=TICK, font=('Segoe UI', 7))
+        v = self.dv(name, row.get(name, ''))
         if isinstance(v, (int, float)):
             f = max(0.0, min(1.0, (v - lo) / (hi - lo))); top = y1 - (y1 - y0 - 16) * f
             c.create_rectangle(x0 + 3, top, x1 - 3, y1 - 2, fill='#3D7BD9', outline='')
@@ -577,7 +666,8 @@ class Dashboard:
         self.channel_menu(m, lambda n: self.set_slot(key, i, n))
         cur = self.cfg[key][i]
         if cur:
-            m.add_separator(); m.add_command(label=f'Set range of {cur}...', command=lambda: self.set_range(cur))
+            m.add_separator(); m.add_command(label=f'Set range of {self.label(cur)}...', command=lambda: self.set_range(cur))
+            self.units_menu(m, cur)
             m.add_command(label='Clear', command=lambda: self.set_slot(key, i, ''))
         m.tk_popup(e.x_root, e.y_root)
 
@@ -592,7 +682,7 @@ class Dashboard:
             for n in names:
                 s = self.chans[n].sub                  # Mazda values: one sub-menu per kind, as in the channel list
                 if s and s not in subs: subs[s] = tk.Menu(sub, tearoff=0); sub.add_cascade(label=s, menu=subs[s])
-                (subs[s] if s else sub).add_command(label=n, command=lambda n=n: pick(n))
+                (subs[s] if s else sub).add_command(label=self.label(n), command=lambda n=n: pick(n))
             m.add_cascade(label=g, menu=sub)
 
     # ---- chart vs time
@@ -630,14 +720,14 @@ class Dashboard:
                 c.create_text(LW + 10, (y0 + y1) / 2, anchor='w', fill='#5C6E8F', text='Right-click to add channels to this pane')
             for k, n in enumerate(names):
                 col = PALETTE[k % len(PALETTE)]
-                lo, hi = self.rng(n, [r.get(n, '') for _, r in rows])
+                lo, hi = self.drng(n, [r.get(n, '') for _, r in rows]); lb = self.label(n)
                 ly = y0 + 8 + k * 16
                 if ly < y1 - 8:
-                    c.create_text(6, ly, anchor='w', fill=col, text=n if len(n) <= 17 else n[:16] + '.', font=('Segoe UI', 9))
-                    c.create_text(LW - 6, ly, anchor='e', fill=col, text=fmt(n, cur.get(n, '')), font=('Consolas', 9, 'bold'))
+                    c.create_text(6, ly, anchor='w', fill=col, text=lb if len(lb) <= 17 else lb[:16] + '.', font=('Segoe UI', 9))
+                    c.create_text(LW - 6, ly, anchor='e', fill=col, text=fmt(n, self.dv(n, cur.get(n, ''))), font=('Consolas', 9, 'bold'))
                 pts = []
                 for t, r in rows[::step]:
-                    v = r.get(n, '')
+                    v = self.dv(n, r.get(n, ''))
                     if isinstance(v, (int, float)):
                         fy = max(-0.02, min(1.02, (v - lo) / (hi - lo)))
                         pts += [LW + (W - 2 - LW) * (t - t0) / span, y1 - 3 - (y1 - y0 - 6) * fy]
@@ -670,11 +760,14 @@ class Dashboard:
         names = self.cfg['panes'][i] if i < len(self.cfg['panes']) else []
         if names:
             rem = tk.Menu(m, tearoff=0)
-            for n in names: rem.add_command(label=n, command=lambda n=n: self.rem_from_pane(i, n))
+            for n in names: rem.add_command(label=self.label(n), command=lambda n=n: self.rem_from_pane(i, n))
             m.add_cascade(label='Remove channel', menu=rem)
             rng = tk.Menu(m, tearoff=0)
-            for n in names: rng.add_command(label=n, command=lambda n=n: self.set_range(n))
+            for n in names: rng.add_command(label=self.label(n), command=lambda n=n: self.set_range(n))
             m.add_cascade(label='Set range of', menu=rng)
+            un = tk.Menu(m, tearoff=0)
+            for n in names: self.units_menu(un, n)
+            if un.index('end') is not None: m.add_cascade(label='Units', menu=un)
         m.add_separator()
         m.add_command(label='Add pane', command=lambda: (self.cfg['panes'].append([]), self.save_cfg()))
         if len(self.cfg['panes']) > 1: m.add_command(label='Remove this pane', command=lambda: (self.cfg['panes'].pop(i), self.save_cfg()))
@@ -731,23 +824,26 @@ class Dashboard:
             c.create_text(10, 14, anchor='w', fill=self.T.MUTED, text='+ adds a histogram'); return
         h = self.cfg['hists'][i]; acc = self.hacc[i] if i < len(self.hacc) else {}
         stat = h.get('stat', 'Average')
-        val = lambda a: (a[0] / a[1] if stat == 'Average' else a[2] if stat == 'Minimum' else a[3] if stat == 'Maximum' else a[1])
+        raw = lambda a: (a[0] / a[1] if stat == 'Average' else a[2] if stat == 'Minimum' else a[3] if stat == 'Maximum' else a[1])
+        val = raw if stat == 'Count' else (lambda a: self.dv(h['v'], raw(a)))
+        xbs, ybs = [self.dv(h['x'], b) for b in h['xb']], [self.dv(h['y'], b) for b in h['yb']]
         vals = [val(a) for a in acc.values()]
         lo, hi = (min(vals), max(vals)) if vals else (0, 1)
         nx, ny = len(h['xb']), len(h['yb'])
         top, left = 20, self.px(46)
         cw, ch = max(18, (W - left - 2) / nx), max(12, (H - top - 18) / (ny + 1))
-        kx = max(abs(b) for b in h['xb']) >= 1000 and cw < 40               # narrow columns: label in thousands
+        kx = max(abs(b) for b in xbs) >= 1000 and cw < 40                   # narrow columns: label in thousands
         c.create_text(6, 9, anchor='w', fill=self.T.TEXT, font=('Segoe UI', 9, 'bold'),
-                      text=f'{h["name"]}: {stat.lower()} {h["v"]}  (rows {h["y"]}, columns {h["x"]}{" x1000" if kx else ""})')
-        for ix, xb in enumerate(h['xb']):
+                      text=f'{h["name"]}: {stat.lower()} {self.label(h["v"])}  (rows {self.label(h["y"])}, '
+                           f'columns {self.label(h["x"])}{" x1000" if kx else ""})')
+        for ix, xb in enumerate(xbs):
             c.create_rectangle(left + ix * cw, top, left + (ix + 1) * cw, top + ch, fill=self.T.GRID_HEAD, outline=self.T.BORDER)
-            c.create_text(left + (ix + 0.5) * cw, top + ch / 2, text=f'{xb / 1000:g}' if kx else f'{xb:g}', fill=self.T.TEXT2,
+            c.create_text(left + (ix + 0.5) * cw, top + ch / 2, text=f'{xb / 1000:.3g}' if kx else f'{xb:.4g}', fill=self.T.TEXT2,
                           font=('Segoe UI', 8))
-        for iy, yb in enumerate(h['yb']):
+        for iy, yb in enumerate(ybs):
             y = top + (iy + 1) * ch
             c.create_rectangle(0, y, left, y + ch, fill=self.T.GRID_HEAD, outline=self.T.BORDER)
-            c.create_text(left / 2, y + ch / 2, text=f'{yb:g}', fill=self.T.TEXT2, font=('Segoe UI', 8))
+            c.create_text(left / 2, y + ch / 2, text=f'{yb:.4g}', fill=self.T.TEXT2, font=('Segoe UI', 8))
             for ix in range(nx):
                 a = acc.get((iy, ix)); x = left + ix * cw
                 if a:
@@ -936,8 +1032,10 @@ class HistDialog(tk.Toplevel):
         self.v = {}
         rows = (('name', 'Name', h['name'], None), ('v', 'Value (what goes in the cells)', h['v'], names),
                 ('stat', 'Show', h.get('stat', 'Average'), STATS),
-                ('x', 'Columns (X axis) channel', h['x'], names), ('xb', 'Column breakpoints', ', '.join(f'{x:g}' for x in h['xb']), None),
-                ('y', 'Rows (Y axis) channel', h['y'], names), ('yb', 'Row breakpoints', ', '.join(f'{y:g}' for y in h['yb']), None))
+                ('x', 'Columns (X axis) channel', h['x'], names),
+                ('xb', 'Column breakpoints', ', '.join(f'{dash.dv(h["x"], x):.6g}' for x in h['xb']), None),
+                ('y', 'Rows (Y axis) channel', h['y'], names),
+                ('yb', 'Row breakpoints', ', '.join(f'{dash.dv(h["y"], y):.6g}' for y in h['yb']), None))
         for r, (k, label, val, opts) in enumerate(rows):
             ttk.Label(f, text=label).grid(row=r, column=0, sticky='w', pady=2)
             self.v[k] = tk.StringVar(value=val)
@@ -945,7 +1043,7 @@ class HistDialog(tk.Toplevel):
                 ttk.Entry(f, textvariable=self.v[k], width=43)
             w.grid(row=r, column=1, sticky='we', pady=2, padx=(8, 0))
         ttk.Label(f, style='Hint.TLabel', wraplength=460, text='Breakpoints: a list (1000, 1500, 2000) or start:stop:step '
-                  '(1000:7000:500). Each sample is counted in the cell of its nearest breakpoints.').grid(row=len(rows), column=0, columnspan=2, sticky='w', pady=(6, 0))
+                  '(1000:7000:500), in the units the channel is shown in. Each sample is counted in the cell of its nearest breakpoints.').grid(row=len(rows), column=0, columnspan=2, sticky='w', pady=(6, 0))
         b = ttk.Frame(f); b.grid(row=len(rows) + 1, column=0, columnspan=2, sticky='e', pady=(10, 0))
         ttk.Button(b, text='Save', style='Accent.TButton', command=self.save).pack(side='right')
         ttk.Button(b, text='Cancel', command=self.destroy).pack(side='right', padx=6)
@@ -957,7 +1055,8 @@ class HistDialog(tk.Toplevel):
             if not g['name']: raise ValueError('give the histogram a name')
             for k in ('v', 'x', 'y'):
                 if g[k] not in d.chans: raise ValueError('choose a channel for the value and both axes')
-            xb, yb = parse_breaks(g['xb']), parse_breaks(g['yb'])
+            xb = [d.back(g['x'], b) for b in parse_breaks(g['xb'])]           # stored in the channels' own units
+            yb = [d.back(g['y'], b) for b in parse_breaks(g['yb'])]
         except ValueError as e:
             messagebox.showerror('NC Patcher', str(e), parent=self); return
         h = {'name': g['name'], 'v': g['v'], 'x': g['x'], 'xb': xb, 'y': g['y'], 'yb': yb, 'stat': g['stat'] or 'Average'}

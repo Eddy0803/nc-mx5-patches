@@ -32,8 +32,25 @@ Everything you set up (ticks, gauges, chart panes, histograms, math channels, ra
 
 - **Tick a channel** (click its box on the left) to log it. **Fewer channels = more samples per second**: up to 6 are read in one request, so 6 channels log about as fast as 1.
 - When you start logging, channels your ECU **doesn't answer are greyed out** (for example the patch channels on a car without the OBD live data patch).
-- **Right-click a channel** to log / stop logging it, add it to a chart pane, set its range, or edit / delete it (math channels).
+- **Right-click a channel** to log / stop logging it, add it to a chart pane, set its range, change its units, or edit / delete it (math channels).
 - Putting a channel on a **gauge, chart or histogram ticks it for you**.
+
+### Units
+Channels that measure something with other common units can be shown in the one you prefer. **Right-click the channel → Units**, in the channel list, on a gauge, or on a chart pane (**Units**). Each channel only offers units that make sense for it:
+
+| Channels | Units |
+|---|---|
+| Speed, the four wheel speeds, rear slip | km/h, mph, m/s |
+| Coolant, intake air | °C, °F, K |
+| Deceleration (rev-match) | km/h/s, mph/s, m/s², g |
+| MAF | g/s, kg/h, lb/min |
+| Commanded lambda, measured lambda | lambda, AFR petrol (× 14.7), AFR E85 (× 9.765) |
+| Overrun time left | s, ms |
+
+- **One channel or all of them:** the top of the menu changes just that channel; **All speed channels in mph** (and so on) changes every channel that measures the same thing at once.
+- The new unit is used everywhere you **see** the value: the channel list (its name changes too, e.g. *Speed mph*), gauges and their scales, chart panes, histogram axes and cells, and the ranges and histogram breakpoints you type.
+- What's **logged** doesn't change: the CSV, math-channel formulas and the OpenPort file always use the channel's own unit (the one in its original name, e.g. `{Speed km/h}`), so changing units never breaks a formula or an old log.
+- RPM, percentages, degrees, volts and the like have only one sensible unit, so they don't get the menu.
 
 ### Mazda's own values (mode $22)
 Besides standard OBD-II, every NC ECU answers Mazda's own diagnostic values (OBD "mode $22"), the ones a dealer tool shows. They work with the engine running and need no patch. They're in the **Mazda (mode $22)** group, in sub-groups:
