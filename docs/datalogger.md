@@ -6,6 +6,7 @@ NC Patcher's **Datalog** tab (tab 4) logs your car with the engine running, show
 
 - **Standard OBD-II**, any NC: RPM, speed, coolant, intake air, throttle, pedal, load, timing, short- and long-term fuel trim, MAF, battery voltage, commanded and measured lambda (whichever your ECU supports).
 - **With the OBD live data patch** flashed (tab 2): the four wheel speeds, the clutch and brake switches, throttle added by the patches, and every patch's live state: auto-blip allowed and deceleration, rev-match gear, traction-control level and cuts, overrun on / armed / time left / retard, ignition-cut mode and cut RPM. NC Patcher also works out **Rear slip** from the wheel speeds. See [obd-live-data.md](obd-live-data.md).
+- **Mazda's own values**, any NC, no patch: **knock retard**, cam timing, throttle plate angle, injector pulse width, target idle, generator, sensor voltages, switches and outputs. See [Mazda's own values](#mazdas-own-values-mode-22) below.
 
 The NC refuses memory (RAM) reads once the engine runs, so everything is read over OBD-II.
 
@@ -33,6 +34,24 @@ Everything you set up (ticks, gauges, chart panes, histograms, math channels, ra
 - When you start logging, channels your ECU **doesn't answer are greyed out** (for example the patch channels on a car without the OBD live data patch).
 - **Right-click a channel** to log / stop logging it, add it to a chart pane, set its range, or edit / delete it (math channels).
 - Putting a channel on a **gauge, chart or histogram ticks it for you**.
+
+### Mazda's own values (mode $22)
+Besides standard OBD-II, every NC ECU answers Mazda's own diagnostic values (OBD "mode $22"), the ones a dealer tool shows. They work with the engine running and need no patch. They're in the **Mazda (mode $22)** group, in sub-groups:
+
+| Sub-group | Channels |
+|---|---|
+| **Knock** | **Knock retard deg** (how much timing the ECU is pulling for knock right now, 0.35° steps), High-det mode (the ECU's heavy-knock mode) |
+| **Cam timing (VCT)** | Cam timing deg (actual intake cam advance), Cam timing error deg (actual - target), Cam solenoid duty % |
+| **Throttle** | Throttle plate deg, Throttle plate target deg |
+| **Fuel and idle** | Injector pulse width ms, Target lambda trim %, Target idle RPM, EGR valve steps |
+| **Charging** | Generator voltage V, Generator target V, Generator field duty % |
+| **Sensor voltages** | MAF, MAP, both throttle sensors, both pedal sensors, coolant, intake air, baro, rear O2 (volts) |
+| **Switches** | Clutch, brake, neutral, in gear, power-steering pressure, A/C request, A/C cycling |
+| **Outputs** | Cooling fans 1 and 2, intake runner valve (IMRC), intake tuning valve (IMTV), fuel pump relay, check-engine light, stored fault codes |
+
+- **Knock retard** is the useful one for tuning: log it with RPM and load, or make a histogram of it (average or maximum by RPM and load) to see where the engine knocks.
+- They're read after the OBD-II values, several per request if your ECU takes that (NC Patcher checks when you start), otherwise one at a time, so every Mazda channel you tick slows the log a little. Tick only what you need.
+- What each one is was read from the ECU's own table of these values and the code behind each one, and checked against romdrop's definitions. The knock sensor's raw per-cylinder signal isn't among them, so it can't be logged.
 
 ## 3. Gauges
 
@@ -132,7 +151,7 @@ After you **Stop**, or with **Open log...**:
 A Tactrix OpenPort 2.0 can log by itself to its microSD card.
 
 1. Click **OpenPort SD-card file (logcfg.txt)...**.
-2. Tick the channels. **Standard OBD-II** ones work on any NC; the **OBD live data patch** ones are ticked when the car (connected) or the file in tab 2 has the patch.
+2. Tick the channels. **Standard OBD-II** and **Mazda (mode $22)** ones work on any NC; the **OBD live data patch** ones are ticked when the car (connected) or the file in tab 2 has the patch. A few Mazda values (the signed ones, and the neutral switch) are only in the Datalog tab, not in the SD-card file.
 3. **Generate logcfg.txt...**, and copy it to the **root** of the OpenPort's microSD card, named exactly `logcfg.txt`.
 4. With the cable plugged in and the ignition on, it logs to the card. Open its log afterwards with **Open log...**.
 

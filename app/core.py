@@ -297,6 +297,62 @@ IG_MODES = ('off', 'limiter', 'launch', 'flat shift')
 assert set(PATCH_LEN) == set(OB.PIDS)
 
 
+# Mazda's own diagnostic values (mode $22, "read data by identifier"): every NC ECU answers these with the engine running,
+# no patch needed. Found in the ECU's PID table (LFJ1EE 0x83C54: 148 PIDs, 16 bytes each: PID, length, flags, handler);
+# each handler was read to confirm what it sends and how it scales it. Names and scalings agree with romdrop's logcfg.
+# (did, name, reply bytes, decode, sub-group, on by default, OpenPort logcfg (databits, offsetbits, scalingrpn) or None)
+#   decode: ('u', scale) unsigned, ('s', scale) signed (two's complement), ('bit', byte, bit) a switch (1 = on)
+MAZDA_GROUP = 'Mazda (mode $22, any NC ECU)'
+MAZDA_LOG = [
+    (0x1746, 'Knock retard deg', 1, ('u', 0.3515625), 'Knock', True, (8, None, 'x,0.3515625,*')),     # RAM FFFF7C20 (float)
+    (0x1706, 'High-det mode', 1, ('bit', 0, 0), 'Knock', False, (1, 0, None)),
+    (0x16CD, 'Cam timing deg', 2, ('s', 0.0625), 'Cam timing (VCT)', False, (16, None, 'x,0.0625,*')),
+    (0x16CE, 'Cam timing error deg', 2, ('s', 0.0625), 'Cam timing (VCT)', False, None),          # signed: datalogger only
+    (0x16CF, 'Cam solenoid duty %', 2, ('u', 100 / 32768), 'Cam timing (VCT)', False, (16, None, 'x,0.0030517578,*')),
+    (0x093C, 'Throttle plate deg', 2, ('u', 1 / 512), 'Throttle', False, (16, None, 'x,0.001953125,*')),
+    (0x091A, 'Throttle plate target deg', 2, ('u', 1 / 512), 'Throttle', False, (16, None, 'x,0.001953125,*')),
+    (0x1410, 'Injector pulse width ms', 2, ('u', 0.008), 'Fuel and idle', False, (16, None, 'x,0.008,*')),
+    (0x163E, 'Target lambda trim %', 2, ('s', 400 / 32768), 'Fuel and idle', False, None),         # signed: datalogger only
+    (0x096E, 'Target idle RPM', 2, ('u', 0.25), 'Fuel and idle', False, (16, None, 'x,0.25,*')),
+    (0x098E, 'EGR valve steps', 2, ('s', 1), 'Fuel and idle', False, None),
+    (0x16E9, 'Generator voltage V', 2, ('u', 0.125), 'Charging', False, (16, None, 'x,0.125,*')),
+    (0x097C, 'Generator target V', 2, ('u', 1 / 2048), 'Charging', False, (16, None, 'x,0.00048828125,*')),
+    (0x16E8, 'Generator field duty %', 2, ('u', 100 / 32768), 'Charging', False, (16, None, 'x,0.0030517578,*')),
+    (0x1177, 'MAF sensor V', 2, ('u', 1 / 4096), 'Sensor voltages', False, (16, None, 'x,0.000244140625,*')),
+    (0x0900, 'MAP sensor V', 2, ('u', 1 / 1024), 'Sensor voltages', False, (16, None, 'x,0.0009765625,*')),
+    (0x0917, 'Throttle sensor 1 V', 2, ('u', 1 / 1024), 'Sensor voltages', False, (16, None, 'x,0.0009765625,*')),
+    (0x0918, 'Throttle sensor 2 V', 2, ('u', 1 / 1024), 'Sensor voltages', False, (16, None, 'x,0.0009765625,*')),
+    (0x0914, 'Pedal sensor 1 V', 2, ('u', 1 / 1024), 'Sensor voltages', False, (16, None, 'x,0.0009765625,*')),
+    (0x0915, 'Pedal sensor 2 V', 2, ('u', 1 / 1024), 'Sensor voltages', False, (16, None, 'x,0.0009765625,*')),
+    (0x114D, 'Coolant sensor V', 2, ('u', 5 / 65536), 'Sensor voltages', False, (16, None, 'x,0.000076293945,*')),
+    (0x114A, 'Intake air sensor V', 2, ('u', 5 / 65536), 'Sensor voltages', False, (16, None, 'x,0.000076293945,*')),
+    (0x16B3, 'Baro sensor V', 2, ('u', 5 / 65536), 'Sensor voltages', False, (16, None, 'x,0.000076293945,*')),
+    (0x1174, 'Rear O2 sensor V', 2, ('u', 1 / 1024), 'Sensor voltages', False, (16, None, 'x,0.0009765625,*')),
+    (0xA211, 'Clutch switch', 2, ('bit', 1, 0), 'Switches', False, (1, 0, None)),
+    (0x1101, 'Brake switch', 1, ('bit', 0, 1), 'Switches', False, (1, 1, None)),
+    (0xA211, 'Neutral switch', 2, ('bit', 0, 2), 'Switches', False, None),       # first reply byte: datalogger only
+    (0x1101, 'In gear', 1, ('bit', 0, 3), 'Switches', False, (1, 3, None)),
+    (0x1101, 'Power steering pressure', 1, ('bit', 0, 7), 'Switches', False, (1, 7, None)),
+    (0x1104, 'A/C request', 1, ('bit', 0, 0), 'Switches', False, (1, 0, None)),
+    (0x1101, 'A/C cycling switch', 1, ('bit', 0, 0), 'Switches', False, (1, 0, None)),
+    (0x1103, 'Cooling fan 1', 1, ('bit', 0, 2), 'Outputs', False, (1, 2, None)),
+    (0x1103, 'Cooling fan 2', 1, ('bit', 0, 3), 'Outputs', False, (1, 3, None)),
+    (0x1103, 'Intake runner valve (IMRC)', 1, ('bit', 0, 4), 'Outputs', False, (1, 4, None)),
+    (0x160D, 'Intake tuning valve (IMTV)', 1, ('bit', 0, 1), 'Outputs', False, (1, 1, None)),
+    (0x1718, 'Fuel pump relay', 1, ('bit', 0, 0), 'Outputs', False, (1, 0, None)),
+    (0x1103, 'Check engine light', 1, ('bit', 0, 5), 'Outputs', False, (1, 5, None)),
+    (0x0200, 'Stored fault codes', 1, ('u', 1), 'Outputs', False, (8, None, None))]
+MAZDA_LEN = {d: n for d, _, n, *_ in MAZDA_LOG}
+MAZDA_FLAGS = {name for _, name, _, dec, *_ in MAZDA_LOG if dec[0] == 'bit'}
+
+
+def decode_mazda(dec, b):
+    """one mode $22 reply's data bytes -> value"""
+    if dec[0] == 'bit': return (b[dec[1]] >> dec[2]) & 1
+    v = int.from_bytes(b, 'big', signed=dec[0] == 's')
+    return round(v * dec[1], 4)
+
+
 def decode_patch(kind, b):
     """one patch PID's reply bytes -> value ('' for a wheel speed the ABS unit marks invalid)"""
     if kind == 'wheel':
@@ -311,14 +367,17 @@ def decode_patch(kind, b):
 
 
 def log_catalog(A=None, tcs=None):
-    """mode $01 channels a logcfg.txt can hold - these log while driving: the standard OBD-II ones (any NC ECU) and the
-    OBD live data patch's PIDs (wheel speeds and the patches' states; patch=True, need = its bit in PID FA's mask).
+    """channels a logcfg.txt can hold - these log while driving: the standard OBD-II ones (any NC ECU), the OBD live data
+    patch's PIDs (wheel speeds and the patches' states; patch=True, need = its bit in PID FA's mask), and Mazda's own
+    mode $22 values (any NC ECU; mazda=True; a switch is databits 1 at offsetbits = its bit, counted from the lowest).
     RAM (memory, mode $23) logging was removed: the NC only allows memory reads with the engine OFF.
     -> [dict(group, name, mode, id, bits, float, rpn, default)]"""
     return ([dict(group='Standard OBD-II (any NC ECU)', name=name, mode=0x01, id=pid, bits=bits, float=False, rpn=rpn, default=d,
                   patch=False, need=0) for name, pid, bits, rpn, d in OBD_LOGCFG]
             + [dict(group=PATCH_GROUP, name=name, mode=0x01, id=pid, bits=8 * n, float=False, rpn=rpn, default=d, patch=True, need=need,
-                    v2=pid in PATCH_V2) for pid, name, n, rpn, kind, need, d in PATCH_LOG])
+                    v2=pid in PATCH_V2) for pid, name, n, rpn, kind, need, d in PATCH_LOG]
+            + [dict(group=MAZDA_GROUP, name=name, mode=0x22, id=did, bits=lc[0], offset=lc[1], float=False, rpn=lc[2], default=d,
+                    patch=False, mazda=True, need=0) for did, name, n, dec, sub, d, lc in MAZDA_LOG if lc])
 
 
 def logcfg_custom_text(cal, picked, fmt=None, skip=0):
@@ -337,7 +396,9 @@ def logcfg_custom_text(cal, picked, fmt=None, skip=0):
     for c in picked:
         pname = re.sub(r'[^A-Za-z0-9]+', '_', c['name']).strip('_') + ('_OBD' if c['mode'] == 0x01 and c['name'] in ram_names else '')
         out += ['', f'paramname={pname}', f'mode=0x{c["mode"]:02X}',
-                f'paramid=0x{c["id"]:08X}' if c['mode'] == 0x23 else f'paramid=0x{c["id"]:02X}', f'databits={c["bits"]}']
+                f'paramid=0x{c["id"]:08X}' if c['mode'] == 0x23 else f'paramid=0x{c["id"]:04X}' if c['mode'] == 0x22
+                else f'paramid=0x{c["id"]:02X}', f'databits={c["bits"]}']
+        if c.get('offset') is not None: out.append(f'offsetbits={c["offset"]}')
         if c['float']: out.append('isfloat=1')
         if c['rpn'] and c['rpn'] != 'x': out.append(f'scalingrpn={c["rpn"]}')
     return '\n'.join(out) + '\n'

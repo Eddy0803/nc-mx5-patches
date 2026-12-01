@@ -67,6 +67,53 @@ def read_patch(pt, pids):
     return out
 
 
+FLAGS |= core.MAZDA_FLAGS
+
+
+# ---- Mazda's own values (mode $22): any NC ECU, engine running, no patch
+def _parse22(r, want):
+    """a mode $22 reply ('62' then DID + data, repeated) -> {did: data}; stops at anything unexpected"""
+    out, j = {}, 1
+    while j + 2 <= len(r):
+        d = (r[j] << 8) | r[j + 1]; n = core.MAZDA_LEN.get(d)
+        if d not in want or n is None or j + 2 + n > len(r): break
+        out[d] = bytes(r[j + 2:j + 2 + n]); j += 2 + n
+    return out
+
+
+def probe_mazda(pt, dids):
+    """which of these DIDs this ECU answers, and how many it takes in one request (1 if it only takes one at a time)"""
+    have = set()
+    for d in sorted(set(dids)):
+        r = pt.request(bytes([0x22, d >> 8, d & 0xFF]))
+        if r and r[0] == 0x62 and d in _parse22(r, {d}): have.add(d)
+    batch = 1
+    if len(have) >= 2:
+        two = sorted(have)[:2]
+        r = pt.request(bytes([0x22] + [b for d in two for b in (d >> 8, d & 0xFF)]))
+        if r and r[0] == 0x62 and set(_parse22(r, set(two))) == set(two): batch = 4
+    return have, batch
+
+
+def read_mazda(pt, dids, batch=1):
+    """-> {did: data bytes} for the DIDs that answered (a DID the ECU refuses is just missing)"""
+    out, dids = {}, sorted(set(dids))
+    for i in range(0, len(dids), batch):
+        chunk = dids[i:i + batch]
+        r = pt.request(bytes([0x22] + [b for d in chunk for b in (d >> 8, d & 0xFF)]))
+        if r and r[0] == 0x62: out.update(_parse22(r, set(chunk)))
+    return out
+
+
+def mazda_row(data, names):
+    """{did: bytes} -> {channel name: value} for the Mazda channels asked for"""
+    row = {}
+    for d, name, n, dec, *_ in core.MAZDA_LOG:
+        if name in names:
+            b = data.get(d); row[name] = core.decode_mazda(dec, b) if b and len(b) == n else ''
+    return row
+
+
 SIZE = {'f32': 4, 'u8': 1, 'magic5A': 1, 'wheel': 8, 'pct255': 1}
 
 
@@ -117,7 +164,7 @@ class LogcfgDialog(tk.Toplevel):
     def __init__(self, app, px):
         super().__init__(app); self.app, self.px = app, px
         self.title('OpenPort SD-card logging - choose what to log'); self.transient(app); self.configure(bg=app.cget('bg'))
-        self.sup = None
+        self.sup = self.mz = None
         self.pmask, self.pknown, self.pv2 = None, False, False  # OBD live data patch: installed-patches mask, known?, version 2+?
         if app.pt:                                             # connected: only offer the OBD-II PIDs this ECU supports
             try:
@@ -130,6 +177,10 @@ class LogcfgDialog(tk.Toplevel):
                 self.pknown = True
             except Exception:
                 pass
+            try:
+                with app.lock: self.mz = probe_mazda(app.pt, [d for d, *_ in core.MAZDA_LOG])[0]
+            except Exception:
+                self.mz = None
         elif getattr(app, 'rom', None) and getattr(app, 'A', None):   # not connected: the file in tab 2 (if it has the patch)
             try:
                 st = core.state(app.rom, app.A)
@@ -165,18 +216,25 @@ class LogcfgDialog(tk.Toplevel):
         self.note.config(text='OBD-II values, logged by the OpenPort 2.0 from its microSD card while you drive (engine '
                               'running). ' + ('Only the standard values your ECU says it supports are offered. ' if self.sup is not None
                               else 'Not connected: a standard value your ECU doesn\'t support can stop the logging, so only the common '
-                              'ones are ticked. ') + pnote + 'Fewer channels give more samples per second.')
+                              'ones are ticked. ') + pnote + "Mazda's own values (knock retard, cam timing, ...) need no patch. "
+                              'Fewer channels give more samples per second.')
         for w in self.body.winfo_children(): w.destroy()
-        self.vars = []; frames = {}
+        self.vars = []; frames = {}; rows = {}
         for c in self.cat:
-            if c['group'] not in frames:
+            if c['group'] not in frames or rows[c['group']] >= 18:   # a long group carries on in the next column
                 col = ttk.Frame(self.body); col.pack(side='left', fill='both', expand=True, anchor='n', padx=(0, px(10)))
-                frames[c['group']] = ttk.LabelFrame(col, text=c['group']); frames[c['group']].pack(fill='x', pady=px(4), anchor='n')
+                more = c['group'] in frames
+                frames[c['group']] = ttk.LabelFrame(col, text=c['group'] + (' (more)' if more else '')); rows[c['group']] = 0
+                frames[c['group']].pack(fill='x', pady=px(4), anchor='n')
+            rows[c['group']] += 1
             if c['patch']:
                 if self.pmask is not None:                     # this patch (and its patch version) is known to answer it
                     usable = (not c['need'] or bool(self.pmask & c['need'])) and (self.pv2 or not c['v2'])
                 else: usable = not self.pknown                 # known to be missing -> greyed out
                 dflt = bool(c['default'] and usable and self.pmask is not None)
+            elif c.get('mazda'):                               # Mazda's own values: every NC ECU answers them
+                usable = self.mz is None or c['id'] in self.mz
+                dflt = bool(c['default'] and usable)
             else:
                 usable = self.sup is None or c['id'] in self.sup
                 dflt = bool(c['default'] and usable)

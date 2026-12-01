@@ -4,7 +4,8 @@
   right   - histograms: a value channel averaged (or min / max / count) in an X-by-Y grid of breakpoints
   bottom  - chart vs time: stacked panes, right-click a pane to add / remove channels or panes
 Math channels are formulas over other channels ({RPM} * {Load %} / 100) and work everywhere.
-Logs live over the J2534 connection made in tab 1 (OBD-II mode $01 only: works with the engine running), or opens a saved
+Logs live over the J2534 connection made in tab 1 (OBD-II mode $01, and Mazda's own mode $22 values: both work with the
+engine running), or opens a saved
 CSV for review (drag the cursor along the chart). Read-only towards the car."""
 import ast, bisect, csv, math, os, re, threading, time
 import tkinter as tk
@@ -15,6 +16,7 @@ import logger as LG
 PALETTE = ['#E5C07B', '#6EA8FE', '#8FD18F', '#F07D73', '#C678DD', '#56B6C2', '#D97757', '#E8E8E8']
 NAVY, FACE, RIM, TICK, NEEDLE = '#070B16', '#0E1830', '#3D6DB5', '#C8D3E6', '#E8EEF8'
 STD_GROUP, PATCH_GROUP, MATH_GROUP, LOG_GROUP = 'Standard OBD-II', 'OBD live data patch', 'Math', 'From the log file'
+MAZDA_GROUP = 'Mazda (mode $22)'
 N_DIALS, N_BARS = 6, 8
 
 # default display ranges (gauges, chart scales); anything else scales to its data
@@ -24,7 +26,10 @@ RANGES = {'RPM': (0, 8000), 'Speed km/h': (0, 240), 'Coolant C': (-20, 130), 'In
           'Front left km/h': (0, 240), 'Front right km/h': (0, 240), 'Rear left km/h': (0, 240), 'Rear right km/h': (0, 240),
           'Decel km/h/s': (0, 40), 'TC level %': (0, 100), 'Throttle added %': (-50, 50), 'Rev-match gear': (0, 6),
           'Overrun time left s': (0, 5), 'Overrun retard deg': (0, 45), 'Ignition cut mode': (0, 3), 'Ignition cut RPM': (0, 8000),
-          LG.SLIP: (-5, 30)}
+          LG.SLIP: (-5, 30), 'Knock retard deg': (0, 10), 'Cam timing deg': (-10, 60), 'Cam timing error deg': (-10, 10),
+          'Cam solenoid duty %': (0, 100), 'Throttle plate deg': (0, 90), 'Throttle plate target deg': (0, 90),
+          'Injector pulse width ms': (0, 20), 'Target idle RPM': (0, 2000), 'Generator voltage V': (10, 16),
+          'Generator target V': (10, 16), 'Generator field duty %': (0, 100)}
 FLAG_RANGE = (0, 1)
 
 DEFAULT_CFG = {
@@ -136,10 +141,11 @@ def read_std(pt, pids):
 
 
 class Chan:
-    __slots__ = ('name', 'kind', 'key', 'group', 'avail', 'fn', 'deps')
+    __slots__ = ('name', 'kind', 'key', 'group', 'avail', 'fn', 'deps', 'sub')
 
-    def __init__(self, name, kind, key, group, avail=True, fn=None, deps=()):
+    def __init__(self, name, kind, key, group, avail=True, fn=None, deps=(), sub=None):
         self.name, self.kind, self.key, self.group, self.avail, self.fn, self.deps = name, kind, key, group, avail, fn, list(deps)
+        self.sub = sub                                 # sub-group in the channel list (Mazda values)
 
 
 # ---------------------------------------------------------------- the tab
@@ -177,6 +183,7 @@ class Dashboard:
         for pid, (name, n, f) in ECU.OBD_PIDS.items(): ch[name] = Chan(name, 'obd', pid, STD_GROUP)
         for pid, name, n, rpn, kind, need, d in core.PATCH_LOG: ch[name] = Chan(name, 'patch', pid, PATCH_GROUP)
         ch[LG.SLIP] = Chan(LG.SLIP, 'slip', None, PATCH_GROUP, deps=LG.WHEEL_NAMES)
+        for did, name, n, dec, sub, d, lc in core.MAZDA_LOG: ch[name] = Chan(name, 'mazda', did, MAZDA_GROUP, sub=sub)
         for name in getattr(self, 'log_names', []):
             if name not in ch: ch[name] = Chan(name, 'log', None, LOG_GROUP)
         for m in self.cfg['math']:
@@ -260,11 +267,16 @@ class Dashboard:
         t = self.tree
         open_state = {g: t.item(g, 'open') for g in t.get_children()} if t.get_children() else {}
         t.delete(*t.get_children())
-        for g in (STD_GROUP, PATCH_GROUP, MATH_GROUP, LOG_GROUP):
+        for g in (STD_GROUP, PATCH_GROUP, MAZDA_GROUP, MATH_GROUP, LOG_GROUP):
             names = [n for n, c in self.chans.items() if c.group == g]
             if not names and g != MATH_GROUP: continue
-            t.insert('', 'end', iid='g:' + g, text=g, open=open_state.get('g:' + g, g != LOG_GROUP), tags=('group',))
-            for n in names: t.insert('g:' + g, 'end', iid='c:' + n, text=self.tree_text(n), values=('-',))
+            t.insert('', 'end', iid='g:' + g, text=g, open=open_state.get('g:' + g, g not in (LOG_GROUP, MAZDA_GROUP)), tags=('group',))
+            for n in names:
+                parent, sub = 'g:' + g, self.chans[n].sub
+                if sub:                                # Mazda values: one sub-group per kind (knock, cam timing, ...)
+                    parent = f'g:{g}/{sub}'
+                    if not t.exists(parent): t.insert('g:' + g, 'end', iid=parent, text=sub, open=sub == 'Knock', tags=('group',))
+                t.insert(parent, 'end', iid='c:' + n, text=self.tree_text(n), values=('-',))
         t.tag_configure('group', foreground=self.T.TEXT2); t.tag_configure('na', foreground=self.T.MUTED)
         self.refresh_avail()
 
@@ -368,12 +380,13 @@ class Dashboard:
             with app.lock:
                 sup = set(ECU.Obd(app.pt).supported())
                 mask, v2 = LG.probe_patch(app.pt)
+                mz_have, self.mzb = LG.probe_mazda(app.pt, [d for d, *_ in core.MAZDA_LOG])
         except Exception as e:
             messagebox.showerror('NC Patcher', f'Could not ask the ECU what it supports:\n\n{e}'); return
         self.log_names = []; self.rebuild_catalog()
         pch = {n for n, _, _ in LG.patch_channels(mask, v2)} if mask is not None else set()
         for n, c in self.chans.items():
-            c.avail = (c.kind == 'obd' and c.key in sup) or (c.kind == 'patch' and n in pch)
+            c.avail = (c.kind == 'obd' and c.key in sup) or (c.kind == 'patch' and n in pch) or (c.kind == 'mazda' and c.key in mz_have)
         self.chans[LG.SLIP].avail = all(self.chans[w].avail for w in LG.WHEEL_NAMES)
         for _ in range(3):
             for c in self.chans.values():
@@ -387,11 +400,13 @@ class Dashboard:
         self.std = [self.chans[n].key for n in need if n in self.chans and self.chans[n].kind == 'obd' and self.chans[n].avail]
         self.pat = [self.chans[n].key for n in need if n in self.chans and self.chans[n].kind == 'patch' and self.chans[n].avail]
         self.pch = [(n, self.chans[n].key, 'patch') for n in need if n in self.chans and self.chans[n].kind == 'patch' and self.chans[n].avail]
-        if not self.std and not self.pch:
+        self.mzn = {n for n in need if n in self.chans and self.chans[n].kind == 'mazda' and self.chans[n].avail}
+        self.mz = sorted({self.chans[n].key for n in self.mzn})
+        if not self.std and not self.pch and not self.mz:
             messagebox.showinfo('NC Patcher', 'Tick at least one channel that this ECU supports (greyed-out ones it doesn\'t).'); return
         self.logged = logged
         app.log_to(app.log3, f'Datalog: {len(logged)} channels' + (
-            ' (OBD live data patch found)' if mask is not None else ' (no OBD live data patch on this ECU: standard OBD-II only)'))
+            ' (OBD live data patch found)' if mask is not None else ' (no OBD live data patch on this ECU: standard OBD-II and Mazda values only)'))
         self.path = None
         if not self.view_only.get():
             p = filedialog.asksaveasfilename(title='Save datalog as', defaultextension='.csv', filetypes=[('CSV', '*.csv')],
@@ -414,6 +429,7 @@ class Dashboard:
                         class _O: pass
                         o = _O(); o.pt = self.app.pt
                         row.update(LG.read_row(None, self.pch, o))
+                    if self.mz: row.update(LG.mazda_row(LG.read_mazda(self.app.pt, self.mz, self.mzb), self.mzn))
                 self.add_math(row)
                 t = round(time.monotonic() - self.t0, 3); self.n += 1
                 if self.w:
@@ -779,6 +795,9 @@ ALIASES = [
     (r'battery volt|control module voltage|^system voltage', 'Battery V', None),
     (r'(desired|commanded|target).*(equivalence|lambda)', 'Commanded lambda', None),
     (r'^(actual |measured )?(equivalence|lambda)|actual equivalence|wideband.*lambda', 'Lambda (front O2)', None),
+    (r'knock ?(retard|r\b)|^knockr$|^kr\b', 'Knock retard deg', None),
+    (r'(cam|vct|intake cam).*(actual|angle|position)(?!.*(desired|target))|^vct_act$', 'Cam timing deg', None),
+    (r'injector pulse|^fuel_pw$|^ipw\b', 'Injector pulse width ms', None),
 ]
 
 

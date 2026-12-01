@@ -139,9 +139,10 @@ Edit any table in the ECU file loaded in tab 2.
 - **Saving:** **Save edited file...** writes a new file (never over the original). The edits are in the same file tab 2 patches, so **Save patched file** in tab 2 includes them too. Flash with NC Flash, which recalculates the checksums.
 
 ## Tab 4: Datalog
-Logs from the car through the connection made in tab 1, **with the engine running**. Read-only, OBD-II (mode $01) only: the NC refuses memory (RAM) reads once the engine runs, so nothing is read by address.
+Logs from the car through the connection made in tab 1, **with the engine running**. Read-only, over OBD-II (standard mode $01 and Mazda's mode $22): the NC refuses memory (RAM) reads once the engine runs, so nothing is read by address.
 - **Standard OBD-II**, any NC ECU: the values the ECU says it supports (RPM, speed, coolant, intake air, throttle, pedal, load, timing, fuel trims, MAF, battery voltage, lambda).
 - **With the OBD live data patch** flashed (tab 2), also: the **four wheel speeds** and **rear slip**, the **clutch and brake switches**, **throttle added** by the patches, and every patch's state (auto-blip allowed and deceleration, rev-match gear, TC level and cuts, overrun, ignition-cut mode and cut RPM). The app checks for the patch when you start, and greys out what this ECU doesn't answer. See [obd-live-data.md](obd-live-data.md).
+- **Mazda's own values** (mode $22), any NC ECU, no patch: **knock retard**, cam timing (actual, error, solenoid duty), throttle plate angle and target, injector pulse width, target lambda trim, target idle RPM, EGR steps, generator voltage / target / field duty, sensor voltages, switches (clutch, brake, neutral, in gear, power steering, A/C) and outputs (fans, IMRC, IMTV, fuel pump relay, check-engine light, stored fault codes). Each was checked against the ECU's own table of these values; see the [Datalogger guide](datalogger.md#mazdas-own-values-mode-22).
 
 The tab is laid out like a scan-tool dashboard (HP Tuners' VCM Scanner style). The step-by-step **[Datalogger guide](datalogger.md)** covers it all, with math-channel examples; the **Guide** button in the tab opens the same guide.
 
@@ -157,9 +158,10 @@ The tab is laid out like a scan-tool dashboard (HP Tuners' VCM Scanner style). T
 - **Reviewing:** when you stop, or after **Open log...**, click or drag along the chart or move the slider: a cursor shows that moment's values in the list, gauges and chart legends. The histograms cover the whole log.
 - **Logs from other programs** open too: any CSV with a header row and the time in the first column (comma, semicolon or tab separated; decimal commas; time in s or ms). Common channel names are matched to NC Patcher's, with units converted (e.g. "Engine RPM" as RPM, "Vehicle speed (mph)" as Speed km/h, °F as °C), so your gauges, charts and histograms fill; the log's own columns are listed under "From the log file". Only true equivalents are matched (absolute load isn't calculated load); the app log says which column became which.
 - Your layout (ticks, gauges, panes, histograms, math channels, ranges) is remembered.
-- **OpenPort SD-card file (logcfg.txt)...** writes the configuration for the **Tactrix OpenPort 2.0's standalone logging**, with exactly the channels you pick. Copy it to the root of the cable's microSD card, named `logcfg.txt`; with the ignition on, it logs to the card by itself, no laptop. Two groups:
+- **OpenPort SD-card file (logcfg.txt)...** writes the configuration for the **Tactrix OpenPort 2.0's standalone logging**, with exactly the channels you pick. Copy it to the root of the cable's microSD card, named `logcfg.txt`; with the ignition on, it logs to the card by itself, no laptop. Three groups:
   - **Standard OBD-II:** works on any NC ECU. While connected, only the values your ECU supports are offered, because an unsupported one can stop the logging.
   - **OBD live data patch (PIDs E1-E8, F1-FF):** wheel speeds, the clutch and brake switches, throttle added by the patches, and the patches' states (rev-match, TC, overrun, ignition cut). Ticked by default when the car answers them (connected) or the file in tab 2 has the patch; greyed out if the connected ECU doesn't have it. With neither, they're offered but unticked: tick them only if the patch is flashed.
+  - **Mazda (mode $22):** knock retard and most of Mazda's own values, on any NC ECU (the signed ones and the neutral switch are only in tab 4).
 
   **Defaults**, **All** and **None** set the ticks; fewer channels give more samples per second. **Not yet tried on a car:** check a log appears and the values look right.
 
