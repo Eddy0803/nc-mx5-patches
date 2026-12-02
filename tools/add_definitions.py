@@ -60,7 +60,7 @@ RETIRED_TABLES = {
 RETIRED_SCALINGS = {'blip_len', 'igncut_flatrpm', 'ov_fuel', 'tc_accel', 'tc_alpha', 'tc_dt', 'tc_rate', 'tc_full', 'tc_decay', 'rm_k'}
 GROUPS = {'igncut': ('Engine Limiter - RPM Ignition Cut', 'Engine Limiter - Overheat Protection'),
           'revmatch': ('DBW - Downshift Rev Match', 'DBW - Upshift Hold', 'DBW - Rev Match / Upshift Hold - Shared',
-                       'DBW - Anti-Stall'),
+                       'DBW - Anti-Stall', 'DBW - Clutch Slip Protection'),
           'overrun': ('Spark - Overrun Crackle',),
           'tc': ('Traction Control - Spark Cut',)}
 
@@ -72,6 +72,7 @@ def for_calibration(cal, rev=True, ov=True, tc=True, source=SOURCE):
     txt = open(source, encoding='utf-8-sig').read().replace('(NC Flash / EcuFlash metadata format, LFJ1EE)',
                                                              f'(NC Flash / EcuFlash metadata format, {cal})')
     drop = [k for k, on in (('DBW - ', rev), ('Overrun - ', ov), ('Traction Control - ', tc)) if not on]
+    if cal.upper() != 'LFJ1EE': drop += ['address="fd0f0"', 'name="tc_tqen"']   # the torque-limit prototype is LFJ1EE only
     return '\n'.join(l for l in txt.splitlines() if not any(d in l for d in drop)) + '\n'
 
 

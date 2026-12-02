@@ -7,7 +7,7 @@ b2f = lambda b: struct.unpack('>f', b)[0]
 class CPU:
     def __init__(self, rom, ram):
         self.rom, self.ram = rom, ram
-        self.r = [0] * 16; self.fr = [0.0] * 16; self.T = 0; self.PR = 0; self.tr, self.tf = set(), set()
+        self.r = [0] * 16; self.fr = [0.0] * 16; self.T = 0; self.PR = 0; self.tr, self.tf = set(), set(); self.FPUL = 0
     def mem(self, a, n):
         a &= 0xFFFFFFFF
         if a < 0x100000: return bytes(self.rom[a:a + n])
@@ -58,6 +58,13 @@ class CPU:
         elif op & 0xF0FF == 0xF05D: self.setf(n, abs(self.fr[n]))
         elif op & 0xF00F == 0xF005: self.T = int(self.fr[n] > self.fr[m])
         elif op & 0xF00F == 0xF00C: self.setf(n, self.fr[m])
+        elif op & 0xF0FF == 0x405A: self.FPUL = self.r[n]                                   # lds rn,fpul
+        elif op & 0xF0FF == 0xF02D: self.setf(n, float(self.s32(self.FPUL)))                # float fpul,frn
+        elif op & 0xF0FF == 0xF03D: self.FPUL = int(self.fr[n]) & 0xFFFFFFFF                # ftrc frn,fpul
+        elif op & 0xF0FF == 0x005A: self.setr(n, self.FPUL)                                 # sts fpul,rn
+        elif op & 0xF0FF == 0xF09D: self.setf(n, 1.0)                                       # fldi1 frn
+        elif op & 0xF0FF == 0x4019: self.setr(n, self.r[n] >> 8)                            # shlr8 rn
+        elif op & 0xF0FF == 0x4029: self.setr(n, self.r[n] >> 16)                           # shlr16 rn
         elif op & 0xF00F == 0xF000: self.setf(n, self.fr[n] + self.fr[m])
         elif op & 0xF00F == 0xF001: self.setf(n, self.fr[n] - self.fr[m])
         elif op & 0xF00F == 0xF002: self.setf(n, self.fr[n] * self.fr[m])
@@ -504,5 +511,82 @@ for cd in (9, 27, 73, 91):
 NODELAY = True
 check('never wrote romdrop RAM (AC08-AC0B, AC18-AC21 still the marker)',
       all(R(_a, _b - _a) == bytes([0xA5]) * (_b - _a) for _a, _b in ROMDROP_RAM))
+
+# ---------- clutch-slip protection (rev-match feature, tables 0xFD200, RAM FFFFAC78) ----------
+_s = _iu.spec_from_file_location('build_revmatch', os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts', 'build_revmatch.py'))
+RV = _iu.module_from_spec(_s); _s.loader.exec_module(RV)
+if bytes(rom[RV.CS_CODE:RV.CS_CODE + 4]) == b'\xFF' * 4 or not A.get('wheel_speeds'):
+    print('(no clutch-slip protection in this ROM)')
+else:
+    CS = RV.RAM_CS
+    enc = lambda kmh: struct.pack('>H', int(round(kmh * 100 + 10000)))
+    def cs_tables(**kw):
+        v = dict(RV.CS_DEFAULTS, CSEN=1.0); v.update(kw)
+        for k, adr in RV.CS_TBL.items(): rom[adr:adr + 4] = f2b(v[k])
+    def cs_tick(rpm, front=80.0, rl=None, rr=None, clutch=0, pedal=50.0, raw=None):
+        """one call: road speed (fronts and the ECU speed) 'front', rears rl / rr (default = front)"""
+        rl = front if rl is None else rl; rr = front if rr is None else rr
+        inputs(clutch, 0, pedal, rpm, front)
+        S(A['wheel_speeds'], raw if raw is not None else enc(front) + enc(front) + enc(rl) + enc(rr))
+        out = tick()
+        st = R(CS, 8)
+        return out[0], st[2], struct.unpack('>H', st[4:6])[0], st[1]          # pedal, slipping, events, confirm
+    def cs_reset():
+        ram[CS - 0xFFFF0000:CS - 0xFFFF0000 + 8] = bytes(8); S(0xFFFFAC13, bytes([3]))
+    tables()                                       # final drive 1, constant 1: each "ratio" is the gear's RPM per km/h
+    K3 = 48.3; G = lambda v: v * K3                # 3rd gear
+    def settle(n=100, v=80.0):                     # clutch up past the delay, gear 3 known
+        return [cs_tick(G(v), v) for _ in range(n)]
+    cs_tables(CSEN=0.0); cs_reset(); o = settle() + [cs_tick(G(80) + 600) for _ in range(80)]
+    check('clutch slip: CSEN 0 -> nothing (pedal untouched, never slipping)', all(x[0] == 50.0 and x[1] == 0 for x in o))
+    cs_tables(); cs_reset(); o = settle()
+    check('clutch slip: 3rd, 80 km/h, RPM = rear wheels x ratio: no slip, pedal untouched', o[-1][:2] == (50.0, 0) and R(0xFFFFAC13, 1)[0] == 3)
+    o = [cs_tick(G(80) + 600) for _ in range(60)]; first = next((i for i, x in enumerate(o) if x[1]), None)
+    check('  RPM 600 above the wheels: slipping after more than 55 calls (~0.3 s), pedal x 0.70, one event',
+          first == 55 and abs(o[-1][0] - 35.0) < 1e-3 and o[-1][2] == 1, f'first at call {first}, pedal {o[-1][0]:.2f}, events {o[-1][2]}')
+    check('  slip RPM and gear recorded', struct.unpack('>H', R(CS + 6, 2))[0] in (599, 600) and R(CS + 3, 1)[0] == 3,
+          f'{struct.unpack(">H", R(CS + 6, 2))[0]} rpm, gear {R(CS + 3, 1)[0]}')
+    o = [cs_tick(G(80) + 600) for _ in range(200)]
+    check('  slip goes on: still one event (counted once, not every call)', all(x[1] == 1 for x in o) and o[-1][2] == 1)
+    o = cs_tick(G(80))
+    check('  RPM back on the wheels: slipping stops at once, pedal restored', o[:2] == (50.0, 0))
+    o = [cs_tick(G(80) + 600) for _ in range(60)]
+    check('  a second slip later: two events', o[-1][2] == 2 and o[-1][1] == 1)
+    cs_reset(); o = settle() + [cs_tick(G(100), 80.0, rl=100.0, rr=100.0) for _ in range(120)]
+    check('wheelspin (rears 20 km/h faster, RPM follows the rears): NOT clutch slip', all(x[1] == 0 for x in o) and o[-1][0] == 50.0)
+    cs_reset(); o = settle() + [cs_tick(G(80) + 1500, clutch=1) for _ in range(120)]
+    check('clutch pressed, RPM far off the wheels: nothing', all(x[1] == 0 for x in o) and o[-1][3] == 0)
+    o = [cs_tick(G(80) + 600) for _ in range(160)]; first = next((i for i, x in enumerate(o) if x[1]), None)
+    check('clutch just released: nothing for 90 calls (~0.5 s), then the usual 55 to confirm', first == 90 + 55, f'first at call {first}')
+    cs_reset(); o = settle(v=15.0) + [cs_tick(G(15) + 600, 15.0) for _ in range(120)]
+    check('rears at 15 km/h (below 20): not watching (launches, slow manoeuvres)', all(x[1] == 0 for x in o))
+    cs_reset(); settle(); o = [cs_tick(G(80) + 600) for _ in range(30)] + [cs_tick(G(80)) for _ in range(5)] + [cs_tick(G(80) + 600) for _ in range(30)]
+    check('short gaps (30 calls, back to normal in between): never slipping', all(x[1] == 0 for x in o))
+    cs_reset(); settle(); S(0xFFFFAC13, bytes([0]))
+    inputs(0, 0, 50.0, G(80) + 600, 80.0)
+    o = []
+    for _ in range(80):
+        S(0xFFFFAC13, bytes([0])); o.append(cs_tick(G(80) + 600))
+    check('gear unknown (0): nothing', all(x[1] == 0 for x in o))
+    tables(K=(113.8, 68.5, 0.0, 36.3, 29.5, 0.0)); cs_reset(); o = [cs_tick(G(80) + 600) for _ in range(160)]
+    check('that gear has ratio 0 in the table: nothing', all(x[1] == 0 for x in o))
+    tables(); cs_reset(); settle(); o = [cs_tick(G(80) + 600, raw=enc(80) + enc(80) + b'\xFF\xFE' + enc(80)) for _ in range(80)]
+    check('a rear wheel invalid (FFFE): nothing', all(x[1] == 0 for x in o))
+    cs_tables(CSCUT=90.0); cs_reset(); settle(); o = [cs_tick(G(80) + 600) for _ in range(60)]
+    check('Cut 90 in the table: capped at 50 % less pedal', abs(o[-1][0] - 25.0) < 1e-3, f'pedal {o[-1][0]:.2f}')
+    nan = float('nan')
+    for k in RV.CS_TBL:
+        cs_tables(**{k: nan}); cs_reset(); o = settle() + [cs_tick(G(80) + 600) for _ in range(160)]
+        check(f'{k} NaN: never NaN pedal, never more than 50 % less', all(x[0] == x[0] and x[0] >= 25.0 - 1e-3 for x in o),
+              f'last pedal {o[-1][0]:.2f}')
+    cs_tables(); cs_reset(); settle(); ram[CS - 0xFFFF0000 + 4:CS - 0xFFFF0000 + 6] = b'\xFF\xFF'
+    o = [cs_tick(G(80) + 600) for _ in range(60)]
+    check('event counter full (65535): stays at 65535', o[-1][2] == 65535)
+    cs_tables(); cs_reset()
+    c = bytearray(open(sys.argv[1], 'rb').read()); RV.install(c, {'CSRPM': 450.0}, A=A); RV.install(c, A=A)
+    check('clutch slip: reinstalling rev-match keeps a changed setting (CSRPM 450)', abs(RV.read_clutchslip(c)['CSRPM'] - 450.0) < 1e-3)
+    c[RV.CS_START:RV.CS_END] = bytes([0xFF]) * (RV.CS_END - RV.CS_START); RV.install(c, A=A)
+    check('clutch slip: installing over a 0.9.62 rev-match (block erased) gives the defaults, off', RV.read_clutchslip(c) == {k: float(v) for k, v in RV.CS_DEFAULTS.items()})
+    check("romdrop's RAM never written by clutch-slip protection", all(R(a, b - a) == bytes([0xA5]) * (b - a) for a, b in ROMDROP_RAM))
 print('ALL PASS' if ok else 'SOME FAILED')
 

@@ -40,7 +40,7 @@ SITE_KEYS = {'spark_site': 0x4DAE8, 'crosscheck_load': 0xB5FF0, 'fuelcut_load': 
 WINDOWS = [(16, 16), (12, 12), (8, 12), (12, 8), (8, 8), (6, 6), (4, 8), (8, 4), (4, 4),
            (0, 16), (0, 12), (0, 8), (16, 1), (12, 1), (8, 1)]          # centred, then starting / ending at the site
 MIN_SHARE, MIN_AGREE = 0.75, 2
-PATCH_AREAS = [(0xFD000, 0xFD020), (0xFE000, 0xFE300), (0xFE300, 0xFE800)]   # FD000: rev-match gearing (0.9.55)
+PATCH_AREAS = [(0xFD000, 0xFD020), (0xFD200, 0xFD400), (0xFE000, 0xFE300), (0xFE300, 0xFE800)]   # FD000: rev-match gearing (0.9.55)
 
 
 # ---------------------------------------------------------------- masked pattern search
@@ -387,7 +387,7 @@ def port(ref, tgt, cal, args, log):
             A['igncut_pedal'] = A['pedal_in']; A['pedal_in'] = src
         log(f'pedal copy at 0x{A["pedal_copy"]:05X}, task-list literals {[hex(x) for x in A["task_literals"]]}')
     # rev-match RAM free?  (and traction control's, which runs from the same task slot)
-    ram_hits = code_ram_refs(tgt, list(range(0xFFFFAC10, 0xFFFFAC18)) + list(range(0xFFFFAC50, 0xFFFFAC5A)))   # main state, switch + delay
+    ram_hits = code_ram_refs(tgt, list(range(0xFFFFAC10, 0xFFFFAC18)) + list(range(0xFFFFAC50, 0xFFFFAC5A)) + list(range(0xFFFFAC78, 0xFFFFAC80)))   # main state, switch + delay
     A['tc_ram_hits'] = code_ram_refs(tgt, range(*TC_RAM))
     A['gears'] = AD.gears_from_rom(gb)
     A['wheel_speeds'] = AD.find_wheel_speeds(tgt)          # CAN 0x4B0 buffer, shown live in NC Patcher (optional)

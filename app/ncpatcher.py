@@ -41,7 +41,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '0.9.62 beta'
+VERSION = '0.9.63 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -427,6 +427,7 @@ class App(tk.Tk):
         ttk.Checkbutton(g, text='Upshift hold (clutch, no brake)', variable=self.rv_up).grid(row=2, column=0, columnspan=2, sticky='w', **PAD)
         ttk.Checkbutton(g, text='Anti-stall', variable=self.rv_as).grid(row=3, column=0, columnspan=2, sticky='w', **PAD)
         ttk.Checkbutton(g, text='Downshift on/off switch (stopped: clutch + 3 brake taps)', variable=self.rv_sw).grid(row=4, column=0, columnspan=2, sticky='w', **PAD)
+        self.rv_cs = tk.BooleanVar(); ttk.Checkbutton(g, text='Clutch-slip protection (cut pedal while the clutch slips)', variable=self.rv_cs).grid(row=20, column=0, columnspan=2, sticky='w', **PAD)
         # clutch hold delay: how long the clutch must stay down before downshift rev-match / upshift hold act
         cf = ttk.Frame(g); cf.grid(row=5, column=0, columnspan=2, sticky='we', padx=px(6), pady=(px(4), 0))
         self.rv_cd = tk.DoubleVar(value=self.CD_DEFAULT_MS)
@@ -503,6 +504,7 @@ class App(tk.Tk):
         # Withdrawn from the public app until tested on a car (core.TC_ON): then this box only offers to remove it from a
         # file that already has it.
         self.tc_on, self.tc_en, self.tc_rm = tk.BooleanVar(value=False), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        self.tc_tq = tk.BooleanVar(value=False)              # prototype: throttle stage through the ECU torque limit
         self.tc_vars = {k: tk.StringVar() for k in ('SLIPKMH', 'SLIPPCT', 'PMIN')}
         c = ttk.LabelFrame(t, text='Traction control (wheel slip: timing, sparks, throttle)' if core.TC_ON else
                            'Traction control (withdrawn until it has been tested on a car)')
@@ -512,7 +514,10 @@ class App(tk.Tk):
         else:
             self.tc_chk = ttk.Checkbutton(c, text='Remove traction control from this file', variable=self.tc_rm, state='disabled')
         self.tc_chk.grid(row=0, column=0, sticky='w', **PAD)
-        if core.TC_ON: ttk.Checkbutton(c, text='Traction control on', variable=self.tc_en).grid(row=0, column=1, sticky='w', **PAD)
+        if core.TC_ON:
+            ttk.Checkbutton(c, text='Traction control on', variable=self.tc_en).grid(row=0, column=1, sticky='w', **PAD)
+            self.tc_tq_chk = ttk.Checkbutton(c, text='Throttle via the ECU torque limit (prototype, LFJ1EE)', variable=self.tc_tq)
+            self.tc_tq_chk.grid(row=0, column=2, columnspan=2, sticky='w', **PAD)
         for col, (k, label, tip) in enumerate((('SLIPPCT', 'Slip', '% of speed (5-20)'), ('SLIPKMH', 'plus floor', 'km/h'),
                                                ('PMIN', 'Only above pedal', '%')) if core.TC_ON else ()):
             f2 = ttk.Frame(c); f2.grid(row=1, column=col, sticky='w', **PAD)
@@ -527,7 +532,9 @@ class App(tk.Tk):
                                 'slip at that target in stages, gentlest first: timing retard, then throttle closing, and only then '
                                 'dropped sparks (never two in a row, never a full cut). It releases the moment grip returns. Off with the brake on, the clutch '
                                 'down (and ~0.1 s after), below 5 km/h, 2000 rpm or the pedal setting. Raise "Slip %" if it acts too '
-                                'early; more settings in NC Flash. Needs the ignition cut. Not yet tested on a car.')
+                                'early; more settings in NC Flash. Needs the ignition cut. Not yet tested on a car. "Throttle via the ECU torque '
+                                'limit" (prototype) closes the throttle through the factory torque control instead of the '
+                                'pedal value, as the DSC module would.')
         if not core.TC_ON:
             self.tc_note_default = ('Traction control has been withdrawn until it has been tested properly on a car, so it '
                                     'can\'t be installed. If this file already has it, tick the box above to take it out: the '
@@ -555,6 +562,7 @@ class App(tk.Tk):
         rv = (st or {}).get('rv') or {}
         self.rv_en.set(bool(rv.get('EN', 0) > 0)); self.rv_up.set(bool(rv.get('UPEN', 0) > 0)); self.rv_as.set(bool(rv.get('ASEN', 0) > 0))
         self.rv_sw.set(bool(rv.get('TGEN', 0) > 0))
+        self.rv_cs.set(bool(rv.get('CSEN', 0) > 0))
         cd = rv.get('CDLY', 0xFFFF)                                    # calls; 0xFFFF = older version without it
         if cd == 0xFFFF:
             self.cd_moved(self.CD_DEFAULT_MS)
@@ -579,6 +587,7 @@ class App(tk.Tk):
         elif cur.get('EN') == cur.get('EN') and cur.get('EN') is not None:
             tcv['EN'] = cur['EN']
         self.tc_on.set(core.TC_ON and bool((st or {}).get('tc'))); self.tc_en.set(tcv['EN'] > 0); self.tc_rm.set(False)
+        tq = cur.get('TQEN'); self.tc_tq.set(bool(tq == tq and tq is not None and tq > 0))
         for k, v in self.tc_vars.items(): v.set(f'{tcv[k]:g}')
         self.ob_on.set(bool((st or {}).get('obdpid')))
         self.fill_addresses(st)
@@ -781,6 +790,9 @@ class App(tk.Tk):
         else:
             self.tc_chk.config(state='normal' if tc_ok else 'disabled')
             if not tc_ok: self.tc_on.set(False)
+            tq_ok = tc_ok and core.TC.tq_supported(rom, A)
+            self.tc_tq_chk.config(state='normal' if tq_ok else 'disabled')
+            if not tq_ok: self.tc_tq.set(False)
             self.tc_note.config(text=self.tc_note_default if tc_ok else 'Traction control is not available for this calibration: it '
                                 'runs from the same place in the throttle software as rev-match (see docs/calibrations.md).')
         ob_ok = core.obdpid_available(rom, A)
@@ -806,7 +818,7 @@ class App(tk.Tk):
             rv = None
             if self.rv_on.get():
                 rv = {'EN': 1.0 if self.rv_en.get() else 0.0, 'UPEN': 1.0 if self.rv_up.get() else 0.0, 'ASEN': 1.0 if self.rv_as.get() else 0.0,
-                      'TGEN': 1.0 if self.rv_sw.get() else 0.0, 'CDLY': self.cd_calls(), 'BRK': A['brake'],
+                      'TGEN': 1.0 if self.rv_sw.get() else 0.0, 'CSEN': 1.0 if self.rv_cs.get() else 0.0, 'CDLY': self.cd_calls(), 'BRK': A['brake'],
                       'MINDEC': max(0.0, min(float(self.DECEL_MAX), float(self.rv_decel.get())))}
             ov = None
             if self.ov_on.get():
@@ -831,6 +843,7 @@ class App(tk.Tk):
                         raise ValueError(f'traction control: {dict(SLIPKMH="slip allowed (km/h)", SLIPPCT="slip allowed (% of speed)", PMIN="pedal")[k]} must be '
                                          f'{lo:g}-{hi:g} (got {val:g})')
                 tc['EN'] = 1.0 if self.tc_en.get() else 0.0
+                if core.TC.tq_sites(A): tc['TQEN'] = 1.0 if self.tc_tq.get() else 0.0
             ob = True if self.ob_on.get() else None
             if ig is None and rv is None and ov is None and tc is None and ob is None:
                 messagebox.showinfo(APP, 'Tick at least one patch.'); return

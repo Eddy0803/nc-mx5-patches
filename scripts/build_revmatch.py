@@ -70,6 +70,16 @@ WORDS = ('MAXT', 'TWIN', 'TFBT', 'CDLY')        # u16 (calls)
 GTBL = {'FD': 0xFD000, 'GR': 0xFD004, 'KC': 0xFD01C}
 GTBL_START, GTBL_END = 0xFD000, 0xFD020
 GEAR_LIMITS = {'FD': (2.0, 6.0), 'GR': (0.3, 6.0), 'KC': (5.0, 15.0)}   # a gear ratio of 0 = no such gear
+
+# Clutch-slip protection: tables at 0xFD200 (free flash, not checksummed), code at 0xFD240, state RAM at FFFFAC78.
+CS_TBL = {'CSEN': 0xFD200, 'CSVMIN': 0xFD204, 'CSRPM': 0xFD208, 'CSTIME': 0xFD20C, 'CSDELAY': 0xFD210, 'CSCUT': 0xFD214}
+CS_DEFAULTS = {'CSEN': 0.0, 'CSVMIN': 20.0, 'CSRPM': 300.0, 'CSTIME': 55.0, 'CSDELAY': 90.0, 'CSCUT': 30.0}
+CS_LIMITS = {'CSEN': (0.0, 1.0), 'CSVMIN': (5.0, 80.0), 'CSRPM': (100.0, 1500.0), 'CSTIME': (10.0, 255.0),
+             'CSDELAY': (0.0, 255.0), 'CSCUT': (0.0, 50.0)}
+CS_START, CS_CODE, CS_END = 0xFD200, 0xFD240, 0xFD400
+CS_CAP = 50.0                    # at most 50 % less pedal, whatever the table says
+RAM_CS = 0xFFFFAC78              # +0 u8 clutch-up timer, +1 u8 slip-confirm counter, +2 u8 slipping (1),
+                                 # +3 u8 gear when slipping, +4 u16 slip events, +6 u16 last slip RPM
 OLD_K = 0xFE328
 SW_ON, SW_OFF, TAPS, SW_VMAX, CAP_FB_RPM, CAP_FB_T = 0x5AA5, 0xA55A, 3, 3.0, 4000.0, 1100
 # Clutch hold delay: the clutch must stay down this many calls (without coming up) before downshift rev-match or upshift
@@ -298,14 +308,14 @@ def _assemble(A=None):
     a.L('NOAS'); a.lit('movl', 1, 'P_CRF'); W(0x6310)              # r3 = real cruise flag
     a.L('MIRROR'); W(0x6033); W(0x8022)               # flag mirror
     W(0xE004); W(0xF247)                              # prev rpm = rpm  (fmov.s fr4,@(r0,r2))
-    a.lit('movl', 1, 'P_APPOUT'); W(0x000B); W(0xF13A)   # rts ; [FFFF6CA4] = fr3
+    a.lit('movl', 1, 'P_CSP'); W(0x412B); W(0x0009)   # jmp @r1: clutch-slip protection stores fr3 as the pedal and returns
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([('P_STATE', P(RAM_STATE)), ('P_APPIN', P(A['pedal_in'])), ('P_RPM', P(A['rpm'])), ('P_VSS', P(A['speed'])),
             ('P_CLUTCH', P(A['clutch'])), ('P_MAXT', P(TBL['MAXT'])), ('P_CAPT', P(CAP_T)), ('C_10', F(10.0)),
             ('C_TOL', F(GEAR_TOL)), ('P_GR', P(GTBL['GR'])), ('P_FD', P(GTBL['FD'])), ('P_KC', P(GTBL['KC'])), ('P_EN', P(TBL['EN'])), ('P_BRKTBL', P(TBL['BRK'])),
             ('P_HIMASK', P(0xFFFF0000)), ('P_PMAX', P(TBL['PMAX'])), ('P_VMIN', P(TBL['VMIN'])), ('P_OFS', P(TBL['OFS'])),
             ('P_MAXRPM', P(TBL['MAXRPM'])), ('P_GAIN', P(TBL['GAIN'])), ('P_DGAIN', P(TBL['DGAIN'])),
-            ('P_MAXPCT', P(TBL['MAXPCT'])), ('C_CAP', F(CAP_PCT)), ('P_CRF', P(A['cruise_flag'])), ('P_APPOUT', P(A['pedal_out'])),
+            ('P_MAXPCT', P(TBL['MAXPCT'])), ('C_CAP', F(CAP_PCT)), ('P_CRF', P(A['cruise_flag'])), ('P_CSP', P(CS_CODE)),
             ('P_UPEN', P(TBL['UPEN'])), ('P_UPOFS', P(TBL['UPOFS'])),
             ('P_ASEN', P(TBL['ASEN'])), ('P_ASVMAX', P(TBL['ASVMAX'])), ('C_RUN', F(AS_RUNNING)),
             ('P_ASRPM', P(TBL['ASRPM'])), ('P_ASGAIN', P(TBL['ASGAIN'])), ('P_ASMAX', P(TBL['ASMAX'])),
@@ -318,6 +328,81 @@ def _assemble(A=None):
     code = a.assemble()
     assert CODE + len(code) <= CODE_END, hex(CODE + len(code))
     return code, dict(a.labels)
+
+
+def assemble_clutchslip(A=None):
+    """Clutch-slip protection at CS_CODE, jumped to from rev-match's exit with the outgoing pedal in fr3. It always ends by
+    storing fr3 as the engine-side pedal and returning for rev-match. Uses only r0-r3 and fr0-fr6.
+    Clutch up, past the delay, a known gear, both rear wheels valid and above CSVMIN: slip = RPM - rear speed * gear ratio
+    * final drive * constant. Slip above CSRPM for more than CSTIME calls in a row = slipping: count one event, and cut the
+    pedal by CSCUT % (at most 50) until it stops."""
+    A = A or AD.LFJ1EE
+    a = Asm(CS_CODE); W = a.w
+    n = [0]
+    def far(cond, label):                         # bt / bf beyond the short range: the opposite short test over a bra
+        n[0] += 1; skip = f'_F{n[0]}'
+        a.br('bf' if cond == 'bt' else 'bt', skip); a.br('bra', label); W(0x0009); a.L(skip)
+    a.lit('movl', 2, 'P_RAM')                                                         # r2 = state
+    a.lit('movl', 1, 'P_CSEN'); W(0xF018); W(0xF18D); W(0xF015); far('bf', 'OFF')    # CSEN > 0 (NaN: off)
+    a.lit('movl', 1, 'P_CLUTCH'); W(0x6010); W(0x8801); a.br('bf', 'UP')              # clutch pressed?
+    W(0xE000); W(0x8020); W(0x8021); W(0x8022); a.br('bra', 'STORE'); W(0x0009)       # timer, confirm, slipping = 0
+    a.L('UP')
+    W(0x8420); W(0x600C); W(0x405A); W(0xF02D)                                        # fr0 = clutch-up timer
+    a.lit('movl', 1, 'P_DELAY'); W(0xF118); W(0xF105); a.br('bf', 'TOK')              # CSDELAY > timer?
+    W(0x7001); W(0x8020); a.br('bra', 'NOSLIP'); W(0x0009)                            # timer + 1, wait
+    a.L('TOK')
+    a.lit('movl', 1, 'P_GEAR'); W(0x6010); W(0x600C); W(0x70FF); W(0xE106); W(0x3012); far('bt', 'NOSLIP')   # gear 1-6
+    W(0x4008); a.lit('movl', 1, 'P_GR'); W(0x310C); W(0xF418)                         # fr4 = that gear's ratio
+    W(0xF18D); W(0xF415); far('bf', 'NOSLIP')                                        # ratio > 0
+    a.lit('movl', 1, 'P_WS'); a.lit('movl', 3, 'C_INV')                               # r1 = wheel speeds, r3 = 0xFFFE
+    W(0x8512); W(0x600D); W(0x3032); far('bt', 'NOSLIP'); W(0x405A); W(0xF52D)       # rear left valid -> fr5
+    W(0x8513); W(0x600D); W(0x3032); far('bt', 'NOSLIP'); W(0x405A); W(0xF02D); W(0xF500)   # + rear right
+    a.lit('mova', 0, 'C_20000'); W(0xF008); W(0xF501)                                 # fr5 = RL + RR - 20000
+    a.lit('mova', 0, 'C_0005'); W(0xF008); W(0xF502)                                  # * 0.005 = rear axle km/h
+    a.lit('movl', 1, 'P_VMIN'); W(0xF118); W(0xF155); far('bt', 'NOSLIP')            # CSVMIN > speed -> not watching
+    W(0xF542)                                                                         # fr5 *= gear ratio
+    a.lit('movl', 1, 'P_FD'); W(0xF018); W(0xF502)                                    # * final drive
+    a.lit('movl', 1, 'P_KC'); W(0xF018); W(0xF502)                                    # * constant = expected RPM
+    a.lit('movl', 1, 'P_RPM'); W(0xF618); W(0xF651)                                   # fr6 = slip = RPM - expected
+    a.lit('movl', 1, 'P_CSRPM'); W(0xF118); W(0xF615); far('bf', 'NOSLIP')           # slip > CSRPM?
+    W(0x8421); W(0x600C); W(0x7001); W(0x6103); W(0x4119); W(0x2118); a.br('bt', 'C1'); W(0xE0FF)   # confirm + 1 (max 255)
+    a.L('C1'); W(0x8021)
+    W(0x600C); W(0x405A); W(0xF02D)                                                   # fr0 = confirm
+    a.lit('movl', 1, 'P_TIME'); W(0xF118); W(0xF015); far('bf', 'STORE')             # confirm > CSTIME? else not yet
+    W(0x8422); W(0x2008); a.br('bf', 'ON')                                            # already slipping?
+    W(0x8522); W(0x600D); W(0x7001); W(0x6103); W(0x4129); W(0x2118); a.br('bt', 'C2'); W(0xE0FF)   # events + 1 (max 65535)
+    a.L('C2'); W(0x8122); W(0xE001); W(0x8022)                                        # slipping = 1
+    a.L('ON')
+    a.lit('movl', 1, 'P_GEAR'); W(0x6010); W(0x8023)                                  # gear when slipping
+    W(0xF63D); W(0x005A); W(0x8123)                                                   # slip RPM (u16)
+    a.lit('movl', 1, 'P_CUT'); W(0xF118); a.lit('mova', 0, 'C_CAP'); W(0xF008); W(0xF105); a.br('bf', 'C3'); W(0xF10C)   # max 50
+    a.L('C3'); W(0xF08D); W(0xF105); a.br('bf', 'STORE')                              # cut > 0 (NaN: none)
+    a.lit('mova', 0, 'C_001'); W(0xF008); W(0xF102); W(0xF09D); W(0xF011); W(0xF302)  # pedal *= 1 - cut / 100
+    a.br('bra', 'STORE'); W(0x0009)
+    a.L('NOSLIP'); W(0xE000); W(0x8021)                                               # confirm = 0
+    a.L('OFF'); W(0xE000); W(0x8022)                                                  # slipping = 0
+    a.L('STORE'); a.lit('movl', 1, 'P_POUT'); W(0x000B); W(0xF13A)                    # rts ; engine-side pedal = fr3
+    P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
+    a.pool([('P_RAM', P(RAM_CS)), ('P_CSEN', P(CS_TBL['CSEN'])), ('P_CLUTCH', P(A['clutch'])), ('P_DELAY', P(CS_TBL['CSDELAY'])),
+            ('P_GEAR', P(RAM_STATE + 3)), ('P_GR', P(GTBL['GR'])), ('P_WS', P(A['wheel_speeds'])), ('C_INV', P(0xFFFE)),
+            ('C_20000', F(20000.0)), ('C_0005', F(0.005)), ('P_VMIN', P(CS_TBL['CSVMIN'])), ('P_FD', P(GTBL['FD'])),
+            ('P_KC', P(GTBL['KC'])), ('P_RPM', P(A['rpm'])), ('P_CSRPM', P(CS_TBL['CSRPM'])), ('P_TIME', P(CS_TBL['CSTIME'])),
+            ('P_CUT', P(CS_TBL['CSCUT'])), ('C_CAP', F(CS_CAP)), ('C_001', F(0.01)), ('P_POUT', P(A['pedal_out']))])
+    code = a.assemble()
+    assert CS_CODE + len(code) <= CS_END, f'clutch-slip code overflows (0x{CS_CODE + len(code):05X})'
+    return code
+
+
+def write_clutchslip(rom, vals, A):
+    """clutch-slip tables (clamped to CS_LIMITS) and code; the block is erased first"""
+    rom[CS_START:CS_END] = b'\xFF' * (CS_END - CS_START)
+    for k, adr in CS_TBL.items():
+        lo, hi = CS_LIMITS[k]; rom[adr:adr + 4] = struct.pack('>f', max(lo, min(hi, float(vals[k]))))
+    code = assemble_clutchslip(A); rom[CS_CODE:CS_CODE + len(code)] = code
+
+
+def read_clutchslip(rom):
+    return {k: struct.unpack_from('>f', rom, adr)[0] for k, adr in CS_TBL.items()}
 
 
 def write_tables(rom, vals):
@@ -417,11 +502,19 @@ def install(rom, table_values=None, keep_common=True, A=None):
             v = struct.unpack_from('>H', rom, TBL[k])[0]
             if v != 0xFFFF:        # erased (table not present in older version) -> keep default
                 vals[k] = v
-    vals.update(table_values or {})
+    assert A.get('wheel_speeds'), f"rev-match's clutch-slip protection needs the CAN wheel-speed buffer, not found for {A['cal']}"
+    assert had_rev or all(b == 0xFF for b in rom[CS_START:CS_END]), \
+        f'flash 0x{CS_START:05X}-0x{CS_END - 1:05X} (clutch-slip protection) is not empty - another patch is using it'
+    cs = dict(CS_DEFAULTS)
+    if had_rev and keep_common:                        # keep valid clutch-slip settings (NaN: not there yet -> default)
+        cs.update({k: v for k, v in read_clutchslip(rom).items() if v == v and CS_LIMITS[k][0] <= v <= CS_LIMITS[k][1]})
+    cs.update({k: v for k, v in (table_values or {}).items() if k in CS_TBL})
+    vals.update({k: v for k, v in (table_values or {}).items() if k not in CS_TBL})
     rom[0xFE300:0xFE380] = b'\xFF' * 0x80
     rom[CODE:CODE_END] = b'\xFF' * (CODE_END - CODE)   # remove any older rev-match code
     write_tables(rom, vals)
     rom[CODE:CODE + len(code)] = code
+    write_clutchslip(rom, cs, A)
     if two:
         rom[ENTRY2:CODE] = b'\xFF' * (CODE - ENTRY2)   # clear the second-entry gap (free; TC tables end at 0xFE3BF)
         rom[ENTRY2:ENTRY2 + len(stub)] = stub

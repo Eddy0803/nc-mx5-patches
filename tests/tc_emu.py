@@ -46,6 +46,22 @@ class TCPU(CPU):
             self.setr(n, struct.unpack('>I', self.mem(self.r[m] + (op & 15) * 4, 4))[0]); return pc + 2
         if op & 0xF00F == 0x2002:   # mov.l rm,@rn
             self.wmem(self.r[n], struct.pack('>I', self.r[m])); return pc + 2
+        if op & 0xF00F == 0x2006:   # mov.l rm,@-rn (push)
+            v = self.r[m]; self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', v)); return pc + 2
+        if op & 0xF00F == 0x6006:   # mov.l @rm+,rn (pop)
+            v = struct.unpack('>I', self.mem(self.r[m], 4))[0]
+            if n != m: self.setr(m, self.r[m] + 4)
+            self.setr(n, v); return pc + 2
+        if op >> 8 in (0x8D, 0x8F):  # bt/s, bf/s (delayed branch: the slot runs either way)
+            dd = op & 0xFF; dd = dd - 256 if dd & 0x80 else dd
+            take = self.T == (1 if op >> 8 == 0x8D else 0)
+            self.step(pc + 2, True); return pc + 4 + dd * 2 if take else pc + 4
+        if op & 0xF0FF == 0x0029:   # movt rn
+            self.setr(n, self.T); return pc + 2
+        if op & 0xF00F == 0xF00B:   # fmov.s frm,@-rn (push)
+            self.setr(n, self.r[n] - 4); self.wmem(self.r[n], f2b(self.fr[m])); return pc + 2
+        if op & 0xF00F == 0xF009:   # fmov.s @rm+,frn (pop)
+            self.setf(n, b2f(self.mem(self.r[m], 4))); self.setr(m, self.r[m] + 4); return pc + 2
         if op & 0xF0FF == 0x405A:   # lds rm,fpul  (rm in the n field)
             self.FPUL = self.r[n]; return pc + 2
         if op & 0xF0FF == 0xF02D:   # float fpul,frn
@@ -311,4 +327,61 @@ print(f'low-grip sim (1 s wet patch, full throttle): TC off -> peak slip {s0[0]:
 allowed40 = 3.0 + 0.10 * 40.0                            # allowed slip at the sim's road speed, defaults
 check('TC cuts the wheelspin by more than 70% and holds it within ~2x the allowed slip (full intervention point)',
       s1[0] < 0.3 * s0[0] and s1[0] < 2.2 * allowed40, f'{s1[0]:.1f} vs {s0[0]:.1f} km/h (allowed {allowed40:.1f})')
+# ---------- prototype: throttle stage through the factory torque limit (LFJ1EE) ----------
+WRAP = TC.TQ_CODE + TC.TQ_WRAP_OFS
+if TC.tq_sites(A) and all(struct.unpack_from('>I', rom, s)[0] == WRAP for s in TC.tq_sites(A)):
+    ARM, BASE, FAC = TC.RAM_TQARM, TC.RAM_TQBASE, TC.RAM_TQFAC
+    def wrap(addr, keep_t=1):
+        """the factory reading a float through the hooked helper: returns (fr0, registers kept)"""
+        c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; c.r[4] = addr; c.r[0], c.r[1] = 0x1111, 0x2222; c.T = keep_t
+        c.fr[1], c.fr[2] = 11.0, 22.0; c.call(WRAP)
+        kept = c.r[15] == 0xFFFFE000 and (c.r[0], c.r[1], c.r[4], c.T, c.fr[1], c.fr[2]) == (0x1111, 0x2222, addr, keep_t, 11.0, 22.0)
+        return c.fr[0], kept
+    check('prototype: both factory read sites hooked, the block in place', rom[TC.TQ_CODE:TC.TQ_CODE + 4] != b'\xFF' * 4)
+    rom[TC.TQ_TBL:TC.TQ_TBL + 4] = f2b(0.0); tables(ki=0.0, kd=0.0)
+    p, pull, ped, cr = steady(11.6)
+    check('  prototype off (TQEN 0): the throttle stage scales the pedal as before, limit not armed',
+          abs(ped - exp(p)[1]) < 0.02 and R(ARM, 1)[0] == 0, f'{p:.0f}%: pedal {ped:.2f}')
+    rom[TC.TQ_TBL:TC.TQ_TBL + 4] = f2b(1.0)
+    def steady_tq(slip, actual=150.0, calls=80):
+        reset(); S(TC.TQ_ACTUAL, f2b(actual)); o = run(calls, 50, 50, 50 + slip, 50 + slip); L = o[-1][1]
+        return L * 100 / 255, 10.0 - spark(), o[-1][2], R(ARM, 1)[0], b2f(R(BASE, 4)), b2f(R(FAC, 4))
+    p, pull, ped, arm, base, fac = steady_tq(11.6)
+    want = 1 - 0.25 * max(0.0, min(1.0, (p - 30.0) / 35.0))
+    check('  prototype on, ~45 %: full timing pull, pedal untouched, limit armed with base 150 and the throttle factor',
+          abs(pull - 6.0) < 0.02 and ped == 80.0 and arm == 1 and base == 150.0 and abs(fac - want) < 1e-4,
+          f'{p:.0f}%: pull {pull:.2f} pedal {ped:.2f} arm {arm} base {base} factor {fac:.4f} (want {want:.4f})')
+    S(TC.TQ_ACTUAL, f2b(120.0)); inputs(50, 50, 61.6, 61.6); tick()
+    check('  base stays latched while the stage lasts (our timing pull lowering actual torque does not feed back)', b2f(R(BASE, 4)) == 150.0)
+    S(TC.TQ_LIMIT, f2b(65537.0)); v, kept = wrap(TC.TQ_LIMIT)
+    check('  factory reads its torque limit (none: 65537) -> base x factor, every register it relies on kept',
+          abs(v - 150.0 * fac) < 1e-3 and kept, f'{v:.2f}')
+    S(TC.TQ_LIMIT, f2b(90.0)); v, kept = wrap(TC.TQ_LIMIT, 0)
+    check('  a lower factory limit (DSC asking for more) wins', v == 90.0 and kept)
+    S(0xFFFF702C, f2b(1.25)); v, kept = wrap(0xFFFF702C)
+    check('  any other variable read through the helper is untouched', v == 1.25 and kept)
+    S(TC.TQ_LIMIT, f2b(65537.0)); S(BASE, f2b(float('nan'))); v, _ = wrap(TC.TQ_LIMIT); S(BASE, f2b(150.0))
+    check('  NaN base never lowers the limit', v == 65537.0)
+    o = run(30, 50, 50, 50, 50)
+    check('  grip returns: level 0, limit disarmed, factory limit read unchanged', o[-1][1] == 0 and R(ARM, 1)[0] == 0
+          and wrap(TC.TQ_LIMIT)[0] == 65537.0)
+    p, pull, ped, arm, base, fac = steady_tq(9.2); S(TC.TQ_LIMIT, f2b(65537.0))
+    check('  ~15 % (timing only, below Throttle Start): not armed, limit untouched', arm == 0 and wrap(TC.TQ_LIMIT)[0] == 65537.0,
+          f'{p:.0f}%')
+    # the factory task that turns the limit into its working value (0x3CCF4: max(limit, floor 7020), / ratio unless
+    # 6B78 = 1, + 709C -> 7034), run from the ROM with our hook in place
+    steady_tq(11.6); fac = b2f(R(FAC, 4))
+    S(TC.TQ_LIMIT, f2b(65537.0)); S(0xFFFF7020, f2b(20.0)); S(0xFFFF6B78, bytes([1])); S(0xFFFF709C, f2b(0.0))
+    S(0xFFFF702C, f2b(1.0)); S(0xFFFF6FF4, f2b(0.0)); S(0xFFFF7034, f2b(-1.0))
+    try:
+        c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(0x3CCF4); w = b2f(R(0xFFFF7034, 4))
+        check('  factory torque task (0x3CCF4) now works from base x factor (stage 2 limit)', abs(w - 150.0 * fac) < 1e-2,
+              f'7034 = {w:.2f} (base x factor {150.0 * fac:.2f})')
+        S(0xFFFF7020, f2b(140.0)); c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(0x3CCF4); w = b2f(R(0xFFFF7034, 4))
+        check('  ... but never below the factory torque floor (7020)', abs(w - 140.0) < 1e-2, f'7034 = {w:.2f}')
+        o = run(30, 50, 50, 50, 50); S(0xFFFF7020, f2b(20.0)); c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(0x3CCF4)
+        w = b2f(R(0xFFFF7034, 4)); check('  ... and back to the factory value once TC lets go', abs(w - 65537.0) < 1, f'7034 = {w:.2f}')
+    except Exception as e:
+        check('  factory torque task (0x3CCF4) runs in the emulator', False, repr(e))
+    rom[TC.TQ_TBL:TC.TQ_TBL + 4] = f2b(0.0); tables()
 print('ALL PASS' if ok else 'SOME FAILED')

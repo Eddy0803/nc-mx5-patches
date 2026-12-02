@@ -23,9 +23,9 @@ AD = importlib.util.module_from_spec(spec); spec.loader.exec_module(AD)
 # patch kind (from the file name) -> (suffix, table ranges: settings you may have changed, skipped when checking
 # a ROM before removal and erased on removal)
 KINDS = {'_igncut.patch': ('igncut', [(0xFE180, 0xFE1B4)]),     # + hysteresis (0.9.57)
-         '_downshift_revmatch.patch': ('revmatch', [(0xFE300, 0xFE380), (0xFD000, 0xFD020)]),   # + gearing (0.9.55)
+         '_downshift_revmatch.patch': ('revmatch', [(0xFE300, 0xFE380), (0xFD000, 0xFD020), (0xFD200, 0xFD240)]),   # + gearing, clutch slip
          '_overrun.patch': ('overrun', [(0xFF000, 0xFF060)])}
-FREE = [(0xFD000, 0xFD020), (0xFE000, 0xFF400)]   # where the patches' code and tables live: erased (0xFF) in a stock ROM
+FREE = [(0xFD000, 0xFD020), (0xFD200, 0xFD400), (0xFE000, 0xFF400)]   # where the patches' code and tables live: erased (0xFF) in a stock ROM
 in_free = lambda i: any(a <= i < b for a, b in FREE)
 
 

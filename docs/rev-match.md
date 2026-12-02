@@ -196,3 +196,33 @@ Somewhere safe, with a datalog running (RPM, speed, pedal, throttle):
   - Up to 0.9.23 the switch and delay used `AC18`–`AC21`. romdrop's own log definitions show it uses those bytes (VOLEFF, VOLFLOW, flat-shift and launch status), so on a romdrop ROM they would have clashed. They were moved in 0.9.24, and the emulator test now checks the patch never writes to romdrop's bytes.
 
 `scripts/build_revmatch.py` contains the exact code. `tests/revemu.py` runs it against your ROM, including closed-loop simulations of a downshift, an upshift and a stall.
+
+## Clutch-slip protection
+
+**Off by default. Emulator-tested, not yet tested on a car.** It needs rev-match and the CAN wheel speeds.
+
+With the clutch pedal up and a gear engaged, engine RPM should equal **rear wheel speed × gear ratio × final drive**
+(the gearing tables above). If RPM stays well above that, the clutch is slipping. Rev-match then lowers the
+engine-side pedal until the clutch grips again, and counts each slip event.
+
+- **Wheelspin isn't clutch slip.** It compares RPM with the **rear** (driven) wheels. With wheelspin, RPM still
+  matches the spinning rear wheels, so it only reacts when RPM runs ahead of them.
+- **It ignores** slow driving and launches (below the minimum speed), the first moments after the clutch comes up
+  (a normal shift taking up), a gear it isn't sure of, and missing wheel-speed data.
+- **One event per slip:** a long slip counts once. The counter shows if the clutch starts slipping more often.
+- **Never a full cut:** at most 50 % less pedal, whatever the table says. Your foot still sets the pedal; it is only
+  reduced while slipping.
+
+Switch it on in NC Patcher tab 2 with the **Clutch-slip protection** box in the rev-match section, or in NC Flash:
+
+| Table (category "DBW - Clutch Slip Protection") | Default | Range |
+|---|---|---|
+| Enable | 0 (off) | 0 / 1 |
+| Only above rear-wheel speed | 20 km/h | 5-80 |
+| Slip threshold, RPM above the wheels | 300 rpm | 100-1500 |
+| Confirm time | 55 calls (about 0.3 s) | 10-255 |
+| Delay after clutch up | 90 calls (about 0.5 s) | 0-255 |
+| Pedal cut while slipping | 30 % | 0-50 |
+
+Tables at `0xFD200`-`0xFD217`, code at `0xFD240`-`0xFD3FF`, RAM `FFFFAC78`-`AC7F` (`AC7A` slipping, `AC7C` slip
+events). The emulator tests are at the end of `tests/revemu.py`.

@@ -14,6 +14,11 @@
 <scaling name="igncut_pct" units="% pedal" toexpr="x" frexpr="x" format="%0.0f" min="20" max="100" inc="5" storagetype="float" endian="big"/>
 <scaling name="igncut_hyst" units="rpm below the cut point (0 = off)" toexpr="x" frexpr="x" format="%0.0f" min="0" max="500" inc="25" storagetype="float" endian="big"/>
 <scaling name="blip_enable" units="0=off 1=on" toexpr="x" frexpr="x" format="%0.0f" min="0" max="1" inc="1" storagetype="float" endian="big"/>
+<scaling name="cs_kmh" units="km/h (rear wheels)" toexpr="x" frexpr="x" format="%0.0f" min="5" max="80" inc="1" storagetype="float" endian="big"/>
+<scaling name="cs_rpm" units="rpm above the wheels" toexpr="x" frexpr="x" format="%0.0f" min="100" max="1500" inc="25" storagetype="float" endian="big"/>
+<scaling name="cs_time" units="calls in a row (~5.5 ms each)" toexpr="x" frexpr="x" format="%0.0f" min="10" max="255" inc="5" storagetype="float" endian="big"/>
+<scaling name="cs_calls" units="calls after the clutch comes up (~5.5 ms each)" toexpr="x" frexpr="x" format="%0.0f" min="0" max="255" inc="5" storagetype="float" endian="big"/>
+<scaling name="cs_pct" units="% less pedal while slipping (max 50)" toexpr="x" frexpr="x" format="%0.0f" min="0" max="50" inc="5" storagetype="float" endian="big"/>
 <scaling name="blip_pct" units="% pedal" toexpr="x" frexpr="x" format="%0.1f" min="0" max="40" inc="1" storagetype="float" endian="big"/>
 <scaling name="blip_kmh" units="km/h" toexpr="x" frexpr="x" format="%0.0f" min="0" max="100" inc="1" storagetype="float" endian="big"/>
 <scaling name="blip_addr" units="RAM address" toexpr="x" frexpr="x" format="%08x" min="0" max="0" inc="1" storagetype="uint32" endian="big"/>
