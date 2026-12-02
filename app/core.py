@@ -23,14 +23,14 @@ PORT = _load('tools/port.py', 'port')
 DEFS = _load('tools/add_definitions.py', 'add_definitions')
 CODE_RV = RV.CODE
 
-# Traction control is withdrawn from the public app until it has been tested on a car: it isn't offered, and its tables
-# aren't added to NC Flash. A file that already has it is still recognised, and can have it removed. A local-only
-# switch (app/local_features.py, never published) turns it back on for testing.
+# Traction control is offered (not yet tested on a car). app/local_features.py (local only, never published) can set
+# TRACTION_CONTROL = False to hide it again: then it isn't offered, its tables aren't added to NC Flash, and a file that
+# already has it can only have it removed.
 try:
     import local_features
-    TC_ON = bool(getattr(local_features, 'TRACTION_CONTROL', False))
+    TC_ON = bool(getattr(local_features, 'TRACTION_CONTROL', True))
 except ImportError:
-    TC_ON = False
+    TC_ON = True
 
 
 def read_rom(path):

@@ -1,7 +1,5 @@
 # Supported calibrations
 
-> **Traction control** has been withdrawn until it has been tested properly on a car: NC Patcher no longer installs it. If your file already has it, NC Patcher's tab 2 can take it out (the ignition cut and rev-match keep working). The Traction control column below shows where it can run.
-
 NC Patcher includes ready-made ports for **85 manual-gearbox calibrations**: drop your stock ECU file into tab 2 and it recognises it, with no porting needed. They were built and emulator-tested from the stock ROMs of every calibration available (113 in total), using the same `tools/port.py` you can run yourself.
 
 **Proven on a car: LFJ1EE only.** Every other calibration is a port: it passes all its emulator tests, but **check the clutch and brake addresses on your car** (NC Patcher tab 1) and test each feature carefully before relying on it. Each folder in `patches/<cal>/` has a `PORT_REPORT.md` with every address, how it was found, and the warnings for that calibration.

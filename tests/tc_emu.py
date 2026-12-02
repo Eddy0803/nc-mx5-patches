@@ -12,6 +12,8 @@ def _load(name):
 AD, TC, RV, IG = _load('addrs'), _load('build_tc'), _load('build_revmatch'), _load('build_igncut')
 
 rom = bytearray(open(sys.argv[1], 'rb').read())
+TQEN_FILE = bytes(rom[0xFD0F0:0xFD0F4])      # the prototype switch as saved; the pedal-method tests run with it off
+if TQEN_FILE != bytes([0xFF]) * 4: rom[0xFD0F0:0xFD0F4] = bytes(4)
 A = AD.for_rom(rom)
 OVR = A.get('pedal_override')
 DUAL = TC.dual(A)                 # two-path software: TC has a second entry (0xFE9C0) for the second task list
