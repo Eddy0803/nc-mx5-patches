@@ -114,6 +114,31 @@ def mazda_row(data, names):
     return row
 
 
+# ---- the misfire monitor's counts (standard mode $06): any OBD-II ECU on CAN that supports them
+def probe_mode06(pt):
+    """-> the set of mode $06 MIDs this ECU says it supports (empty if it doesn't answer mode $06)"""
+    have, base = set(), 0
+    while base <= 0xE0:
+        mids, more = core.mode06_supported(pt.request(bytes([0x06, base])), base)
+        have |= mids
+        if not more: break
+        base += 0x20
+    return have
+
+
+def read_mode06(pt, mids):
+    """-> {(mid, tid): count} for these MIDs (one request each; a MID that doesn't answer is just missing)"""
+    out = {}
+    for m in sorted(set(mids)):
+        out.update({k: v for k, v in core.parse_mode06(pt.request(bytes([0x06, m]))).items() if k[0] == m})
+    return out
+
+
+def mode06_row(data, names):
+    """{(mid, tid): count} -> {channel name: count} for the misfire channels asked for"""
+    return {name: data.get((mid, tid), '') for mid, tid, name in core.MODE06_LOG if name in names}
+
+
 SIZE = {'f32': 4, 'u8': 1, 'magic5A': 1, 'wheel': 8, 'pct255': 1}
 
 

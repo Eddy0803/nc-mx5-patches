@@ -17,6 +17,8 @@ PALETTE = ['#E5C07B', '#6EA8FE', '#8FD18F', '#F07D73', '#C678DD', '#56B6C2', '#D
 NAVY, FACE, RIM, TICK, NEEDLE = '#070B16', '#0E1830', '#3D6DB5', '#C8D3E6', '#E8EEF8'
 STD_GROUP, PATCH_GROUP, MATH_GROUP, LOG_GROUP = 'Standard OBD-II', 'OBD live data patch', 'Math', 'From the log file'
 MAZDA_GROUP = 'Mazda (mode $22)'
+MISFIRE_GROUP = 'Misfires (mode $06)'
+MODE06_EVERY = 1.0                                     # s between misfire-count reads (the ECU updates them slowly)
 N_DIALS, N_BARS = 6, 8
 
 # default display ranges (gauges, chart scales); anything else scales to its data
@@ -216,6 +218,7 @@ class Dashboard:
         for pid, name, n, rpn, kind, need, d in core.PATCH_LOG: ch[name] = Chan(name, 'patch', pid, PATCH_GROUP)
         ch[LG.SLIP] = Chan(LG.SLIP, 'slip', None, PATCH_GROUP, deps=LG.WHEEL_NAMES)
         for did, name, n, dec, sub, d, lc in core.MAZDA_LOG: ch[name] = Chan(name, 'mazda', did, MAZDA_GROUP, sub=sub)
+        for mid, tid, name in core.MODE06_LOG: ch[name] = Chan(name, 'mode06', (mid, tid), MISFIRE_GROUP)
         for name in getattr(self, 'log_names', []):
             if name not in ch: ch[name] = Chan(name, 'log', None, LOG_GROUP)
         for m in self.cfg['math']:
@@ -355,10 +358,10 @@ class Dashboard:
         t = self.tree
         open_state = {g: t.item(g, 'open') for g in t.get_children()} if t.get_children() else {}
         t.delete(*t.get_children())
-        for g in (STD_GROUP, PATCH_GROUP, MAZDA_GROUP, MATH_GROUP, LOG_GROUP):
+        for g in (STD_GROUP, PATCH_GROUP, MAZDA_GROUP, MISFIRE_GROUP, MATH_GROUP, LOG_GROUP):
             names = [n for n, c in self.chans.items() if c.group == g]
             if not names and g != MATH_GROUP: continue
-            t.insert('', 'end', iid='g:' + g, text=g, open=open_state.get('g:' + g, g not in (LOG_GROUP, MAZDA_GROUP)), tags=('group',))
+            t.insert('', 'end', iid='g:' + g, text=g, open=open_state.get('g:' + g, g not in (LOG_GROUP, MAZDA_GROUP, MISFIRE_GROUP)), tags=('group',))
             for n in names:
                 parent, sub = 'g:' + g, self.chans[n].sub
                 if sub:                                # Mazda values: one sub-group per kind (knock, cam timing, ...)
@@ -472,10 +475,15 @@ class Dashboard:
                 mz_have, self.mzb = LG.probe_mazda(app.pt, [d for d, *_ in core.MAZDA_LOG])
         except Exception as e:
             messagebox.showerror('NC Patcher', f'Could not ask the ECU what it supports:\n\n{e}'); return
+        try:
+            with app.lock: m6_have = LG.probe_mode06(app.pt)   # the misfire counts: optional, never stops the log
+        except Exception:
+            m6_have = set()
         self.log_names = []; self.rebuild_catalog()
-        pch = {n for n, _, _ in LG.patch_channels(mask, v2)} if mask is not None else set()
+        pch ={n for n, _, _ in LG.patch_channels(mask, v2)} if mask is not None else set()
         for n, c in self.chans.items():
-            c.avail = (c.kind == 'obd' and c.key in sup) or (c.kind == 'patch' and n in pch) or (c.kind == 'mazda' and c.key in mz_have)
+            c.avail = ((c.kind == 'obd' and c.key in sup) or (c.kind == 'patch' and n in pch) or (c.kind == 'mazda' and c.key in mz_have)
+                       or (c.kind == 'mode06' and c.key[0] in m6_have))
         self.chans[LG.SLIP].avail = all(self.chans[w].avail for w in LG.WHEEL_NAMES)
         for _ in range(3):
             for c in self.chans.values():
@@ -491,7 +499,9 @@ class Dashboard:
         self.pch = [(n, self.chans[n].key, 'patch') for n in need if n in self.chans and self.chans[n].kind == 'patch' and self.chans[n].avail]
         self.mzn = {n for n in need if n in self.chans and self.chans[n].kind == 'mazda' and self.chans[n].avail}
         self.mz = sorted({self.chans[n].key for n in self.mzn})
-        if not self.std and not self.pch and not self.mz:
+        self.m6n = {n for n in need if n in self.chans and self.chans[n].kind == 'mode06' and self.chans[n].avail}
+        self.m6 = sorted({self.chans[n].key[0] for n in self.m6n}); self.m6row, self.m6t = {}, -MODE06_EVERY
+        if not self.std and not self.pch and not self.mz and not self.m6:
             messagebox.showinfo('NC Patcher', 'Tick at least one channel that this ECU supports (greyed-out ones it doesn\'t).'); return
         self.logged = logged
         app.log_to(app.log3, f'Datalog: {len(logged)} channels' + (
@@ -519,6 +529,11 @@ class Dashboard:
                         o = _O(); o.pt = self.app.pt
                         row.update(LG.read_row(None, self.pch, o))
                     if self.mz: row.update(LG.mazda_row(LG.read_mazda(self.app.pt, self.mz, self.mzb), self.mzn))
+                    if self.m6 and time.monotonic() - self.m6t >= MODE06_EVERY:   # slow-changing: once a second, then held
+                        self.m6row = LG.mode06_row(LG.read_mode06(self.app.pt, self.m6), self.m6n); self.m6t = time.monotonic()
+                if self.m6: row.update(self.m6row)
+                if self.m6 and not (self.std or self.pch or self.mz):         # misfire counts only: one sample a second
+                    time.sleep(max(0.0, MODE06_EVERY - (time.monotonic() - self.m6t)))
                 self.add_math(row)
                 t = round(time.monotonic() - self.t0, 3); self.n += 1
                 if self.w:
@@ -676,7 +691,7 @@ class Dashboard:
         self.cfg[key][i] = n; self.use(n); self.save_cfg()
 
     def channel_menu(self, m, pick):
-        for g in (STD_GROUP, PATCH_GROUP, MAZDA_GROUP, MATH_GROUP, LOG_GROUP):
+        for g in (STD_GROUP, PATCH_GROUP, MAZDA_GROUP, MISFIRE_GROUP, MATH_GROUP, LOG_GROUP):
             names = [n for n, c in self.chans.items() if c.group == g]
             if not names: continue
             sub = tk.Menu(m, tearoff=0); subs = {}

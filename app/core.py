@@ -368,6 +368,34 @@ def decode_mazda(dec, b):
     return round(v * dec[1], 4)
 
 
+# Standard OBD-II mode $06 (on-board monitor test results, SAE J1979): the misfire monitor's own counts. MID A1 = all
+# cylinders, A2-A5 = cylinders 1-4; test ID 0C = misfires in this (or the last) drive cycle, 0B = the ECU's running
+# average over the last 10 drive cycles. Any OBD-II ECU on CAN should answer them: the app asks which MIDs this one
+# supports (06 00, 06 20, ...) and only offers those. The ECU updates them slowly, so the datalogger reads them once a
+# second. Not in logcfg.txt (the OpenPort's SD-card logging only does modes $01 and $22).
+# (mid, tid, name)
+MISFIRE_GROUP = 'Misfires (mode $06)'
+MODE06_LOG = ([(0xA1, 0x0C, 'Misfires all cylinders, this drive')]
+              + [(0xA1 + c, 0x0C, f'Misfires cyl {c}, this drive') for c in range(1, 5)]
+              + [(0xA1, 0x0B, 'Misfires all cylinders, 10-drive avg')]
+              + [(0xA1 + c, 0x0B, f'Misfires cyl {c}, 10-drive avg') for c in range(1, 5)])
+
+
+def parse_mode06(r):
+    """a mode $06 reply ('46' then 9-byte records: MID, TID, unit, value, min, max) -> {(mid, tid): value}"""
+    out, j = {}, 1
+    while r and r[0] == 0x46 and j + 9 <= len(r):
+        out[(r[j], r[j + 1])] = int.from_bytes(r[j + 3:j + 5], 'big'); j += 9
+    return out
+
+
+def mode06_supported(r, base):
+    """a reply to '06 <base>' (base = 00, 20, 40, ...) -> (MIDs it says are supported, whether to ask the next base)"""
+    if not r or r[0] != 0x46 or len(r) < 6 or r[1] != base: return set(), False
+    bits = int.from_bytes(r[2:6], 'big')
+    return {base + 1 + i for i in range(32) if bits >> (31 - i) & 1}, bool(bits & 1)
+
+
 def decode_patch(kind, b):
     """one patch PID's reply bytes -> value ('' for a wheel speed the ABS unit marks invalid)"""
     if kind == 'wheel':

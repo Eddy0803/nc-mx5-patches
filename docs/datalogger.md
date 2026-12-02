@@ -7,6 +7,7 @@ NC Patcher's **Datalog** tab (tab 4) logs your car with the engine running, show
 - **Standard OBD-II**, any NC: RPM, speed, coolant, intake air, throttle, pedal, load, timing, short- and long-term fuel trim, MAF, **manifold pressure (MAP) and barometric pressure** (kPa), battery voltage, commanded and measured lambda (whichever your ECU supports).
 - **With the OBD live data patch** flashed (tab 2): the four wheel speeds, the clutch and brake switches, throttle added by the patches, and every patch's live state: auto-blip allowed and deceleration, rev-match gear, traction-control level and cuts, overrun on / armed / time left / retard, ignition-cut mode and cut RPM. NC Patcher also works out **Rear slip** from the wheel speeds. See [obd-live-data.md](obd-live-data.md).
 - **Mazda's own values**, any NC, no patch: **knock retard**, cam timing, throttle plate angle, injector pulse width, target idle, generator, sensor voltages, switches and outputs. See [Mazda's own values](#mazdas-own-values-mode-22) below.
+- **Misfire counts per cylinder** (standard OBD-II mode $06), if your ECU reports them. See [Misfire counts](#misfire-counts-mode-06) below.
 
 The NC refuses memory (RAM) reads once the engine runs, so everything is read over OBD-II.
 
@@ -70,6 +71,21 @@ Besides standard OBD-II, every NC ECU answers Mazda's own diagnostic values (OBD
 - **Knock retard** is the useful one for tuning: log it with RPM and load, or make a histogram of it (average or maximum by RPM and load) to see where the engine knocks.
 - They're read after the OBD-II values, several per request if your ECU takes that (NC Patcher checks when you start), otherwise one at a time, so every Mazda channel you tick slows the log a little. Tick only what you need.
 - What each one is was read from the ECU's own table of these values and the code behind each one, and checked against romdrop's definitions. The knock sensor's raw per-cylinder signal isn't among them, so it can't be logged.
+
+### Misfire counts (mode $06)
+The ECU's own misfire monitor reports how many misfires it has counted, per cylinder, through standard OBD-II "mode $06" (on-board test results). They're in the **Misfires (mode $06)** group:
+
+| Channel | What it is |
+|---|---|
+| **Misfires cyl 1 … 4, this drive** | Misfires the ECU has counted on that cylinder in this drive cycle |
+| **Misfires all cylinders, this drive** | The same, all cylinders together |
+| **… 10-drive avg** | The ECU's running average over the last 10 drive cycles |
+
+- They only appear if your ECU says it supports them (NC Patcher asks when you start logging). If they're greyed out, your ECU doesn't report misfires this way.
+- The ECU only updates them now and then, so they're read **once a second** and don't slow the rest of the log.
+- Useful for checking whether the ignition cut, launch or flat shift (which skip sparks on purpose) are counted as misfires: log them with **Ignition cut mode** and RPM, hold the limiter for a few seconds, and see whether the counts jump.
+- Not available in the OpenPort SD-card file (it only logs modes $01 and $22).
+- *Not yet tried on a car*: the first log will show whether the NC answers them.
 
 ## 3. Gauges
 
