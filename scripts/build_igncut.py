@@ -267,7 +267,11 @@ def install(rom, table_values=None, keep_tables=True, A=None):
 
 
 def build(stock_path, outdir, A=None):
-    """Patch file (1 MB, 6-byte calibration ID + XOR delta) from a stock ROM of the calibration."""
+    """Patch file (1 MB, 6-byte calibration ID + XOR delta) from a stock ROM of the calibration.
+
+    Includes the COP coil trampoline (0xFF400) and coil_lit redirect when coil addresses are known,
+    matching install() — hard spark drops are COP skips, not shared-dwell shortening.
+    """
     rom = bytearray(open(stock_path, 'rb').read()); orig = bytes(rom)
     A = A or AD.for_rom(rom)
     print(install(rom, keep_tables=False, A=A))

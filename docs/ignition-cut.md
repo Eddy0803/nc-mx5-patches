@@ -1,6 +1,6 @@
 # Ignition-cut rev limiter, launch control and flat-foot shift (LFJ1EE)
 
-Patch file: `patches/lfj1ee/lfj1ee_igncut.patch`. Settings: **Engine Limiter - RPM Ignition Cut** in NC Flash, or `scripts/upgrade_igncut.py`.
+Patch file: `patches/lfj1ee/lfj1ee_igncut.patch` (includes the shared COP coil trampoline at `0xFF400` when coil addresses are known). Settings: **Engine Limiter - RPM Ignition Cut** in NC Flash, or `scripts/upgrade_igncut.py`. Other calibrations get a `.patch` from `tools/port.py` / NC Patcher (not shipped in-tree).
 
 ## How the cut works
 Above the cut point, **hard spark drops skip charging individual COP coils** through the shared coil-on-plug hook (same trampoline as [rotational idle](rotational-idle.md) / [traction control](traction-control.md) at `0xFF400`). While Enable > 0 and the cut’s hysteresis latch (`FFFFAC58`) is set, every firing’s coil charge is skipped so that cylinder misfires and RPM drops.
