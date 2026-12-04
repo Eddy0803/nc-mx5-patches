@@ -3,6 +3,7 @@ or change the settings of one that already has it.
 
 usage: python upgrade_igncut.py <your.bin> [TABLE=value ...]
   TABLE: EN OFS DW RET FS LAUNCH VSPLIT FSAPP HYST, overheat protection: OHEN OHT1 OHT2 OHRPM   (see docs/ignition-cut.md)
+  DW is legacy / no-coil fallback only; with COP hard cuts (shared coil hook) it is ignored.
   example: python upgrade_igncut.py tune.bin LAUNCH=4500 FS=5300
 Existing values are kept unless given; a fresh install gets the defaults.
 Writes "<your> - igncut.bin" next to the input and never modifies the input.

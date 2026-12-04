@@ -21,7 +21,9 @@ The factory coil-charge scheduler at `0x9DD0` is called **once per firing** with
 
 The shared dwell routine at `0x50CFA` only writes **one** dwell time for all coils — it is **not** per-cylinder — so cuts do **not** go through the ignition-cut dwell chain.
 
-The same coil hook also services **traction-control** spark cuts: TC queues a pending count at `FFFFAC4E`; each consumed pending skips that firing’s cylinder and walks the firing order.
+The same coil hook also services:
+- **Traction-control** spark cuts: TC queues a pending count at `FFFFAC4E`; each consumed pending skips that firing’s cylinder and walks the firing order.
+- **Ignition-cut** hard spark drops: while igncut Enable > 0 and hysteresis latch `FFFFAC58` is set, every firing’s coil charge is skipped (full hard cut via COP — not shared dwell).
 
 ### Air bump
 When the calibration has a pedal-copy task slot (same as rev-match / TC), a second hook at `0xFC900` raises the engine-side pedal to **Air Pedal %** while DSC/TCS is off — more air than a stock idle at Target RPM. Hard-capped at 12% in code. **Max Time** stops air+cuts after N seconds (hard-capped at 30 s) until you turn DSC/TCS back on / blip / brake / move (lockout clears when gates fail). (`0xFD200`–`0xFD3FF` is rev-match clutch-slip protection.)
@@ -63,6 +65,7 @@ Needs `coil_sched` / `coil_lit` in the address set (built in for LFJ1EE), and th
 - `FF5A8` = pointer to the factory coil scheduler
 - RAM `FFFFACE8`: counter, cutting, engaged, lockout, engage-calls, last cut cylinder
 - TC pending cuts `FFFFAC4E` (written by TC, consumed here)
+- Ignition-cut hard cuts via Enable `FE180` + latch `FFFFAC58` (written by igncut, consumed here)
 
 ## Testing
 1. Install with Enable 0, Full Flash, confirm normal idle. Set the TCS byte in NC Patcher tab 1.

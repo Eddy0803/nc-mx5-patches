@@ -109,6 +109,12 @@ def remove_igncut(rom, A):
     rom[A['spark_site']:A['spark_site'] + 8] = bytes.fromhex(A['spark_orig'])
     rom[sp['term_lit']:sp['term_lit'] + 4] = struct.pack('>I', A['spark_term'])
     rom[IG.CODE:IG.OH_END] = b'\xFF' * (IG.OH_END - IG.CODE)          # code, tables, cut-point routine + its tables
+    # drop the COP trampoline if nothing else needs it (TC / rotational idle keep it)
+    if RI.coil_hook_present(rom) and not RI.installed(rom) and not (A.get('task_literals') and TC.installed(rom, A)):
+        fact, coil_lit = RI.coil_addrs(A)
+        if coil_lit and struct.unpack_from('>I', rom, coil_lit)[0] == RI.COIL:
+            rom[coil_lit:coil_lit + 4] = struct.pack('>I', struct.unpack_from('>I', rom, RI.COIL_NEXT)[0])
+        rom[RI.COIL:RI.TBL_END] = b'\xFF' * (RI.TBL_END - RI.COIL)
 
 
 def tc_available(A):

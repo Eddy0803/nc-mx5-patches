@@ -68,6 +68,7 @@
 <!-- Engine Limiter - RPM Ignition Cut (lfj1ee_igncut.patch) -->
 <table level="4" type="1D" category="Engine Limiter - RPM Ignition Cut" swapxy="true" name="RPM Ignition Cut - Enable (custom patch)" address="fe180" elements="1" scaling="igncut_enable"/>
 <table level="4" type="1D" category="Engine Limiter - RPM Ignition Cut" swapxy="true" name="RPM Ignition Cut - Offset from RPM Fuel Cut (custom patch)" address="fe184" elements="1" scaling="igncut_offset"/>
+<!-- Coil Dwell: legacy / no-coil fallback only; ignored when COP hard cuts are used -->
 <table level="4" type="1D" category="Engine Limiter - RPM Ignition Cut" swapxy="true" name="RPM Ignition Cut - Coil Dwell While Cutting (custom patch)" address="fe188" elements="1" scaling="igncut_dwell"/>
 <table level="4" type="1D" category="Engine Limiter - RPM Ignition Cut" swapxy="true" name="RPM Ignition Cut - Timing Retard While Cutting (custom patch)" address="fe18c" elements="1" scaling="igncut_retard"/>
 <table level="4" type="1D" category="Engine Limiter - RPM Ignition Cut" swapxy="true" name="RPM Ignition Cut - Launch Control RPM, clutch in and stopped (custom patch)" address="fe194" elements="1" scaling="igncut_rpm0"/>

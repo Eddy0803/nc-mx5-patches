@@ -76,7 +76,7 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
 
    | Patch | Options |
    |---|---|
-   | Ignition cut | launch RPM, flat-shift RPM, retard, offset, flat-shift pedal threshold, split speed, coil dwell |
+   | Ignition cut | launch RPM, flat-shift RPM, retard, offset, flat-shift pedal threshold, split speed, hysteresis. Hard spark drops skip COP coils via the shared coil hook (same as rotational idle / TC); timing retard unchanged. See [ignition-cut.md](ignition-cut.md) |
    | Rev-match | rev-match, upshift hold, anti-stall and the downshift on/off switch, each on or off; a slider for the clutch hold delay (recommended 50–400 ms: how long the clutch must be down before the throttle opens) |
    | Overrun crackle | on or off, Strength (spark: mild to aggressive slider), duration after lift-off, fuel during the burst (lambda 0.80–1.20 at each of the 4 RPM points, with a **Ford defaults** button), **Sport mode only** (needs the TCS byte from tab 1; see [overrun.md](overrun.md#sport-mode-tcs-button)) |
    | Rotational idle | on or off, **Target RPM** (~1250), **Air %**, Period (odd 3–15), cuts per period, Max time. Press DSC/TCS once (off) to engage, press again (on) to stop; needs the TCS byte from tab 1. Spark cuts rotate across COP cylinders. Not yet tested on a car. See [rotational-idle.md](rotational-idle.md) |

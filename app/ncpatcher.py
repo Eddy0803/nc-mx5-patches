@@ -41,7 +41,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '0.9.68 beta'
+VERSION = '0.9.69 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -409,16 +409,17 @@ class App(tk.Tk):
         self.ig_on = tk.BooleanVar(value=True)
         f = ttk.LabelFrame(body, text='Ignition-cut rev limiter, launch control, flat-foot shift'); f.pack(side='left', fill='both', expand=True, padx=px(4))
         ttk.Checkbutton(f, text='Install / keep this patch', variable=self.ig_on).grid(row=0, column=0, columnspan=3, sticky='w', **PAD)
-        self.ig_vars = {k: tk.StringVar() for k in ('LAUNCH', 'FS', 'RET', 'OFS', 'FSAPP', 'VSPLIT', 'DW', 'HYST')}
+        self.ig_vars = {k: tk.StringVar() for k in ('LAUNCH', 'FS', 'RET', 'OFS', 'FSAPP', 'VSPLIT', 'HYST')}
         labelled(f, 1, 'Launch control RPM', self.ig_vars['LAUNCH'], tip='0 = off')
         labelled(f, 2, 'Flat-shift RPM', self.ig_vars['FS'], tip='0 = off')
         labelled(f, 3, 'Timing retard while cutting', self.ig_vars['RET'], tip='degrees')
         labelled(f, 4, 'Cut below RPM Fuel Cut by', self.ig_vars['OFS'], tip='rpm (negative)')
         labelled(f, 5, 'Flat shift needs pedal above', self.ig_vars['FSAPP'], tip='%')
         labelled(f, 6, 'Launch / flat-shift split speed', self.ig_vars['VSPLIT'], tip='km/h')
-        labelled(f, 7, 'Coil dwell while cutting', self.ig_vars['DW'], tip='ms (min 0.2)')
-        labelled(f, 8, 'Hysteresis: keep cutting until', self.ig_vars['HYST'], tip='rpm below the cut point (0-500, 0 = off)')
-        ttk.Label(f, text='Rev limit = your RPM Fuel Cut table (change it in NC Flash).', style='Hint.TLabel').grid(row=9, column=0, columnspan=3, sticky='w', **PAD)
+        labelled(f, 7, 'Hysteresis: keep cutting until', self.ig_vars['HYST'], tip='rpm below the cut point (0-500, 0 = off)')
+        ttk.Label(f, text='Hard spark drops skip COP coils (same hook as rotational idle / TC); timing retard unchanged. '
+                          'Rev limit = your RPM Fuel Cut table (change it in NC Flash).',
+                  style='Hint.TLabel', wraplength=px(350)).grid(row=8, column=0, columnspan=3, sticky='w', **PAD)
         # rev-match
         self.rv_on = tk.BooleanVar(value=True)
         g = ttk.LabelFrame(body, text='Downshift rev-match, upshift hold, anti-stall'); g.pack(side='left', fill='both', expand=True, padx=px(4))

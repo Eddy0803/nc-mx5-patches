@@ -17,9 +17,12 @@ Per-cylinder cuts hook the factory coil-charge scheduler (LFJ1EE: 0x9DD0),
     called once per firing with r4 = cylinder 0..3 (ATU table 0x10CDC). The shared
 dwell at 0x50CFA is NOT per-cylinder.
 
-The same coil hook also services traction-control spark cuts: TC queues a
-pending cut (FFFFAC4E); each firing that consumes one skips that cylinder and
-walks the firing order — TC no longer shortens the shared dwell via AC4B.
+The same coil hook also services:
+  - traction-control spark cuts: TC queues a pending cut (FFFFAC4E); each firing
+    that consumes one skips that cylinder and walks the firing order
+  - ignition-cut hard spark drops: while igncut Enable > 0 and the hysteresis latch
+    (FFFFAC58) is set, every firing's coil charge is skipped (full hard cut via COP,
+    not shared dwell)
 
 Flash: coil 0xFF400-0xFF57F, tables 0xFF580-0xFF5BF, air/gates task 0xFC900-0xFCAFF
 (after romdrop's region; FD200-FD3FF is rev-match clutch-slip protection).
@@ -44,7 +47,7 @@ COIL, COIL_END = 0xFF400, 0xFF580
 TASK, TASK_END = 0xFC900, 0xFCB00
 TBL_START, TBL_END = 0xFF580, 0xFF5C0
 COIL_NEXT = 0xFF5A8
-VER_ADDR, VERSION = 0xFF5AC, 5          # v5: air task at FC900 (was FD200 in v4)
+VER_ADDR, VERSION = 0xFF5AC, 6          # v6: igncut hard cuts via Enable+latch; v5: air at FC900
 TASK_NEXT, TASK_NEXT2 = 0xFF5B4, 0xFF5B8
 CODE, NEXT = COIL, COIL_NEXT
 # traction control (build_tc) may sit in front of our air task in the same slot
@@ -97,7 +100,11 @@ LIMITS = {
 RAM_STATE = 0xFFFFACE8
 # TC pending cylinder cuts (written by build_tc, consumed here)
 RAM_TC_PEND = 0xFFFFAC4E
+# ignition-cut hysteresis latch + Enable (build_igncut): hard COP skips while both active
+RAM_IG_LATCH = 0xFFFFAC58
+IG_EN = 0xFE180
 ENGAGED = LOCKOUT = 0x5A
+COIL_VERS = (3, 4, 5, 6)
 
 
 def odd_period(v):
@@ -124,7 +131,7 @@ def dual(A):
 
 
 def assemble_coil(A=None):
-    """RICOIL: r4 = cyl 0..3. Engaged flag is set by the task (DSC/TCS off). Skip ATU on TC pending or pattern."""
+    """RICOIL: r4 = cyl 0..3. Skip ATU on igncut latch, TC pending, or rotidle pattern."""
     A = A or AD.LFJ1EE
     a = Asm(COIL); W = a.w
     fact, _ = coil_addrs(A)
@@ -132,13 +139,16 @@ def assemble_coil(A=None):
 
     a.L('RICOIL')
     W(0x4F22); W(0x2F46)                                                   # save PR, cyl
+    # ---- igncut hard COP cut (Enable > 0 and hysteresis latch set)
+    a.lit('movl', 1, 'P_IGEN'); W(0xF018); W(0xF58D); W(0xF055); a.br('bf', 'TCPEND')
+    a.lit('movl', 1, 'P_IGLATCH'); W(0x6010); W(0x2008); a.br('bt', 'TCPEND')
+    a.br('bra', 'SKIP'); W(0x0009)
+
     # ---- TC pending COP cuts (rotate with successive firings)
+    a.L('TCPEND')
     a.lit('movl', 1, 'P_TCPEND'); W(0x6010); W(0x2008); a.br('bt', 'RI')
     W(0x70FF); W(0x2100)                              # mov.b r0,@r1  pending--
-    a.lit('movl', 2, 'P_STATE')
-    W(0xE001); W(0x8021)
-    W(0x64F6); W(0x6043); W(0x8028)
-    W(0x4F26); W(0x000B); W(0x0009)
+    a.br('bra', 'SKIP'); W(0x0009)
 
     a.L('RI')
     a.lit('movl', 2, 'P_STATE')
@@ -163,18 +173,22 @@ def assemble_coil(A=None):
     W(0xE001); W(0x3102); a.br('bt', 'N1'); W(0x0009); W(0x6103)
     a.L('N1'); W(0xE002); W(0x3102); a.br('bf', 'N2'); W(0x0009); W(0x6103)
     a.L('N2'); W(0x6033); W(0x3013); a.br('bt', 'PASS'); W(0x0009)
-
-    W(0xE001); W(0x8021)
-    W(0x64F6); W(0x6043); W(0x8028)
-    W(0x4F26); W(0x000B); W(0x0009)
+    a.br('bra', 'SKIP'); W(0x0009)
 
     a.L('PASS')
     W(0xE000); W(0x8021)
     W(0x64F6); W(0x4F26)
     a.lit('movl', 0, 'P_FACT'); W(0x402B); W(0x0009)
 
+    a.L('SKIP')
+    a.lit('movl', 2, 'P_STATE')
+    W(0xE001); W(0x8021)
+    W(0x64F6); W(0x6043); W(0x8028)
+    W(0x4F26); W(0x000B); W(0x0009)
+
     P = lambda v: struct.pack('>I', v)
     a.pool([
+        ('P_IGEN', P(IG_EN)), ('P_IGLATCH', P(RAM_IG_LATCH)),
         ('P_TCPEND', P(RAM_TC_PEND)), ('P_STATE', P(RAM_STATE)),
         ('P_RPM', P(A['rpm'])), ('P_TARGET', P(TBL['TARGET'])),
         ('P_PERIOD', P(TBL['PERIOD'])), ('P_NCUT', P(TBL['NCUT'])), ('P_FACT', P(fact)),
@@ -280,14 +294,14 @@ def assemble_task(A=None):
 
 
 def installed(rom):
-    """User rotational idle is installed (tables written). TC's coil-only trampoline leaves tables erased."""
-    return (rom[VER_ADDR] in (3, 4, 5) and not all(b == 0xFF for b in rom[COIL:COIL + 4])
+    """User rotational idle is installed (tables written). TC/igncut coil-only trampoline leaves tables erased."""
+    return (rom[VER_ADDR] in COIL_VERS and not all(b == 0xFF for b in rom[COIL:COIL + 4])
             and not all(b == 0xFF for b in rom[TBL['EN']:TBL['EN'] + 4]))
 
 
 def coil_hook_present(rom):
-    """coil trampoline installed (rotidle v3+ or TC-ensured), even if EN=0."""
-    return rom[VER_ADDR] in (3, 4, 5) and not all(b == 0xFF for b in rom[COIL:COIL + 4])
+    """coil trampoline installed (rotidle v3+ or TC/igncut-ensured), even if EN=0."""
+    return rom[VER_ADDR] in COIL_VERS and not all(b == 0xFF for b in rom[COIL:COIL + 4])
 
 
 def _legacy_air_code(rom, start):
@@ -316,7 +330,7 @@ def write_tables(rom, vals):
 
 
 def ensure_coil_hook(rom, A=None):
-    """Install / refresh the COP coil trampoline only (TC spark cuts need it).
+    """Install / refresh the COP coil trampoline only (TC + igncut hard cuts need it).
 
     Does not take the pedal-copy task slot — that belongs to TC / rev-match / a full
     rotational-idle install. Tables stay at defaults with Enable 0 if freshly created.
@@ -330,7 +344,7 @@ def ensure_coil_hook(rom, A=None):
         rom[COIL:COIL_END] = assemble_coil(A)
         rom[COIL_NEXT:COIL_NEXT + 4] = struct.pack('>I', nxt)
         rom[VER_ADDR] = VERSION
-        return ['COP coil hook refreshed for TC rotating cuts']
+        return ['COP coil hook refreshed (igncut hard cuts + TC pending)']
     assert cur == fact, f'coil-scheduler literal is 0x{cur:05X}, not factory 0x{fact:05X}'
     assert all(b == 0xFF for b in rom[COIL:TBL_END]), '0xFF400-0xFF5BF not empty'
     # coil code only — leave tables erased so installed() stays false until a full rotidle install
@@ -339,7 +353,7 @@ def ensure_coil_hook(rom, A=None):
     rom[VER_ADDR] = VERSION
     rom[coil_lit:coil_lit + 4] = struct.pack('>I', COIL)
     # leave TASK / task literals alone — air bump comes from a full rotidle install
-    return ['COP coil hook installed for TC rotating cuts (air task not hooked)']
+    return ['COP coil hook installed for igncut/TC cuts (air task not hooked)']
 
 
 def install(rom, table_values=None, keep_tables=True, A=None):
@@ -352,10 +366,10 @@ def install(rom, table_values=None, keep_tables=True, A=None):
 
     prior = rom[VER_ADDR]
     cur = struct.unpack_from('>I', rom, coil_lit)[0]
-    had = cur == COIL or prior in (2, 3, 4, 5)
+    had = cur == COIL or prior in (2,) + COIL_VERS
     if cur == COIL:
         nxt = struct.unpack_from('>I', rom, COIL_NEXT)[0]
-        assert nxt == fact or prior in (3, 4, 5), f'COIL_NEXT 0x{nxt:05X} != factory 0x{fact:05X}'
+        assert nxt == fact or prior in COIL_VERS, f'COIL_NEXT 0x{nxt:05X} != factory 0x{fact:05X}'
         notes = ['rotational idle already installed: code refreshed, settings kept']
         had = True
     elif prior == 2:
@@ -363,7 +377,7 @@ def install(rom, table_values=None, keep_tables=True, A=None):
         if struct.unpack_from('>I', rom, dw_lit)[0] == 0xFF400:
             rom[dw_lit:dw_lit + 4] = rom[0xFF5A8:0xFF5AC]
         rom[COIL:TBL_END] = b'\xFF' * (TBL_END - COIL)
-        notes = ['upgraded rotational idle to DSC/TCS-off COP hook (v5)']
+        notes = ['upgraded rotational idle to DSC/TCS-off COP hook (v6)']
         nxt = fact
         had = False
     else:
@@ -380,7 +394,7 @@ def install(rom, table_values=None, keep_tables=True, A=None):
     legacy_v4_entry, legacy_v4_entry2 = LEGACY_AIR[0], LEGACY_AIR[0] + 0xE
     if want_air:
         if not had:
-            assert all(b == 0xFF for b in rom[TASK:TASK_END]) or prior in (3, 4, 5), \
+            assert all(b == 0xFF for b in rom[TASK:TASK_END]) or prior in COIL_VERS, \
                 f'air-task area 0x{TASK:05X} not empty'
         # clear superseded air slots so they cannot run twice (never wipe clutch-slip floats at FD200)
         if prior == 3 and not all(b == 0xFF for b in rom[LEGACY_AIR_V3[0]:LEGACY_AIR_V3[1]]):
@@ -434,11 +448,13 @@ def install(rom, table_values=None, keep_tables=True, A=None):
                     vals['TARGET'] = old
         except Exception:
             pass
-        if prior != VERSION:
+        if prior in (3, 4):
             for k in ('TARGET', 'AIRPED', 'MAXT'):
                 if k not in (table_values or {}):
                     vals[k] = DEFAULTS[k]
-            notes.append('v5 defaults applied where settings changed (TARGET 1250, DSC/TCS off)')
+            notes.append('v5+ defaults applied where settings changed (TARGET 1250, DSC/TCS off)')
+        elif prior in COIL_VERS and prior != VERSION:
+            notes.append(f'coil hook upgraded to v{VERSION} (igncut hard COP cuts)')
     vals.update({k: v for k, v in (table_values or {}).items() if k in FLOATS})
     # map legacy CLI names
     if table_values:
@@ -503,9 +519,15 @@ def remove(rom, A=None):
     cur = struct.unpack_from('>I', rom, coil_lit)[0]
     if struct.unpack_from('>I', rom, AD.dwell_info(A)['dwell_lit'])[0] == 0xFF400 and rom[VER_ADDR] == 2:
         rom[AD.dwell_info(A)['dwell_lit']:AD.dwell_info(A)['dwell_lit'] + 4] = rom[0xFF5A8:0xFF5AC]
-    if cur != COIL and rom[VER_ADDR] not in (2, 3, 4, 5):
+    if cur != COIL and rom[VER_ADDR] not in (2,) + COIL_VERS:
         return False
     tc_here = bool(A.get('task_literals')) and struct.unpack_from('>I', rom, A['task_literals'][0])[0] == TC_CODE
+    # igncut may have ensured the coil trampoline without rotidle tables — leave it if present with no air task
+    ig_needs_coil = False
+    try:
+        ig_needs_coil = bytes(rom[A['dwell_site']:A['dwell_site'] + 26]) == AD.dwell_hook(A)
+    except Exception:
+        pass
     legacy_v4_entry, legacy_v4_entry2 = LEGACY_AIR[0], LEGACY_AIR[0] + 0xE
     if air_available(A):
         _, entry, entry2 = assemble_task(A)
@@ -528,8 +550,8 @@ def remove(rom, A=None):
     rom[TASK:TASK_END] = b'\xFF' * (TASK_END - TASK)
     if _legacy_air_code(rom, LEGACY_AIR[0]):
         rom[LEGACY_AIR[0]:LEGACY_AIR[1]] = b'\xFF' * (LEGACY_AIR[1] - LEGACY_AIR[0])
-    if tc_here:
-        # TC still needs the COP trampoline for rotating spark cuts — leave it, Enable off
+    if tc_here or ig_needs_coil:
+        # TC / igncut still need the COP trampoline for spark cuts — leave it, Enable off
         write_tables(rom, dict(DEFAULTS))
         rom[VER_ADDR] = VERSION
         return True

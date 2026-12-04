@@ -7,7 +7,7 @@ It compares each **rear** wheel with the **front** wheel on the same side. The f
 
 **Where the wheel speeds come from:** the ABS unit sends all four wheel speeds to the ECU over CAN (message `0x4B0`: front left, front right, rear left, rear right, each km/h × 100 + 10000). The factory software copies all four into RAM but only uses the rears; TC reads all four there. This was checked in the code of all 113 NC stock ROMs. NC Patcher shows the four speeds live (tab 1), so you can check them on your car first.
 
-**It needs the [ignition cut](ignition-cut.md)** for the timing-retard stage (TC's timing hook sits in front of the ignition cut's retard). **Dropped sparks** skip individual COP coil charges through the [rotational idle](rotational-idle.md) coil hook (pending count at `FFFFAC4E`), walking the firing order the same way rotational idle does — not the shared dwell. Installing TC installs that coil trampoline if it is missing. Without the ignition cut, NC Patcher and the installer refuse to install TC.
+**It needs the [ignition cut](ignition-cut.md)** for the timing-retard stage (TC's timing hook sits in front of the ignition cut's retard). **Dropped sparks** skip individual COP coil charges through the [rotational idle](rotational-idle.md) coil hook (pending count at `FFFFAC4E`), walking the firing order the same way rotational idle does — not the shared dwell. That hook is shared with ignition-cut hard cuts (Enable + latch `FFFFAC58`). Installing TC or the ignition cut installs the coil trampoline if it is missing. Without the ignition cut, NC Patcher and the installer refuse to install TC.
 
 It works alongside every other patch, in any install order, and alongside romdrop (it uses none of romdrop's RAM).
 

@@ -203,6 +203,22 @@ for i in range(4):
 check('TC pending consumes 2 rotating cuts', len(cut_cyls) == 2 and R(RI.RAM_TC_PEND, 1)[0] == 0, str(cut_cyls))
 check('TC pending cut different cylinders', len(set(cut_cyls)) == 2, str(cut_cyls))
 
+# igncut hard cut via Enable + hysteresis latch (shared coil hook)
+reset_state()
+inputs(tcs_off=False)
+rom[RI.IG_EN:RI.IG_EN + 4] = f2b(1.0)
+S(RI.RAM_IG_LATCH, bytes([1]))
+ig_cuts = [fire(FO[i % 4])[0] for i in range(4)]
+check('igncut latch: skips every COP firing', all(ig_cuts), str(ig_cuts))
+S(RI.RAM_IG_LATCH, bytes([0]))
+ig_ok = [fire(FO[i % 4])[0] for i in range(4)]
+check('igncut latch clear: charges normally', not any(ig_ok), str(ig_ok))
+S(RI.RAM_IG_LATCH, bytes([1]))
+rom[RI.IG_EN:RI.IG_EN + 4] = f2b(0.0)
+ig_off = [fire(FO[i % 4])[0] for i in range(4)]
+check('igncut Enable 0: ignores latch', not any(ig_off), str(ig_off))
+rom[RI.IG_EN:RI.IG_EN + 4] = f2b(1.0)
+
 tables(PERIOD=6.0)
 check('even period bumped odd', RI.read_tables(rom)['PERIOD'] == 7.0)
 

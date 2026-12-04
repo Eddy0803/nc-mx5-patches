@@ -6,8 +6,8 @@ PATCH = {
     # ignition cut, launch control, flat-foot shift
     'RPM Ignition Cut - Enable (custom patch)': 'Turns the ignition-cut rev limiter on (1) or off (0). Launch control and flat shift use the same cut.',
     'RPM Ignition Cut - Offset from RPM Fuel Cut (custom patch)': 'Where the spark cut starts, relative to the factory RPM Fuel Cut table (negative = below it). Change the rev limit itself in RPM Fuel Cut.',
-    'RPM Ignition Cut - Coil Dwell While Cutting (custom patch)': 'Coil charge time while cutting. Shorter = weaker spark = harder cut and more pops. Never below 0.2 ms.',
-    'RPM Ignition Cut - Timing Retard While Cutting (custom patch)': 'Degrees of timing taken away while the cut is active. More retard = more heat into the exhaust.',
+    'RPM Ignition Cut - Coil Dwell While Cutting (custom patch)': 'Legacy only: shared dwell while cutting on calibrations without COP coil addresses. With the shared coil hook (most manuals), hard cuts skip per-cylinder COP charges instead — this table is ignored.',
+    'RPM Ignition Cut - Timing Retard While Cutting (custom patch)': 'Degrees of timing taken away while the cut is active (still on the ignition-cut retard path). More retard = more heat into the exhaust.',
     'RPM Ignition Cut - Launch Control RPM, clutch in and stopped (custom patch)': 'Revs held by the ignition cut with the clutch down and the car stopped (below the split speed). 0 = launch control off.',
     'RPM Ignition Cut - Flat Shift RPM, clutch in and moving at full pedal (custom patch)': 'Revs held with the clutch down while moving and the pedal above the flat-shift minimum, for flat-foot shifts. 0 = off.',
     'RPM Ignition Cut - Launch / Flat Shift Split Speed (custom patch)': 'Below this speed the clutch-down limit is launch control; above it, flat shift.',
