@@ -25,7 +25,7 @@ AD = importlib.util.module_from_spec(spec); spec.loader.exec_module(AD)
 KINDS = {'_igncut.patch': ('igncut', [(0xFE180, 0xFE1B4)]),     # + hysteresis (0.9.57)
          '_downshift_revmatch.patch': ('revmatch', [(0xFE300, 0xFE380), (0xFD000, 0xFD020), (0xFD200, 0xFD240)]),   # + gearing, clutch slip
          '_overrun.patch': ('overrun', [(0xFF000, 0xFF060)])}
-FREE = [(0xFD000, 0xFD020), (0xFD200, 0xFD400), (0xFE000, 0xFF400)]   # where the patches' code and tables live: erased (0xFF) in a stock ROM
+FREE = [(0xFD000, 0xFD020), (0xFD020, 0xFD0F0), (0xFD200, 0xFD400), (0xFE000, 0xFF5C0)]   # patches' code/tables: erased (0xFF) in stock (+ rotidle coil FF400-FF5BF, air/gates FD200-FD3FF)
 in_free = lambda i: any(a <= i < b for a, b in FREE)
 
 

@@ -52,7 +52,7 @@ The first time you open the app, a **guide** at the top of this tab walks you th
 - **Supported calibrations:** if the calibration's usual address is among the best candidates, that one is used, and it's reported as confirmed. If it isn't, the best candidate is used and you're told it's **not the usual address**, so you can capture again if in doubt.
 - **Ranking:** loading this car's ECU file in tab 2 first (optional) ranks first the bytes the ECU's code actually reads. On a real LFJ1EE capture this put the true brake and clutch bytes at the top of about 650 changing bytes.
 
-**Optional - TCS button** (for the overrun's sport mode): finds the RAM byte that follows the DSC button.
+**Optional - TCS button** (for overrun sport mode and rotational idle): finds the RAM byte that follows the DSC button.
 1. Engine **running**, parked in neutral with the handbrake on.
 2. Press **Capture: TCS ON (normal)**, then press the DSC button once (TCS OFF light on) and press **Capture: TCS OFF (pressed once)**.
 3. Keep alternating: at least **3 captures of each**. Two captures of the same state in a row aren't used, because alternating is what rules out bytes that just drift or flicker.
@@ -79,7 +79,8 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
    | Ignition cut | launch RPM, flat-shift RPM, retard, offset, flat-shift pedal threshold, split speed, coil dwell |
    | Rev-match | rev-match, upshift hold, anti-stall and the downshift on/off switch, each on or off; a slider for the clutch hold delay (recommended 50–400 ms: how long the clutch must be down before the throttle opens) |
    | Overrun crackle | on or off, Strength (spark: mild to aggressive slider), duration after lift-off, fuel during the burst (lambda 0.80–1.20 at each of the 4 RPM points, with a **Ford defaults** button), **Sport mode only** (needs the TCS byte from tab 1; see [overrun.md](overrun.md#sport-mode-tcs-button)) |
-   | Traction control | on or off, **Slip allowed** (km/h, plus % of speed: how much faster a rear wheel may turn than the front on its side; raise it if it cuts too early), only above a pedal %. Needs the ignition cut (it cuts spark through it). See [traction-control.md](traction-control.md) |
+   | Rotational idle | on or off, **Target RPM** (~1250), **Air %**, Period (odd 3–15), cuts per period, Max time. Hold the DSC/TCS button; needs the TCS byte from tab 1. Spark cuts rotate across COP cylinders. Not yet tested on a car. See [rotational-idle.md](rotational-idle.md) |
+   | Traction control | on or off, **Slip allowed** (km/h, plus % of speed: how much faster a rear wheel may turn than the front on its side; raise it if it cuts too early), only above a pedal %. Needs the ignition cut; spark cuts rotate across COP cylinders via the coil hook (not the shared dwell). See [traction-control.md](traction-control.md) |
    | OBD live data | no settings: the ECU also answers extra OBD-II PIDs with the four wheel speeds and the patches' live states, so tab 4 and an OpenPort can log them while you drive. Only adds answers; never changes how the engine runs. See [obd-live-data.md](obd-live-data.md) |
 
    Fine tuning (gains, offsets, gearing, overrun limits) is done in NC Flash. See [overrun.md](overrun.md) before turning the crackle on.
@@ -97,7 +98,7 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
 
 **ECU addresses box:** the RAM bytes the patches read, filled in when you drop a file. Each one says where its value came from:
 - **Clutch and brake switches:** the addresses from the car check (tab 1) if you've done it; otherwise the calibration's usual addresses, marked *proven on a car* (LFJ1EE) or *NOT checked on a car* (every other calibration: do the car check first).
-- **TCS byte** (optional, only for the overrun sport mode): its address, the bit **mask**, and the value when TCS is **off**, all hex. Filled in from the TCS capture in tab 1, or from the file if it already has one. The overrun's **Sport mode only** option is available only while a valid TCS byte is in the box.
+- **TCS byte** (optional, for overrun sport mode and rotational idle): its address, the bit **mask**, and the value when TCS is **off**, all hex. Filled in from the TCS capture in tab 1, or from the file if it already has one. Overrun **Sport mode only** and **Rotational idle on** need a valid TCS byte in the box.
 - **You can edit them** if you know your car's addresses (hex, in RAM `FFFF0000`–`FFFFBFFF`). A wrong entry is refused when you save, with the reason. The patches are built, and the emulator tests run, with exactly what's in the box, and the log lists them. Addresses you type in are remembered for that calibration and shown as *entered by hand*.
 
 **Supported calibrations:** 85 manual calibrations are built in (see [calibrations.md](calibrations.md)), so most stock files are recognised straight away. Calibrations without rev-match (4 of them) have rev-match and traction control greyed out.

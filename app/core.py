@@ -18,6 +18,7 @@ IG = _load('scripts/build_igncut.py', 'build_igncut')
 RV = _load('scripts/build_revmatch.py', 'build_revmatch')
 OV = _load('scripts/build_overrun.py', 'build_overrun')
 TC = _load('scripts/build_tc.py', 'build_tc')
+RI = _load('scripts/build_rotidle.py', 'build_rotidle')
 OB = _load('scripts/build_obdpid.py', 'build_obdpid')
 PORT = _load('tools/port.py', 'port')
 DEFS = _load('tools/add_definitions.py', 'add_definitions')
@@ -54,8 +55,8 @@ def guess_cal(rom):
 
 def state(rom, A):
     """which patches are installed and their current settings"""
-    st = {'igncut': False, 'revmatch': False, 'overrun': False, 'tc': False, 'ig': {}, 'rv': {}, 'ov': {}, 'tcv': {},
-          'obdpid': OB.installed(rom)}
+    st = {'igncut': False, 'revmatch': False, 'overrun': False, 'tc': False, 'rotidle': False,
+          'ig': {}, 'rv': {}, 'ov': {}, 'tcv': {}, 'ri': {}, 'obdpid': OB.installed(rom)}
     try:
         if bytes(rom[A['dwell_site']:A['dwell_site'] + 26]) == AD.dwell_hook(A):
             st['igncut'] = True
@@ -63,6 +64,9 @@ def state(rom, A):
             st['ig']['HYST'] = struct.unpack_from('>f', rom, IG.OH_TBL['HYST'])[0]    # NaN before 0.9.57
     except (AssertionError, KeyError):
         pass
+    if RI.installed(rom):
+        st['rotidle'] = True
+        st['ri'] = RI.read_tables(rom)
     if A.get('task_literals') and TC.installed(rom, A):
         st['tc'] = True
         st['tcv'] = TC.read_tables(rom)
@@ -116,11 +120,10 @@ def obdpid_available(rom, A):
     return OB.available(rom, A)
 
 
-def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, obd=None):
-    """igncut / revmatch / overrun / tc: dict of table values (None = leave that patch alone; tc=False removes traction
-    control). obd: True = install /
-    refresh the OBD live data PIDs (None = leave alone). Returns notes.
-    Traction control drops sparks and pulls timing through the ignition cut, so it needs that installed (now or already)."""
+def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, rotidle=None, obd=None):
+    """igncut / revmatch / overrun / tc / rotidle: dict of table values (None = leave that patch alone; tc=False or
+    rotidle=False removes that patch). obd: True = install / refresh the OBD live data PIDs (None = leave alone).
+    Returns notes. Traction control and rotational idle need the ignition cut."""
     notes = []
     if igncut is not None:
         try:
@@ -131,8 +134,12 @@ def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, obd=None):
             keep = {k: struct.unpack_from('>f', rom, a)[0] for k, a in list(IG.TBL.items()) + list(IG.OH_TBL.items())}
             keep = {k: v for k, v in keep.items() if v == v}                 # erased (NaN): the default
             keep.update(igncut)
+            # preserve rotational idle across a rebuild of the ignition cut
+            had_ri = RI.installed(rom); ri_vals = RI.read_tables(rom) if had_ri else None
+            if had_ri: RI.remove(rom, A)
             remove_igncut(rom, A)
             notes += IG.install(rom, keep, A=A)
+            if had_ri: notes += RI.install(rom, ri_vals, A=A)
             notes.append('ignition-cut code rebuilt for the current addresses (settings kept)')
     if revmatch is not None:
         if not rev_available(A): raise ValueError(f"rev-match is not available for {A['cal']}")
@@ -148,8 +155,17 @@ def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, obd=None):
         if not TC_ON: raise ValueError('traction control is withdrawn until it has been tested on a car')
         if not tc_available(A): raise ValueError(f"traction control is not available for {A['cal']}")
         if not state(rom, A)['igncut']:
-            raise ValueError('traction control needs the ignition cut (it drops sparks and pulls timing through it): tick the ignition cut too')
+            raise ValueError('traction control needs the ignition cut (timing pull chains through it; spark cuts use the COP coil hook): tick the ignition cut too')
         notes += TC.install(rom, tc, A=A)
+    if rotidle is False:
+        if RI.remove(rom, A): notes.append('rotational idle removed')
+    elif rotidle is not None:
+        if not (A.get('coil_sched') and A.get('coil_lit')):
+            raise ValueError(
+                f"rotational idle needs coil_sched / coil_lit for {A['cal']} "
+                '(per-cylinder COP charge hook)'
+            )
+        notes += RI.install(rom, rotidle, A=A)
     if obd:
         if not obdpid_available(rom, A): raise ValueError(f"OBD live data is not available for {A['cal']}")
         notes += OB.install(rom, A)

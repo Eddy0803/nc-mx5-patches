@@ -386,4 +386,28 @@ if TC.tq_sites(A) and all(struct.unpack_from('>I', rom, s)[0] == WRAP for s in T
     except Exception as e:
         check('  factory torque task (0x3CCF4) runs in the emulator', False, repr(e))
     rom[TC.TQ_TBL:TC.TQ_TBL + 4] = f2b(0.0); tables()
+
+# ---------- COP rotating cuts (pending AC4E + coil hook at FF400) ----------
+RI = _load('build_rotidle')
+PEND = RI.RAM_TC_PEND
+FO = RI.FIRING_ORDER
+FACT = struct.unpack_from('>I', rom, RI.COIL_NEXT)[0]
+check('COP coil hook installed for TC', RI.coil_hook_present(rom) and
+      struct.unpack_from('>I', rom, A['coil_lit'])[0] == RI.COIL)
+tables(); reset(); run(40, 50, 50, 80, 80)   # wind PID up so cuts queue
+pend_before = R(PEND, 1)[0]
+check('big slip queues COP pending cuts (AC4E)', pend_before >= 1, f'pending {pend_before}')
+# consume pending through the coil trampoline (r4 = cylinder)
+cut_cyls = []
+for i in range(8):
+    c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; c.r[4] = FO[i % 4]; c.PR = 0xDEAD0
+    pc = RI.COIL; k = 0
+    while pc not in (0xDEAD0, FACT) and k < 400:
+        pc = c.step(pc); k += 1
+    if pc == 0xDEAD0:   # early rts = cut this cylinder
+        cut_cyls.append(FO[i % 4])
+check('pending COP cuts rotate across cylinders',
+      len(cut_cyls) >= 2 and len(set(cut_cyls)) >= 2 and R(PEND, 1)[0] == 0,
+      f'cut {cut_cyls} pending {R(PEND, 1)[0]}')
+
 print('ALL PASS' if ok else 'SOME FAILED')

@@ -6,9 +6,10 @@ Wheel speeds: the ABS unit sends all four wheel speeds to the ECU on CAN 0x4B0 (
 10000). The factory receive code copies all 8 bytes into a RAM buffer (A['wheel_speeds'], LFJ1EE FFFF6A80) and uses only
 the rear two; TC reads all four there. The front wheels aren't driven, so they give the road speed.
 
-The ignition cut (build_igncut.py) is needed: its shared cut check drops the spark (short dwell + retard) whenever TC
-Enable (0xFE380) > 0 and the TC cut flag FFFFAC4B == 1, and TC's timing hook (SPARK, 0xFEA00) sits in front of its
-spark-advance RETARD (the spark literal points to SPARK, which calls RETARD and then subtracts TC's timing pull).
+The ignition cut (build_igncut.py) is needed for the timing hook: TC's SPARK (0xFEA00) sits in front of its spark-advance
+RETARD and pulls timing. Spark *drops* are per-cylinder: overflow of the cut accumulator queues a pending cut at
+FFFFAC4E; the COP coil-charge hook (build_rotidle, 0xFF400) skips the next firing's coil and walks the firing order.
+AC4B is still set when a cut is queued (OBD live data), but the ignition cut no longer shortens shared dwell for TC.
 
 Every call (task slot, ~5.5 ms; TC first runs what the slot ran before - rev-match or the pedal copy - via NEXT 0xFE3BC):
   stale:   the 8 wheel-speed bytes haven't changed for 100 calls (~0.55 s: CAN lost)        -> off
@@ -41,9 +42,9 @@ Every call (task slot, ~5.5 ms; TC first runs what the slot ran before - rev-mat
 Rev-match chains underneath it (build_revmatch.install handles both install orders).
 RAM (zero and unused by stock and romdrop code; port.py checks every calibration): FFFFAC40 u32 wheel-bytes signature,
 AC44 u16 unchanged-calls counter, AC46 u8 intervention calls, AC47 u8 rest, AC48 u8 spark-cut counter, AC49 u8 level,
-AC4A u8 lockout, AC4B u8 cut flag (read by the ignition cut), AC4C u8 level (read by SPARK), AC4D u8 torque-limit
-armed (prototype), AC70 f32 latched base torque, AC74 f32 throttle factor (prototype, LFJ1EE: unused there by stock and
-romdrop code).
+AC4A u8 lockout, AC4B u8 cut-queued this task (OBD), AC4C u8 level (read by SPARK), AC4D u8 torque-limit
+armed (prototype), AC4E u8 pending COP cylinder cuts (consumed by the rotational-idle coil hook), AC70 f32 latched
+base torque, AC74 f32 throttle factor (prototype, LFJ1EE: unused there by stock and romdrop code).
 Code 0xFE800-0xFE9FF and 0xFEA00-0xFEBFF, tables 0xFE380-0xFE3BF (FE39E = layout version 5).
 v2 (0.9.31-0.9.41) cut every spark while slipping: installing v3 over it keeps Enable, the slip, condition and lockout
 settings; its Hold (FE39C) is erased and the new settings start at their defaults.
@@ -56,8 +57,9 @@ here = os.path.dirname(os.path.abspath(__file__))
 def _load(name):
     s = importlib.util.spec_from_file_location(name, os.path.join(here, name + '.py'))
     m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
-SA, AD, IG, RV = _load('sh_asm'), _load('addrs'), _load('build_igncut'), _load('build_revmatch')
+SA, AD, IG, RV, RI = (_load(n) for n in ('sh_asm', 'addrs', 'build_igncut', 'build_revmatch', 'build_rotidle'))
 Asm = SA.Asm
+RAM_TC_PEND = RI.RAM_TC_PEND            # FFFFAC4E: pending per-cylinder COP cuts
 
 CODE, CODE_END = 0xFE800, 0xFEA00
 REVMATCH = RV.CODE                    # rev-match's code (build_revmatch.CODE)
@@ -162,12 +164,14 @@ def assemble_spark(A=None):
     # ---- exits of SCALE (placed before it so its short branches reach them)
     a.L('SEND'); W(0x4F26); W(0x000B); W(0x0009)      # lds.l @r15+,pr ; rts (returns from TC's task call)
     a.L('SIDLE'); W(0xE000); W(0x8026); W(0x8028); W(0x802B); W(0x802D)   # level 0: no cut, counters 0, limit disarmed
+    a.lit('movl', 1, 'P_TCPEND'); W(0x2100)           # mov.b r0,@r1  pending = 0
     a.br('bra', 'SEND'); W(0x0009)
     a.L('SREST'); a.lit('movl', 1, 'P_REST'); W(0x6010)
     a.br('bra', 'SOFFNR'); W(0x8027)                  # (slot) rest = Rest calls
     a.L('SOFF'); W(0x8427); W(0x600C); W(0x2008); a.br('bt', 'SOFFNR')
     W(0x70FF); W(0x8027)                              # rest--
     a.L('SOFFNR'); W(0xE000); W(0x8026); W(0x8028); W(0x8029); W(0x802B); W(0x802C); W(0x802D)  # counters / level / flag / armed 0
+    a.lit('movl', 1, 'P_TCPEND'); W(0x2100)           # mov.b r0,@r1  pending = 0
     W(0xF58D); a.lit('movl', 1, 'P_ITERM'); W(0xF15A); a.lit('movl', 1, 'P_EPREV'); W(0xF15A)  # PID state 0: no windup carry
     a.br('bra', 'SEND'); W(0x0009)
     # ---- SCALE (bra from TC's main code; r2 = &state, fr6 = slip*100, fr0 = allowed*100, PR on the stack)
@@ -213,9 +217,15 @@ def assemble_spark(A=None):
     a.lit('mova', 0, 'C_128'); W(0xF308); W(0xF232); W(0xF23D); W(0x015A)   # r1 = q 0..128
     W(0x8428); W(0x600C); W(0x301C)                   # r0 = acc + q
     W(0x630C); W(0x3300); W(0x6033); W(0x8028)        # acc = low byte ; T = no overflow
-    W(0x0029); W(0xCA01); a.br('bra', 'SOUT'); W(0x6303)              # flag = overflow
-    a.L('NOCUT'); W(0xE000); W(0x8028); W(0xE300)     # acc = 0 ; flag = 0
-    a.L('SOUT'); W(0x6033); W(0x802B)                 # [AC4B] = cut flag (read by the ignition cut)
+    W(0x0029); W(0xCA01); W(0x6303)                   # r3 = 1 if overflow else 0
+    W(0x6033); W(0x802B)                              # AC4B = queued (OBD); COP hook uses pending
+    W(0x2008); a.br('bf', 'PEND')                     # overflow (r0 != 0) -> queue a COP cut
+    a.br('bra', 'THROT'); W(0x0009)
+    a.L('PEND')
+    a.lit('movl', 1, 'P_TCPEND'); W(0x6010); W(0x7001)
+    W(0xE002); W(0x3012); a.br('bf', 'P1'); W(0x0009); W(0xE002)   # pending = min(pending+1, 2)
+    a.L('P1'); W(0x2100); a.br('bra', 'THROT'); W(0x0009)  # mov.b r0,@r1 store pending
+    a.L('NOCUT'); W(0xE000); W(0x8028); W(0x802B)     # acc = 0 ; AC4B = 0
     a.labels['THROT'] = THR_CODE; a.br('bra', 'THROT'); W(0x0009)     # then the throttle stage (it ends TC's task call)
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([('P_IGRET', P(IG.assemble(A)[2])), ('P_LVL', P(RAM_STATE + 12)), ('C_INV255', F(1 / 255)), ('P_TRET', P(TBL['TRET'])),
@@ -223,7 +233,7 @@ def assemble_spark(A=None):
             ('C_CAPT', F(CAP_TRET)), ('C_100', F(100.0)), ('C_255', F(255.0)),
             ('P_KP', P(TBL['KP'])), ('P_KI', P(TBL['KI'])), ('P_KD', P(TBL['KD'])), ('P_ITERM', P(RAM_ITERM)), ('P_EPREV', P(RAM_EPREV)),
             ('P_MAXACT', P(TBL['MAXACT'])), ('P_CUTST', P(TBL['CUTST'])), ('C_001', F(0.01)),
-            ('C_128', F(128.0)), ('P_REST', P(TBL['REST']))])
+            ('C_128', F(128.0)), ('P_REST', P(TBL['REST'])), ('P_TCPEND', P(RAM_TC_PEND))])
     code = a.assemble()
     assert a.labels['SPARK'] == SPK and SPK + len(code) <= SPK_END, hex(SPK + len(code))
     return code, dict(a.labels)
@@ -427,8 +437,16 @@ def install(rom, table_values=None, keep_tables=True, A=None):
     AD.assert_not_automatic(rom)
     assert available(A), f"traction control is not available for {A['cal']} (see docs/calibrations.md)"
     assert bytes(rom[A['dwell_site']:A['dwell_site'] + 26]) == AD.dwell_hook(A), \
-        'traction control needs the ignition cut installed (it cuts spark through it)'
+        'traction control needs the ignition cut installed (timing pull chains through it)'
+    notes_coil = RI.ensure_coil_hook(rom, A)
     hooks, pc = A['task_literals'], A['pedal_copy']
+    # rotational idle's air task may already own the slot (TC chains in front of it)
+    ri_entry = ri_entry2 = None
+    if RI.air_available(A):
+        _, ri_entry, ri_entry2 = RI.assemble_task(A)
+    under = {pc, REVMATCH}
+    if ri_entry is not None:
+        under.add(ri_entry)
     targets = {struct.unpack_from('>I', rom, lit)[0] for lit in hooks}
     assert len(targets) == 1, 'the task literals point to different places - refusing'
     t = targets.pop()
@@ -444,21 +462,25 @@ def install(rom, table_values=None, keep_tables=True, A=None):
     assert sl in (ig_ret, SPK), f'the spark-advance hook points to 0x{sl:08X}, not the ignition cut - refusing'
     if sl != SPK:
         assert all(b == 0xFF for b in rom[SPK:SPK_END]), 'TC area 0xFEA00-0xFEBFF is not empty - another patch is using it'
-    assert nxt in (pc, REVMATCH), f'unexpected task target 0x{nxt:08X} - refusing'
+    assert nxt in under, f'unexpected task target 0x{nxt:08X} - refusing'
     if nxt == pc:
         assert rom[pc:pc + len(bytes.fromhex(A['pedal_copy_orig']))] == bytes.fromhex(A['pedal_copy_orig']), 'pedal-copy routine differs'
     two = dual(A); migrated = False
     if two:
         hooks2, pc2 = A['task_literals2'], A['pedal_copy2']
+        under2 = {pc2, REVMATCH2}
+        if ri_entry2 is not None:
+            under2.add(ri_entry2)
         t2 = {struct.unpack_from('>I', rom, lit)[0] for lit in hooks2}
         assert len(t2) == 1, 'the second task list literals point to different places - refusing'
         t2 = t2.pop()
         assert (t2 == ENTRY2) == had, 'traction control is only in one of the two task lists - refusing'
         nxt2 = struct.unpack_from('>I', rom, NEXT2)[0] if had else t2
-        if had and nxt2 not in (pc2, REVMATCH2):      # pre-fix install: the second-path pointer was in Kd's slot
+        if had and nxt2 not in under2:      # pre-fix install: the second-path pointer was in Kd's slot
             legacy = struct.unpack_from('>I', rom, NEXT2_LEGACY)[0]
-            if legacy in (pc2, REVMATCH2): nxt2 = legacy; migrated = True
-        assert nxt2 in (pc2, REVMATCH2) and (nxt2 == REVMATCH2) == (nxt == REVMATCH), \
+            if legacy in under2: nxt2 = legacy; migrated = True
+        assert nxt2 in under2 and (nxt2 == REVMATCH2) == (nxt == REVMATCH) and \
+            (ri_entry2 is None or (nxt2 == ri_entry2) == (nxt == ri_entry)), \
             f'unexpected second task target 0x{nxt2:08X} - refusing'
         if nxt2 == pc2:
             assert rom[pc2:pc2 + len(bytes.fromhex(A['pedal_copy2_orig']))] == bytes.fromhex(A['pedal_copy2_orig']), \
@@ -490,7 +512,9 @@ def install(rom, table_values=None, keep_tables=True, A=None):
             vals['CUTST'] = DEFAULTS['CUTST']; notes.append(f'spark cuts now start at {DEFAULTS["CUTST"]:g}% intervention (was {OLD_CUTST_DEFAULT:g})')
         if migrated: vals['KD'] = DEFAULTS['KD']       # the old Kd slot held the chain pointer, not a real gain - reset it
     else:
-        notes = [f'traction control installed (runs before {"rev-match" if nxt == REVMATCH else "the pedal copy"})']
+        under_name = ('rev-match' if nxt == REVMATCH else
+                      'rotational idle' if nxt == ri_entry else 'the pedal copy')
+        notes = [f'traction control installed (runs before {under_name})']
     tq = tq_supported(rom, A)                          # prototype: factory torque limit (LFJ1EE, sites as expected)
     if tq:
         tq_here = struct.unpack_from('>I', rom, tq_sites(A)[0])[0] == TQ_CODE + TQ_WRAP_OFS
@@ -520,6 +544,8 @@ def install(rom, table_values=None, keep_tables=True, A=None):
         rom[NEXT2:NEXT2 + 4] = struct.pack('>I', nxt2)
         for lit in hooks2:
             rom[lit:lit + 4] = struct.pack('>I', ENTRY2)
+    notes += notes_coil
+    notes.append('spark cuts rotate across COP cylinders (pending FFFFAC4E)')
     return notes
 
 

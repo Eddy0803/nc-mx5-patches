@@ -97,9 +97,9 @@ c = run(D, 5400, vss=60.0, clutch=0, pedal=100.0, fs=5300); check('clutch up at 
 c = run(D, 5400, vss=60.0, clutch=1, pedal=100.0, fs=0.0); check('flat shift off (0) -> no cut', c.T == 0)
 c = run(D, 4600, vss=60.0, clutch=1, pedal=100.0, launch=4500, fs=0.0); check('launch RPM not used when moving', c.T == 0)
 c = run(D, 5400, vss=5.0, clutch=1, pedal=100.0, fs=5300); check('flat shift RPM not used when stationary', c.T == 0)
-# optional TC input
-c = run(D, 2500, tcflag=1, tc=None); check('TC add-on absent (erased flash): its flag ignored', c.T == 0)
-c = run(D, 2500, tcflag=1, tc=1.0); check('TC add-on enabled + flag -> cut', c.T == 1)
+# TC spark drops no longer go through shared dwell / AC4B (COP pending AC4E instead)
+c = run(D, 2500, tcflag=1, tc=None); check('TC flag ignored when TC tables erased', c.T == 0)
+c = run(D, 2500, tcflag=1, tc=1.0); check('TC AC4B no longer shortens dwell (COP hook cuts instead)', c.T == 0)
 # retard
 c = run(R, 1000, term=2.5); check('retard: not cutting -> term unchanged', abs(c.fr[1] - 2.5) < 1e-6, f'fr1={c.fr[1]}')
 c = run(R, 6750, term=0.0, ret=5.0); check('retard: cutting -> -5', abs(c.fr[1] + 5.0) < 1e-6, f'fr1={c.fr[1]}')

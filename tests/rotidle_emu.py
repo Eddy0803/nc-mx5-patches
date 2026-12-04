@@ -1,0 +1,214 @@
+"""Emulate rotational idle v4: TCS-button hold, target RPM air+cuts, TC pending COP cuts.
+
+usage: python rotidle_emu.py
+"""
+import struct, os, sys, importlib.util
+
+here = os.path.dirname(os.path.abspath(__file__))
+root = os.path.normpath(os.path.join(here, '..'))
+sys.path.insert(0, os.path.join(root, 'scripts'))
+
+src = open(os.path.join(here, 'revemu.py'), encoding='utf-8-sig').read()
+exec(src[:src.index('\nrom = bytearray')], globals())
+
+
+class ICPU(CPU):
+    def step(self, pc, slot=False):
+        op = struct.unpack_from('>H', self.rom, pc)[0]; n = (op >> 8) & 15; m = (op >> 4) & 15
+        if op & 0xF0FF == 0x4022:
+            self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', self.PR)); return pc + 2
+        if op & 0xF0FF == 0x4026:
+            self.PR = struct.unpack('>I', self.mem(self.r[n], 4))[0]; self.setr(n, self.r[n] + 4); return pc + 2
+        if op >> 12 == 0xB:
+            assert not slot; d = op & 0xFFF; d = d - 4096 if d & 0x800 else d
+            self.PR = pc + 4; self.step(pc + 2, True); return pc + 4 + d * 2
+        if op >> 8 == 0xC8: self.T = int((self.r[0] & (op & 0xFF)) == 0); return pc + 2
+        if op == 0x0018: self.T = 1; return pc + 2
+        if op == 0x0008: self.T = 0; return pc + 2
+        if op & 0xF0FF == 0x400B:
+            assert not slot; t = self.r[n]; self.PR = pc + 4; self.step(pc + 2, True); return t
+        if op & 0xF00F == 0xF00B:
+            m = (op >> 4) & 15; self.setr(n, self.r[n] - 4); self.wmem(self.r[n], f2b(self.fr[m])); return pc + 2
+        if op & 0xF0FF == 0xF09D: self.setf(n, 1.0); return pc + 2
+        if op >> 8 == 0x81:
+            self.wmem(self.r[(op >> 4) & 15] + (op & 15) * 2, struct.pack('>H', self.r[0] & 0xFFFF)); return pc + 2
+        if op >> 8 == 0x85:
+            w = struct.unpack('>H', self.mem(self.r[(op >> 4) & 15] + (op & 15) * 2, 2))[0]
+            self.setr(0, w - 65536 if w & 0x8000 else w); return pc + 2
+        if op & 0xF00F == 0x2006:
+            m = (op >> 4) & 15; self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', self.r[m])); return pc + 2
+        if op & 0xF00F == 0x6006:
+            m = (op >> 4) & 15; self.setr(n, struct.unpack('>I', self.mem(self.r[m], 4))[0]); self.setr(m, self.r[m] + 4); return pc + 2
+        if op & 0xF00F == 0x2009: self.setr(n, self.r[n] & self.r[m]); return pc + 2
+        if op & 0xF00F == 0x600C: self.setr(n, self.r[m] & 0xFF); return pc + 2  # extu.b / mov.b zx
+        if op & 0xF0FF == 0x0029: self.setr(n, self.T); return pc + 2
+        return super().step(pc, slot)
+
+
+def _load(name):
+    s = importlib.util.spec_from_file_location(name, os.path.join(root, 'scripts', name + '.py'))
+    m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+
+
+AD, RI, OV = (_load(n) for n in ('addrs', 'build_rotidle', 'build_overrun'))
+A = dict(AD.LFJ1EE)
+FACT = A['coil_sched']
+STUB = 0x3F000
+TCS_RAM = 0xFFFF7104          # fake TCS byte in unused RAM
+
+
+def make_rom():
+    rom = bytearray(b'\xFF' * 0x100000)
+    rom[A['id_offset']:A['id_offset'] + 6] = b'LFJ1EE'
+    rom[0xB8000:0xB8006] = b'LFJ1EE'
+    rom[A['dwell_site']:A['dwell_site'] + 26] = bytes.fromhex(A['dwell_orig'])
+    rom[A['spark_site']:A['spark_site'] + 8] = bytes.fromhex(A['spark_orig'])
+    d, s = AD.dwell_info(A), AD.spark_info(A)
+    rom[d['dwell_lit']:d['dwell_lit'] + 4] = struct.pack('>I', A['factory_short_dwell'])
+    rom[s['term_lit']:s['term_lit'] + 4] = struct.pack('>I', A['spark_term'])
+    rom[A['factory_short_dwell']:A['factory_short_dwell'] + 4] = f2b(0.768)
+    rom[A['fuel_cut_rpm']:A['fuel_cut_rpm'] + 4] = f2b(7000.0)
+    gb = 0xC0000
+    for i, v in enumerate((4.10, 3.136, 1.888, 1.330, 1.000, 0.814, 0.0)):
+        rom[gb + 4 * i:gb + 4 * i + 4] = f2b(v)
+    rom[STUB:STUB + 4] = struct.pack('>HH', 0x000B, 0x0009)
+    rom[A['coil_lit']:A['coil_lit'] + 4] = struct.pack('>I', STUB)
+    A['coil_sched'] = STUB
+    rom[A['pedal_copy']:A['pedal_copy'] + 4] = struct.pack('>HH', 0x000B, 0x0009)
+    for lit in A['task_literals']:
+        rom[lit:lit + 4] = struct.pack('>I', A['pedal_copy'])
+    # TCS byte like NC Patcher capture: off when (byte & 0x01) == 0x01
+    rom[OV.TCS['TCSA']:OV.TCS['TCSA'] + 4] = struct.pack('>I', TCS_RAM)
+    rom[OV.TCS['TCSM']] = 0x01
+    rom[OV.TCS['TCSV']] = 0x01
+    return rom
+
+
+rom = make_rom()
+assert RI.install(rom, {'EN': 1.0, 'PERIOD': 5.0, 'NCUT': 1.0, 'TARGET': 1250.0,
+                        'MAXRPM': 2000.0, 'MAXPED': 5.0, 'MAXVSS': 10.0,
+                        'MINECT': 70.0, 'AIRPED': 8.0, 'MAXT': 15.0}, A=A)
+
+ram = bytearray(0x10000)
+S = lambda a, d: ram.__setitem__(slice(a - 0xFFFF0000, a - 0xFFFF0000 + len(d)), d)
+R = lambda a, n: bytes(ram[a - 0xFFFF0000:a - 0xFFFF0000 + n])
+failed = []
+
+
+def check(name, cond, detail=''):
+    if cond:
+        print(f'  PASS  {name}')
+    else:
+        print(f'  FAIL  {name}  {detail}')
+        failed.append(name)
+
+
+def tables(**kw):
+    cur = RI.read_tables(rom); cur.update(kw); RI.write_tables(rom, cur)
+
+
+def inputs(rpm=1300.0, vss=0.0, pedal=0.0, brake=0, ect=90.0, tcs_off=True):
+    S(A['rpm'], f2b(rpm)); S(A['speed'], f2b(vss))
+    S(A.get('igncut_pedal') or A['pedal_in'], f2b(pedal))
+    S(A['brake'], bytes([brake]))
+    if A.get('ect') is not None:
+        S(A['ect'], f2b(ect))
+    S(TCS_RAM, bytes([0x01 if tcs_off else 0x00]))
+
+
+def run_task():
+    entry = struct.unpack_from('>I', rom, A['task_literals'][0])[0]
+    c = ICPU(rom, ram); c.r[15] = 0xFFFFE000; c.PR = 0xDEAD0
+    pc = entry; k = 0
+    while pc != 0xDEAD0:
+        pc = c.step(pc); k += 1
+        assert k < 500
+    return c
+
+
+def fire(cyl=0):
+    c = ICPU(rom, ram); c.r[15] = 0xFFFFE000; c.r[4] = cyl; c.PR = 0xDEAD0
+    pc = RI.CODE; k = 0
+    while pc != 0xDEAD0 and pc != STUB:
+        pc = c.step(pc); k += 1
+        assert k < 400
+    cut = R(RI.RAM_STATE + 1, 1)[0]
+    last = R(RI.RAM_STATE + 8, 1)[0]
+    return cut, last, c
+
+
+def reset_state():
+    S(RI.RAM_STATE, bytes(16))
+    S(RI.RAM_TC_PEND, bytes([0]))
+
+
+print('rotational idle emulator (TCS hold + COP cuts)')
+tables()
+reset_state()
+inputs(tcs_off=False)
+run_task(); cut, last, _ = fire(0)
+check('TCS on: not engaged', R(RI.RAM_STATE + 2, 1)[0] != RI.ENGAGED, hex(R(RI.RAM_STATE + 2, 1)[0]))
+check('TCS on: no cut', cut == 0)
+
+reset_state()
+inputs(tcs_off=True, rpm=1300.0)
+run_task()
+check('TCS held: engaged', R(RI.RAM_STATE + 2, 1)[0] == RI.ENGAGED)
+
+# pattern while above target
+FO = RI.FIRING_ORDER
+pattern = []; cut_cyls = []
+for i in range(20):
+    cut, last, _ = fire(FO[i % 4])
+    pattern.append(1 if cut else 0)
+    if cut:
+        cut_cyls.append(last)
+check('period 5 ncut 1 above target',
+      all(sum(pattern[i:i + 5]) == 1 for i in range(0, 20, 5)), str(pattern))
+check('cuts remember cylinder IDs', len(set(cut_cyls)) >= 3, str(cut_cyls))
+
+reset_state()
+inputs(tcs_off=True, rpm=1100.0)   # below target
+run_task()
+cuts = [fire(FO[i % 4])[0] for i in range(10)]
+check('below target: air only, no cuts', all(c == 0 for c in cuts), str(cuts))
+
+# air bump
+reset_state()
+inputs(tcs_off=True, rpm=1300.0)
+S(A['pedal_out'], f2b(0.0))
+run_task()
+ped = struct.unpack('>f', R(A['pedal_out'], 4))[0]
+check('air bump while held', abs(ped - 8.0) < 1e-4, str(ped))
+
+# release button
+inputs(tcs_off=False)
+run_task()
+check('release TCS: disengages', R(RI.RAM_STATE + 2, 1)[0] != RI.ENGAGED)
+
+# TC pending path (no rotidle engage needed)
+reset_state()
+inputs(tcs_off=False)
+S(RI.RAM_TC_PEND, bytes([2]))
+cut_cyls = []
+for i in range(4):
+    cut, last, _ = fire(FO[i % 4])
+    if cut:
+        cut_cyls.append(last)
+check('TC pending consumes 2 rotating cuts', len(cut_cyls) == 2 and R(RI.RAM_TC_PEND, 1)[0] == 0, str(cut_cyls))
+check('TC pending cut different cylinders', len(set(cut_cyls)) == 2, str(cut_cyls))
+
+tables(PERIOD=6.0)
+check('even period bumped odd', RI.read_tables(rom)['PERIOD'] == 7.0)
+
+c1 = bytearray(rom)
+RI.install(c1, A=A)
+check('reinstall stable', c1 == rom)
+c2 = bytearray(rom)
+assert RI.remove(c2, A)
+check('remove restores coil lit', struct.unpack_from('>I', c2, A['coil_lit'])[0] == STUB)
+
+if failed:
+    print(f'\n{len(failed)} FAILED: {failed}')
+    sys.exit(1)
+print('\nALL PASS')

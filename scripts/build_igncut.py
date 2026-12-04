@@ -13,8 +13,7 @@ Cut point (checked by CUTCHK, used by both hooks):
     hysteresis (0.9.57, Hysteresis table, 0 = off): once cutting, the cut point is lowered by Hysteresis rpm until RPM
     falls below it (latch byte FFFFAC58, written by the cut-point routine at 0xFE200)
     cutting = Enable > 0 and RPM > cut point
-    (also cutting when an optional traction-control add-on is enabled at 0xFE380 and raises flag FFFFAC4B;
-     without it 0xFE380 is erased flash (NaN) and the check is ignored)
+    (TC spark drops no longer use this dwell path — they skip COP coils via FFFFAC4E / build_rotidle)
 
 Hooks
     1) Coil dwell 0x50CFA: the factory short-dwell flag test at 0x50D00 becomes a call to DWELL (via literal 0x50DDC).
@@ -67,6 +66,7 @@ MIN_DWELL = 0.2
 # every calibration-specific address comes from an address set (scripts/addrs.py; LFJ1EE built in)
 TC_TBL_EN, TC_RAM_ACT = 0xFE380, 0xFFFFAC4B
 TC_SPARK = 0xFEA00          # traction control's timing hook (build_tc.SPK): when the spark literal points there, TC calls RETARD
+ROTIDLE_CODE, ROTIDLE_NEXT = 0xFF400, 0xFF5A8   # legacy v2 rotidle dwell chain (v3+ uses coil_lit instead)
 
 
 def assemble(A=None):
@@ -84,9 +84,7 @@ def assemble(A=None):
     a.L('OFF'); W(0x000B); W(0x0008)
     # ---- CUTCHK: T = cutting.  clobbers r0, r1, fr0, fr3, fr5
     a.L('CUTCHK')
-    a.lit('movl', 1, 'P_TCEN'); W(0xF018); W(0xF38D); W(0xF035); a.br('bf', 'NOTC')    # optional TC add-on
-    a.lit('movl', 1, 'P_TCACT'); W(0x6010); W(0x8801); a.br('bf', 'NOTC'); W(0x000B); W(0x0018)
-    a.L('NOTC')
+    # TC spark drops are per-cylinder via the COP coil hook (FFFFAC4E), not shared dwell / AC4B
     a.lit('movl', 1, 'P_EN'); W(0xF018); W(0xF38D); W(0xF035); a.br('bf', 'RET0')      # Enable > 0
     a.lit('movl', 1, 'P_FCUT'); W(0xF318); a.lit('movl', 1, 'P_OFS'); W(0xF518); W(0xF350)   # fr3 = fuel cut + offset
     a.lit('movl', 1, 'P_CLUTCH'); W(0x6010); W(0x8801); a.br('bf', 'CMP')             # clutch pressed?
@@ -109,7 +107,7 @@ def assemble(A=None):
     a.L('DONE'); W(0x000B); W(0x0009)
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([('P_FLAG', P(A['dwell_flag'])), ('P_SLDW', P(A['factory_short_dwell'])), ('P_DW', P(TBL['DW'])), ('C_MIN', F(MIN_DWELL)),
-            ('P_TCEN', P(TC_TBL_EN)), ('P_TCACT', P(TC_RAM_ACT)), ('P_EN', P(TBL['EN'])), ('P_FCUT', P(A['fuel_cut_rpm'])),
+            ('P_EN', P(TBL['EN'])), ('P_FCUT', P(A['fuel_cut_rpm'])),
             ('P_OFS', P(TBL['OFS'])), ('P_CLUTCH', P(A['clutch'])), ('P_VSS', P(A['speed'])), ('P_VSPLIT', P(TBL['VSPLIT'])),
             ('P_LAUNCH', P(TBL['LAUNCH'])), ('P_FS', P(TBL['FS'])), ('P_APP', P(A.get('igncut_pedal') or A['pedal_in'])), ('P_FSAPP', P(TBL['FSAPP'])),
             ('P_RPM', P(A['rpm'])), ('P_TERM', P(A['spark_term'])), ('P_RET', P(TBL['RET'])), ('P_OHLIM', P(OH_CODE))])
@@ -182,7 +180,9 @@ def install(rom, table_values=None, keep_tables=True, A=None):
     dw = bytes(rom[DW_HOOK:DW_HOOK + len(DW_ORIG)]); sp = bytes(rom[SP_HOOK:SP_HOOK + 8])
     lits = (struct.unpack_from('>I', rom, DW_LIT)[0], struct.unpack_from('>I', rom, SP_LIT)[0])
     via_tc = lits[1] == TC_SPARK                      # traction control's timing hook sits in front of RETARD: keep it
+    via_ri = lits[0] == ROTIDLE_CODE                  # legacy v2 rotidle in front of DWELL: keep it
     if via_tc: lits = (lits[0], retard)
+    if via_ri: lits = (dwell, lits[1])                # compare as if the dwell literal still pointed at us
     prev = bytes(rom[CODE:CODE_END])
     ohcode = assemble_overheat(A)
     oh_empty = all(b == 0xFF for b in rom[OH_TBL['OHEN']:OH_END])
@@ -216,7 +216,11 @@ def install(rom, table_values=None, keep_tables=True, A=None):
         rom[adr:adr + 4] = struct.pack('>f', v)
     rom[OH_CODE:OH_END] = ohcode
     rom[CODE:CODE_END] = code
-    rom[DW_HOOK:DW_HOOK + len(DW_ORIG)] = AD.dwell_hook(A); rom[DW_LIT:DW_LIT + 4] = struct.pack('>I', dwell)
+    rom[DW_HOOK:DW_HOOK + len(DW_ORIG)] = AD.dwell_hook(A)
+    if via_ri:
+        rom[ROTIDLE_NEXT:ROTIDLE_NEXT + 4] = struct.pack('>I', dwell)   # keep rotational idle in front
+    else:
+        rom[DW_LIT:DW_LIT + 4] = struct.pack('>I', dwell)
     rom[SP_HOOK:SP_HOOK + 8] = AD.spark_hook(A)
     if not via_tc: rom[SP_LIT:SP_LIT + 4] = struct.pack('>I', retard)
     return notes

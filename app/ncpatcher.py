@@ -41,7 +41,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '0.9.65 beta'
+VERSION = '0.9.67 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -165,7 +165,8 @@ class FeedbackDialog(tk.Toplevel):
             d['ECU file in tab 2'] = f'calibration {a.A["cal"]}' + (f', {gb["name"]}' if gb else '') + \
                                      ('' if a.A.get('verified_on_car') else ' (built-in port)')
             d['Patches ticked'] = ', '.join(n for n, v in (('ignition cut', a.ig_on), ('rev-match', a.rv_on), ('overrun', a.ov_on),
-                                                           ('traction control', a.tc_on), ('OBD live data', a.ob_on))
+                                                           ('rotational idle', a.ri_on), ('traction control', a.tc_on),
+                                                           ('OBD live data', a.ob_on))
                                             if v.get()) or 'none'
         elif a.rom:
             d['ECU file in tab 2'] = 'loaded, but not a calibration NC Patcher knows'
@@ -387,7 +388,7 @@ class App(tk.Tk):
             ttk.Entry(a, textvariable=self.addr[k], width=12).grid(row=r, column=1, sticky='w', pady=px(3))
             self.addr_src[k] = ttk.Label(a, text='', style='Hint.TLabel', wraplength=px(560))
             self.addr_src[k].grid(row=r, column=2, columnspan=5, sticky='w', **PAD)
-        ttk.Label(a, text='TCS byte (sport mode)').grid(row=2, column=0, sticky='w', **PAD)
+        ttk.Label(a, text='TCS byte (sport / rot. idle)').grid(row=2, column=0, sticky='w', **PAD)
         ttk.Entry(a, textvariable=self.addr['tcs'], width=12).grid(row=2, column=1, sticky='w', pady=px(3))
         tf = ttk.Frame(a); tf.grid(row=2, column=2, columnspan=5, sticky='w', **PAD)
         ttk.Label(tf, text='mask', style='Hint.TLabel').pack(side='left', padx=(0, px(4)))
@@ -399,8 +400,8 @@ class App(tk.Tk):
         addr_hint =ttk.Label(a, text='Filled in from the car check (tab 1) when you have done it, otherwise the usual addresses for '
                                       'this calibration. The patches are built with what is here, and the emulator tests use the same '
                                       'values. Change them only for your own car\'s confirmed addresses (hex, FFFF0000-FFFFBFFF); '
-                                      'they are remembered for this calibration. The TCS byte is optional: it is only needed for the '
-                                      'overrun "sport mode".', style='Hint.TLabel', wraplength=px(860))
+                                      'they are remembered for this calibration. The TCS byte is optional: it is needed for the '
+                                      'overrun "sport mode" and for rotational idle (hold DSC/TCS).', style='Hint.TLabel', wraplength=px(860))
         addr_hint.grid(row=3, column=0, columnspan=7, sticky='w', **PAD); autowrap(addr_hint, a)
         for k in ('tcs', 'tcsm', 'tcsv'): self.addr[k].trace_add('write', lambda *_: self.tcs_changed())
         body = ttk.Frame(t); body.pack(fill='x', padx=px(4))
@@ -500,6 +501,29 @@ class App(tk.Tk):
         self.ov_sport_note.grid(row=6, column=0, columnspan=5, sticky='w', padx=px(6), pady=(0, px(6)))
         autowrap(self.ov_sport_note, o)
         autowrap(lam_hint, o); autowrap(self.ov_note, o)
+        # rotational idle (hold DSC/TCS; COP rotating cuts + air bump)
+        self.ri_on, self.ri_en = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        self.ri_vars = {k: tk.StringVar() for k in ('TARGET', 'AIRPED', 'PERIOD', 'NCUT', 'MAXT')}
+        ri = ttk.LabelFrame(t, text='Rotational idle (hold DSC/TCS: lumpy / "big cam" idle)')
+        ri.pack(fill='x', padx=px(8), pady=(px(6), 0))
+        self.ri_chk = ttk.Checkbutton(ri, text='Install / keep this patch', variable=self.ri_on)
+        self.ri_chk.grid(row=0, column=0, sticky='w', **PAD)
+        ttk.Checkbutton(ri, text='Rotational idle on', variable=self.ri_en).grid(row=0, column=1, sticky='w', **PAD)
+        for col, (k, label, tip) in enumerate((('TARGET', 'Target RPM', '(~1250)'),
+                                               ('AIRPED', 'Air', '% (cap 12)'),
+                                               ('PERIOD', 'Period', 'odd 3-15'),
+                                               ('NCUT', 'Cuts', 'per period'),
+                                               ('MAXT', 'Max time', 's (cap 30)'))):
+            f2 = ttk.Frame(ri); f2.grid(row=1, column=col, sticky='w', **PAD)
+            ttk.Label(f2, text=label).pack(side='left', padx=(0, px(4)))
+            ttk.Entry(f2, textvariable=self.ri_vars[k], width=6).pack(side='left')
+            ttk.Label(f2, text=tip, style='Hint.TLabel').pack(side='left', padx=(px(4), 0))
+        self.ri_note = ttk.Label(ri, text='', style='Hint.TLabel', wraplength=px(800))
+        self.ri_note.grid(row=2, column=0, columnspan=5, sticky='w', padx=px(6), pady=(0, px(6))); autowrap(self.ri_note, ri)
+        self.ri_note_default = ('Hold the DSC/TCS button (TCS off). Needs the TCS byte from tab 1 (same as overrun sport mode). '
+                                'Target ~1250 with extra air; spark cuts rotate across COP cylinders (not the shared dwell). '
+                                'Period must be odd so cuts walk all four cylinders. Not yet tested on a car.')
+        self.ri_note.config(text=self.ri_note_default)
         # traction control (scaled: timing, dropped sparks, throttle; through the ignition cut)
         # Withdrawn from the public app until tested on a car (core.TC_ON): then this box only offers to remove it from a
         # file that already has it.
@@ -530,7 +554,8 @@ class App(tk.Tk):
                                 'how much wheel slip it allows as a percentage of road speed (5-20%, default 10%); the small km/h '
                                 'floor keeps a bit more slip allowed at very low speed, for launches. A closed-loop PID holds the '
                                 'slip at that target in stages, gentlest first: timing retard, then throttle closing, and only then '
-                                'dropped sparks (never two in a row, never a full cut). It releases the moment grip returns. Off with the brake on, the clutch '
+                                'spark cuts that rotate across COP cylinders via the coil hook (not the shared dwell; never two in a '
+                                'row, never a full cut). It releases the moment grip returns. Off with the brake on, the clutch '
                                 'down (and ~0.1 s after), below 5 km/h, 2000 rpm or the pedal setting. Raise "Slip %" if it acts too '
                                 'early; more settings in NC Flash. Needs the ignition cut. Not yet tested on a car. "Throttle via the ECU torque '
                                 'limit" (prototype) closes the throttle through the factory torque control instead of the '
@@ -586,6 +611,10 @@ class App(tk.Tk):
             tcv.update({k: v for k, v in cur.items() if k in tcv and v == v})
         elif cur.get('EN') == cur.get('EN') and cur.get('EN') is not None:
             tcv['EN'] = cur['EN']
+        ri = dict(core.RI.DEFAULTS)
+        ri.update({k: v for k, v in ((st or {}).get('ri') or {}).items() if v == v})
+        self.ri_on.set(bool((st or {}).get('rotidle'))); self.ri_en.set(ri.get('EN', 0) > 0)
+        for k, v in self.ri_vars.items(): v.set(f'{ri[k]:g}')
         self.tc_on.set(core.TC_ON and bool((st or {}).get('tc'))); self.tc_en.set(tcv['EN'] > 0); self.tc_rm.set(False)
         tq = cur.get('TQEN'); self.tc_tq.set(bool(tq == tq and tq is not None and tq > 0))
         for k, v in self.tc_vars.items(): v.set(f'{tcv[k]:g}')
@@ -769,7 +798,7 @@ class App(tk.Tk):
         self.drop1.show(f'{name}\nCalibration {cal}' + (f' - {gb["name"]}' if gb else '') +
                         ('' if A.get('verified_on_car') else '  (ported - not yet proven on a car)'))
         inst = [n for n, k in (('ignition cut', 'igncut'), ('rev-match', 'revmatch'), ('overrun', 'overrun'),
-                               ('traction control', 'tc'), ('OBD live data', 'obdpid')) if st[k]]
+                               ('rotational idle', 'rotidle'), ('traction control', 'tc'), ('OBD live data', 'obdpid')) if st[k]]
         self.info1.config(text=('Already installed: ' + ', '.join(inst) + ' - current settings loaded below.') if inst
                           else 'No patches installed yet (a stock or tuned ROM).')
         self.set_defaults(st)
@@ -783,6 +812,14 @@ class App(tk.Tk):
         if not ov_ok:
             self.ov_on.set(False)
             self.ov_note.config(text='Overrun is not available for this calibration.')
+        ri_ok = bool(A.get('coil_sched') and A.get('coil_lit'))
+        self.ri_chk.config(state='normal' if ri_ok else 'disabled')
+        if not ri_ok:
+            self.ri_on.set(False)
+            self.ri_note.config(text='Rotational idle is not available for this calibration: it needs the per-cylinder '
+                                     'COP coil-scheduler addresses (coil_sched / coil_lit).')
+        else:
+            self.ri_note.config(text=self.ri_note_default)
         tc_ok = core.tc_available(A)
         if not core.TC_ON:                                  # withdrawn: only offer to remove it from a file that has it
             self.tc_chk.config(state='normal' if st['tc'] else 'disabled')
@@ -832,6 +869,21 @@ class App(tk.Tk):
                     raise ValueError('sport mode needs the TCS byte in the addresses box (find it with the TCS button step in tab 1)')
                 if tcs: ov.update(tcs)
             tc = False if (not core.TC_ON and self.tc_rm.get()) else None
+            ri = None
+            if self.ri_on.get():
+                try:
+                    ri = {k: float(v.get()) for k, v in self.ri_vars.items()}
+                except ValueError:
+                    raise ValueError('the rotational-idle settings must be numbers')
+                labels = dict(TARGET='Target RPM', AIRPED='Air %', PERIOD='Period', NCUT='Cuts per period', MAXT='Max time')
+                for k, val in ri.items():
+                    lo, hi = core.RI.LIMITS[k]
+                    if not lo <= val <= hi:
+                        raise ValueError(f'rotational idle: {labels[k]} must be {lo:g}-{hi:g} (got {val:g})')
+                ri['EN'] = 1.0 if self.ri_en.get() else 0.0
+                if self.ri_en.get() and not tcs:
+                    raise ValueError('rotational idle needs the TCS byte in the addresses box (find it with the TCS button step in tab 1)')
+                if tcs: ri.update(tcs)
             if core.TC_ON and self.tc_on.get():
                 try:
                     tc = {k: float(v.get()) for k, v in self.tc_vars.items()}
@@ -845,15 +897,16 @@ class App(tk.Tk):
                 tc['EN'] = 1.0 if self.tc_en.get() else 0.0
                 if core.TC.tq_sites(A): tc['TQEN'] = 1.0 if self.tc_tq.get() else 0.0
             ob = True if self.ob_on.get() else None
-            if ig is None and rv is None and ov is None and tc is None and ob is None:
+            if ig is None and rv is None and ov is None and ri is None and tc is None and ob is None:
                 messagebox.showinfo(APP, 'Tick at least one patch.'); return
             rom = bytearray(self.rom)
-            notes = core.patch(rom, A, ig, rv, ov, tc, ob)
+            notes = core.patch(rom, A, ig, rv, ov, tc, rotidle=ri, obd=ob)
         except Exception as e:
             messagebox.showerror(APP, f'Could not patch this file:\n\n{e}'); return
         st = core.state(rom, A)
         tests = (['igncut_emu.py'] if ig is not None or st['igncut'] else []) + \
                 (['revemu.py'] if st['revmatch'] else []) + (['overrun_emu.py'] if st['overrun'] else []) + \
+                (['rotidle_emu.py'] if st['rotidle'] else []) + \
                 (['tc_emu.py'] if st['tc'] else []) + (['obdpid_emu.py'] if st['obdpid'] else [])
         self.log_to(self.log1, f'Addresses: clutch 0x{A["clutch"]:08X}, brake 0x{A["brake"]:08X}'
                                + (f', TCS 0x{tcs["TCSA"]:08X} (mask {tcs["TCSM"]:02X}, off {tcs["TCSV"]:02X})' if tcs else '') + '.')
@@ -934,8 +987,8 @@ class App(tk.Tk):
         self.btn_confirm = ttk.Button(g, text='Use these addresses', command=self.save_switches, state='disabled')
         self.btn_confirm.grid(row=2, column=3, columnspan=2, sticky='e', **PAD)
         self.found_lbl = ttk.Label(g, text='', wraplength=px(840)); self.found_lbl.grid(row=3, column=0, columnspan=5, sticky='w', **PAD)
-        # TCS button (optional): for the overrun sport mode
-        k = ttk.LabelFrame(t, text='Optional - TCS button, for the overrun "sport mode"'); k.pack(fill='x', padx=px(8), pady=px(6))
+        # TCS button (optional): overrun sport mode + rotational idle
+        k = ttk.LabelFrame(t, text='Optional - TCS button, for overrun "sport mode" and rotational idle'); k.pack(fill='x', padx=px(8), pady=px(6))
         tcs_help = ttk.Label(k, text='Ignition ON, engine OFF, parked. Capture with TCS on (normal), then press '
                                      'the DSC button ONCE (TCS OFF light on) and capture again. Keep switching back and forth: '
                                      'at least 3 captures of each, alternating. More captures make it surer.', wraplength=px(840))
@@ -1229,13 +1282,13 @@ class App(tk.Tk):
         if not self.tcs_found or not self.ecu_cal: return
         _, a, _, _, _, mask, val = self.tcs_found
         if not messagebox.askokcancel(APP, f'Use this for {self.ecu_cal}?\n\nTCS byte 0x{a:08X}: TCS off when (byte & 0x{mask:02X}) '
-                                           f'= 0x{val:02X}\n\nNC Patcher remembers it; the overrun "sport mode" option in tab 2 uses it.'):
+                                           f'= 0x{val:02X}\n\nNC Patcher remembers it; overrun "sport mode" and rotational idle in tab 2 use it.'):
             return
         core.remember_tcs(self.ecu_cal, a, mask, val)
         self.log_to(self.log3, f'Remembered for {self.ecu_cal}: TCS byte 0x{a:08X}, mask 0x{mask:02X}, off = 0x{val:02X}.')
         self.tcs_lbl.config(text=f'Remembered: TCS byte 0x{a:08X}. Now CHECK it: turn on Live values and press the DSC button a '
                                  'few times - TCS must show OFF exactly when the TCS OFF light is on. If it does not, capture '
-                                 'again. Then use the overrun "sport mode" option in tab 2.', foreground=T.OK)
+                                 'again. Then use overrun "sport mode" or rotational idle in tab 2.', foreground=T.OK)
         if self.rom_path and self.A and self.A['cal'].upper() == self.ecu_cal.upper():
             self.load_rom(self.rom_path)                             # the file already in tab 2 picks it up
 
