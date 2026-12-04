@@ -95,7 +95,23 @@ def check(name, cond, info=''):
 nxt = TC.next_target(rom, A)
 check('TC in the task slot (task literals -> 0xFE800)', TC.installed(rom, A),
       f'-> 0x{struct.unpack_from(">I", rom, A["task_literals"][0])[0]:05X}')
-check('TC calls rev-match or the factory pedal copy underneath', nxt in (A['pedal_copy'], TC.REVMATCH), f'NEXT 0x{nxt:05X}')
+# rotational idle air may sit between TC and rev-match / the factory copy
+_ri = None
+try:
+    import importlib.util as _iu
+    _s = _iu.spec_from_file_location('build_rotidle', os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts', 'build_rotidle.py'))
+    _ri = _iu.module_from_spec(_s); _s.loader.exec_module(_ri)
+except Exception:
+    pass
+_ri_entry = _ri.assemble_task(A)[1] if _ri and _ri.air_available(A) else None
+_under_ok = {A['pedal_copy'], TC.REVMATCH}
+if _ri_entry is not None:
+    _under_ok.add(_ri_entry)
+check('TC calls rev-match, rotational-idle air, or the factory pedal copy underneath', nxt in _under_ok, f'NEXT 0x{nxt:05X}')
+if nxt == _ri_entry:
+    _air_next = struct.unpack_from('>I', rom, _ri.TASK_NEXT)[0]
+    check('air task under TC calls rev-match or the factory pedal copy', _air_next in (A['pedal_copy'], TC.REVMATCH),
+          f'AIR_NEXT 0x{_air_next:05X}')
 SPL = AD.spark_info(A)['term_lit']; IGR = IG.assemble(A)[2]
 check('TC code is this version (scaled intervention, table layout 3) and the timing hook is in front of the ignition cut',
       bytes(rom[TC.SPK:TC.SPK + len(TC.assemble_spark(A)[0])]) == TC.assemble_spark(A)[0] and struct.unpack_from('>I', rom, SPL)[0] == TC.SPK
@@ -105,10 +121,20 @@ check('ignition cut installed (TC cuts spark through it)', bytes(rom[A['dwell_si
 c = bytearray(rom); TC.install(c, A=A); check('reinstalling TC changes nothing (settings kept)', c == rom)
 if DUAL:
     nxt2 = struct.unpack_from('>I', rom, TC.NEXT2)[0]
-    check('two-path: second task list -> TC second entry, which calls the second copy or rev-match second entry',
-          all(struct.unpack_from('>I', rom, x)[0] == TC.ENTRY2 for x in A['task_literals2']) and nxt2 in (A['pedal_copy2'], TC.REVMATCH2)
-          and (nxt2 == TC.REVMATCH2) == (nxt == TC.REVMATCH) and bytes(rom[TC.ENTRY2:TC.ENTRY2 + len(TC.assemble2(A))]) == TC.assemble2(A),
+    _under2 = {A['pedal_copy2'], TC.REVMATCH2}
+    _ri_entry2 = _ri.assemble_task(A)[2] if _ri and _ri.air_available(A) else None
+    if _ri_entry2 is not None:
+        _under2.add(_ri_entry2)
+    check('two-path: second task list -> TC second entry, which calls the second copy, air, or rev-match second entry',
+          all(struct.unpack_from('>I', rom, x)[0] == TC.ENTRY2 for x in A['task_literals2']) and nxt2 in _under2
+          and (nxt2 == TC.REVMATCH2) == (nxt == TC.REVMATCH)
+          and (_ri_entry2 is None or (nxt2 == _ri_entry2) == (nxt == _ri_entry))
+          and bytes(rom[TC.ENTRY2:TC.ENTRY2 + len(TC.assemble2(A))]) == TC.assemble2(A),
           f'NEXT2 0x{nxt2:05X}')
+    if nxt2 == _ri_entry2:
+        _air_next2 = struct.unpack_from('>I', rom, _ri.TASK_NEXT2)[0]
+        check('two-path: air task under TC second entry calls rev-match2 or second copy',
+              _air_next2 in (A['pedal_copy2'], TC.REVMATCH2), f'AIR_NEXT2 0x{_air_next2:05X}')
 c = bytearray(rom); TC.remove(c, A); t = struct.unpack_from('>I', c, A['task_literals'][0])[0]
 check('removing TC puts the slot back to what ran underneath', t == nxt and all(b == 0xFF for b in c[TC.CODE:TC.CODE_END])
       and all(b == 0xFF for b in c[TC.TBL_START:TC.TBL_END]) and all(b == 0xFF for b in c[TC.SPK:TC.SPK_END])

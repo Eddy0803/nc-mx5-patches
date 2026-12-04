@@ -14,7 +14,8 @@ The same coil hook also services traction-control spark cuts: TC queues a
 pending cut (FFFFAC4E); each firing that consumes one skips that cylinder and
 walks the firing order — TC no longer shortens the shared dwell via AC4B.
 
-Flash: coil 0xFF400-0xFF57F, tables 0xFF580-0xFF5BF, air/gates task 0xFD200-0xFD3FF.
+Flash: coil 0xFF400-0xFF57F, tables 0xFF580-0xFF5BF, air/gates task 0xFC900-0xFCAFF
+(after romdrop's region; FD200-FD3FF is rev-match clutch-slip protection).
 RAM: FFFFACE8+. Status: emulator-tested. Not yet tested on a car.
 """
 import struct, sys, os, importlib.util
@@ -31,16 +32,19 @@ SA, AD, OV = (_load(n) for n in ('sh_asm', 'addrs', 'build_overrun'))
 Asm = SA.Asm
 
 COIL, COIL_END = 0xFF400, 0xFF580
-# air + TCS gates: larger free block (TC torque uses FD0F0+; FD020 gap is only 0xD0)
-TASK, TASK_END = 0xFD200, 0xFD400
+# air + TCS gates: after romdrop (ends ~0xFC843). FD200-FD3FF is rev-match clutch-slip;
+# FD0F0-FD1FF is TC torque-limit prototype; FD020 gap is only 0xD0 (too small for this task).
+TASK, TASK_END = 0xFC900, 0xFCB00
 TBL_START, TBL_END = 0xFF580, 0xFF5C0
 COIL_NEXT = 0xFF5A8
-VER_ADDR, VERSION = 0xFF5AC, 4
+VER_ADDR, VERSION = 0xFF5AC, 5          # v5: air task at FC900 (was FD200 in v4)
 TASK_NEXT, TASK_NEXT2 = 0xFF5B4, 0xFF5B8
 CODE, NEXT = COIL, COIL_NEXT
 # traction control (build_tc) may sit in front of our air task in the same slot
 TC_CODE, TC_NEXT = 0xFE800, 0xFE3BC
 TC_ENTRY2, TC_NEXT2 = 0xFE9C0, 0xFE9FC
+LEGACY_AIR = (0xFD200, 0xFD400)         # v4 air/gates (clashes with clutch-slip; cleared on upgrade)
+LEGACY_AIR_V3 = (0xFD020, 0xFD0F0)
 
 LFJ1EE_COIL_SCHED, LFJ1EE_COIL_LIT, LFJ1EE_COIL_TABLE = 0x9DD0, 0x1A7C0, 0x10CDC
 
@@ -270,13 +274,18 @@ def assemble_task(A=None):
 
 def installed(rom):
     """User rotational idle is installed (tables written). TC's coil-only trampoline leaves tables erased."""
-    return (rom[VER_ADDR] == VERSION and not all(b == 0xFF for b in rom[COIL:COIL + 4])
+    return (rom[VER_ADDR] in (3, 4, 5) and not all(b == 0xFF for b in rom[COIL:COIL + 4])
             and not all(b == 0xFF for b in rom[TBL['EN']:TBL['EN'] + 4]))
 
 
 def coil_hook_present(rom):
     """coil trampoline installed (rotidle v3+ or TC-ensured), even if EN=0."""
-    return rom[VER_ADDR] in (3, 4) and not all(b == 0xFF for b in rom[COIL:COIL + 4])
+    return rom[VER_ADDR] in (3, 4, 5) and not all(b == 0xFF for b in rom[COIL:COIL + 4])
+
+
+def _legacy_air_code(rom, start):
+    """True if start looks like our air-task prologue (sts.l PR), not clutch-slip float tables."""
+    return rom[start:start + 2] == b'\x4F\x22'
 
 
 def read_tables(rom):
@@ -334,19 +343,20 @@ def install(rom, table_values=None, keep_tables=True, A=None):
     fact, coil_lit = coil_addrs(A)
     assert fact and coil_lit, 'rotational idle needs coil_sched / coil_lit'
 
+    prior = rom[VER_ADDR]
     cur = struct.unpack_from('>I', rom, coil_lit)[0]
-    had = cur == COIL or rom[VER_ADDR] in (2, 3, 4)
+    had = cur == COIL or prior in (2, 3, 4, 5)
     if cur == COIL:
         nxt = struct.unpack_from('>I', rom, COIL_NEXT)[0]
-        assert nxt == fact or rom[VER_ADDR] in (3, 4), f'COIL_NEXT 0x{nxt:05X} != factory 0x{fact:05X}'
+        assert nxt == fact or prior in (3, 4, 5), f'COIL_NEXT 0x{nxt:05X} != factory 0x{fact:05X}'
         notes = ['rotational idle already installed: code refreshed, settings kept']
         had = True
-    elif rom[VER_ADDR] == 2:
+    elif prior == 2:
         dw_lit = AD.dwell_info(A)['dwell_lit']
         if struct.unpack_from('>I', rom, dw_lit)[0] == 0xFF400:
             rom[dw_lit:dw_lit + 4] = rom[0xFF5A8:0xFF5AC]
         rom[COIL:TBL_END] = b'\xFF' * (TBL_END - COIL)
-        notes = ['upgraded rotational idle to TCS-hold COP hook (v4)']
+        notes = ['upgraded rotational idle to TCS-hold COP hook (v5)']
         nxt = fact
         had = False
     else:
@@ -359,25 +369,31 @@ def install(rom, table_values=None, keep_tables=True, A=None):
     want_air = air_available(A)
     task_nxt = task_nxt2 = None
     via_tc = False
+    # v4 air lived at FD200 (same block as rev-match clutch-slip); recognise its entry points
+    legacy_v4_entry, legacy_v4_entry2 = LEGACY_AIR[0], LEGACY_AIR[0] + 0xE
     if want_air:
         if not had:
-            assert all(b == 0xFF for b in rom[TASK:TASK_END]) or rom[VER_ADDR] in (3, 4), \
-                'air-task area 0xFD200 not empty'
-        # v3 lived at FD020; clear that slot on upgrade so it cannot run twice
-        if rom[VER_ADDR] == 3 and not all(b == 0xFF for b in rom[0xFD020:0xFD0F0]):
-            rom[0xFD020:0xFD0F0] = b'\xFF' * (0xFD0F0 - 0xFD020)
+            assert all(b == 0xFF for b in rom[TASK:TASK_END]) or prior in (3, 4, 5), \
+                f'air-task area 0x{TASK:05X} not empty'
+        # clear superseded air slots so they cannot run twice (never wipe clutch-slip floats at FD200)
+        if prior == 3 and not all(b == 0xFF for b in rom[LEGACY_AIR_V3[0]:LEGACY_AIR_V3[1]]):
+            rom[LEGACY_AIR_V3[0]:LEGACY_AIR_V3[1]] = b'\xFF' * (LEGACY_AIR_V3[1] - LEGACY_AIR_V3[0])
             notes.append('cleared legacy air task at 0xFD020')
+        if prior == 4 and _legacy_air_code(rom, LEGACY_AIR[0]):
+            rom[LEGACY_AIR[0]:LEGACY_AIR[1]] = b'\xFF' * (LEGACY_AIR[1] - LEGACY_AIR[0])
+            notes.append('moved air task off 0xFD200 (clutch-slip region) to 0xFC900')
         hooks = list(A['task_literals'])
         targets = {struct.unpack_from('>I', rom, lit)[0] for lit in hooks}
         assert len(targets) == 1, 'task literals disagree'
         tcur = targets.pop()
         _, entry, entry2 = assemble_task(A)
+        our_entries = (entry, legacy_v4_entry)
         via_tc = tcur == TC_CODE
         if via_tc:
             # TC already owns the slot: we go into its NEXT (what it called before)
             prev = struct.unpack_from('>I', rom, TC_NEXT)[0]
-            task_nxt = struct.unpack_from('>I', rom, TASK_NEXT)[0] if prev == entry else prev
-        elif had and tcur == entry:
+            task_nxt = struct.unpack_from('>I', rom, TASK_NEXT)[0] if prev in our_entries else prev
+        elif had and tcur in our_entries:
             task_nxt = struct.unpack_from('>I', rom, TASK_NEXT)[0]
         else:
             task_nxt = tcur
@@ -386,11 +402,12 @@ def install(rom, table_values=None, keep_tables=True, A=None):
             assert len(t2) == 1
             t2 = t2.pop()
             assert (t2 == TC_ENTRY2) == via_tc, 'TC is only in one of the two task lists'
+            our2 = (entry2, legacy_v4_entry2)
             if via_tc:
                 prev2 = struct.unpack_from('>I', rom, TC_NEXT2)[0]
-                task_nxt2 = struct.unpack_from('>I', rom, TASK_NEXT2)[0] if prev2 == entry2 else prev2
+                task_nxt2 = struct.unpack_from('>I', rom, TASK_NEXT2)[0] if prev2 in our2 else prev2
             else:
-                task_nxt2 = struct.unpack_from('>I', rom, TASK_NEXT2)[0] if (had and t2 == entry2) else t2
+                task_nxt2 = struct.unpack_from('>I', rom, TASK_NEXT2)[0] if (had and t2 in our2) else t2
         notes.append('air bump on while TCS button held' + (' (under TC)' if via_tc else ''))
     else:
         notes.append('air bump unavailable — spark cuts only')
@@ -404,17 +421,17 @@ def install(rom, table_values=None, keep_tables=True, A=None):
                 if v == v and LIMITS[k][0] <= v <= LIMITS[k][1]:
                     vals[k] = v
             # v3 MINRPM -> TARGET
-            if rom[VER_ADDR] == 3:
+            if prior == 3:
                 old = struct.unpack_from('>f', rom, 0xFF58C)[0]
                 if old == old and 800 <= old <= 2000:
                     vals['TARGET'] = old
         except Exception:
             pass
-        if rom[VER_ADDR] != VERSION:
+        if prior != VERSION:
             for k in ('TARGET', 'AIRPED', 'MAXT'):
                 if k not in (table_values or {}):
                     vals[k] = DEFAULTS[k]
-            notes.append('v4 defaults applied where settings changed (TARGET 1250, hold TCS)')
+            notes.append('v5 defaults applied where settings changed (TARGET 1250, hold TCS)')
     vals.update({k: v for k, v in (table_values or {}).items() if k in FLOATS})
     # map legacy CLI names
     if table_values:
@@ -479,26 +496,31 @@ def remove(rom, A=None):
     cur = struct.unpack_from('>I', rom, coil_lit)[0]
     if struct.unpack_from('>I', rom, AD.dwell_info(A)['dwell_lit'])[0] == 0xFF400 and rom[VER_ADDR] == 2:
         rom[AD.dwell_info(A)['dwell_lit']:AD.dwell_info(A)['dwell_lit'] + 4] = rom[0xFF5A8:0xFF5AC]
-    if cur != COIL and rom[VER_ADDR] not in (2, 3, 4):
+    if cur != COIL and rom[VER_ADDR] not in (2, 3, 4, 5):
         return False
     tc_here = bool(A.get('task_literals')) and struct.unpack_from('>I', rom, A['task_literals'][0])[0] == TC_CODE
+    legacy_v4_entry, legacy_v4_entry2 = LEGACY_AIR[0], LEGACY_AIR[0] + 0xE
     if air_available(A):
         _, entry, entry2 = assemble_task(A)
+        our_entries = (entry, legacy_v4_entry)
+        our2 = (entry2, legacy_v4_entry2)
         tcur = struct.unpack_from('>I', rom, A['task_literals'][0])[0]
-        if tcur == entry:
+        if tcur in our_entries:
             nxt = struct.unpack_from('>I', rom, TASK_NEXT)[0]
             for lit in A['task_literals']:
                 rom[lit:lit + 4] = struct.pack('>I', nxt)
-            if dual(A) and struct.unpack_from('>I', rom, A['task_literals2'][0])[0] == entry2:
+            if dual(A) and struct.unpack_from('>I', rom, A['task_literals2'][0])[0] in our2:
                 nxt2 = struct.unpack_from('>I', rom, TASK_NEXT2)[0]
                 for lit in A['task_literals2']:
                     rom[lit:lit + 4] = struct.pack('>I', nxt2)
-        elif tcur == TC_CODE and struct.unpack_from('>I', rom, TC_NEXT)[0] == entry:
+        elif tcur == TC_CODE and struct.unpack_from('>I', rom, TC_NEXT)[0] in our_entries:
             # TC sits in front: put whatever we called back into its NEXT
             rom[TC_NEXT:TC_NEXT + 4] = struct.pack('>I', struct.unpack_from('>I', rom, TASK_NEXT)[0])
-            if dual(A) and struct.unpack_from('>I', rom, TC_NEXT2)[0] == entry2:
+            if dual(A) and struct.unpack_from('>I', rom, TC_NEXT2)[0] in our2:
                 rom[TC_NEXT2:TC_NEXT2 + 4] = struct.pack('>I', struct.unpack_from('>I', rom, TASK_NEXT2)[0])
     rom[TASK:TASK_END] = b'\xFF' * (TASK_END - TASK)
+    if _legacy_air_code(rom, LEGACY_AIR[0]):
+        rom[LEGACY_AIR[0]:LEGACY_AIR[1]] = b'\xFF' * (LEGACY_AIR[1] - LEGACY_AIR[0])
     if tc_here:
         # TC still needs the COP trampoline for rotating spark cuts — leave it, Enable off
         write_tables(rom, dict(DEFAULTS))

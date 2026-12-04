@@ -24,7 +24,7 @@ The shared dwell routine at `0x50CFA` only writes **one** dwell time for all coi
 The same coil hook also services **traction-control** spark cuts: TC queues a pending count at `FFFFAC4E`; each consumed pending skips that firing’s cylinder and walks the firing order.
 
 ### Air bump
-When the calibration has a pedal-copy task slot (same as rev-match / TC), a second hook at `0xFD200` raises the engine-side pedal to **Air Pedal %** while the button is held — more air than a stock idle at Target RPM. Hard-capped at 12% in code. **Max Time** stops air+cuts after N seconds (hard-capped at 30 s) until you release the button / blip / brake / move (lockout clears when gates fail).
+When the calibration has a pedal-copy task slot (same as rev-match / TC), a second hook at `0xFC900` raises the engine-side pedal to **Air Pedal %** while the button is held — more air than a stock idle at Target RPM. Hard-capped at 12% in code. **Max Time** stops air+cuts after N seconds (hard-capped at 30 s) until you release the button / blip / brake / move (lockout clears when gates fail). (`0xFD200`–`0xFD3FF` is rev-match clutch-slip protection.)
 
 ## Install
 
@@ -59,7 +59,7 @@ Needs `coil_sched` / `coil_lit` in the address set (built in for LFJ1EE), and th
 
 ## Flash / RAM
 - Coil hook `0xFF400`–`0xFF57F`, tables `0xFF580`–`0xFF5BF`
-- Air/gates task `0xFD200`–`0xFD3FF` (when available)
+- Air/gates task `0xFC900`–`0xFCAFF` (when available)
 - `FF5A8` = pointer to the factory coil scheduler
 - RAM `FFFFACE8`: counter, cutting, engaged, lockout, engage-calls, last cut cylinder
 - TC pending cuts `FFFFAC4E` (written by TC, consumed here)

@@ -18,9 +18,13 @@
   "pedal_out": "0xFFFF6CB8",
   "clutch": "0xFFFF7118",
   "brake": "0xFFFF7106",
-  "pedal_copy": null,
-  "pedal_copy_orig": null,
-  "task_literals": [],
+  "pedal_copy": "0x38E98",
+  "pedal_copy_orig": "4F22D135631023388D0D0009D433D326430B0009600C20088F050009D330F338D230A004F23AD130D02EF318F03A4F26000B0009",
+  "task_literals": [
+    "0x121B4",
+    "0x13BB0"
+  ],
+  "pedal_override": "0xBACA6",
   "gears": [
     122.3,
     72.2,
@@ -38,7 +42,7 @@
   "dfco_routine": "0x46160",
   "dfco_lit": "0x13F20",
   "verified_on_car": false,
-  "tc_ok": false,
+  "tc_ok": true,
   "coil_sched": "0x9F04",
   "coil_lit": "0x1AED0",
   "coil_table": "0x11378"

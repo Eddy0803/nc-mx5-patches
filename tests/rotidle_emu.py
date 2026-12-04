@@ -1,4 +1,4 @@
-"""Emulate rotational idle v4: TCS-button hold, target RPM air+cuts, TC pending COP cuts.
+"""Emulate rotational idle v5: TCS-button hold, target RPM air+cuts, TC pending COP cuts.
 
 usage: python rotidle_emu.py
 """

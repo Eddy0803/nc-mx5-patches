@@ -40,7 +40,8 @@ SITE_KEYS = {'spark_site': 0x4DAE8, 'crosscheck_load': 0xB5FF0, 'fuelcut_load': 
 WINDOWS = [(16, 16), (12, 12), (8, 12), (12, 8), (8, 8), (6, 6), (4, 8), (8, 4), (4, 4),
            (0, 16), (0, 12), (0, 8), (16, 1), (12, 1), (8, 1)]          # centred, then starting / ending at the site
 MIN_SHARE, MIN_AGREE = 0.75, 2
-PATCH_AREAS = [(0xFD000, 0xFD020), (0xFD200, 0xFD400), (0xFE000, 0xFE300), (0xFE300, 0xFE800)]   # FD000: rev-match gearing (0.9.55)
+PATCH_AREAS = [(0xFC900, 0xFCB00), (0xFD000, 0xFD020), (0xFD200, 0xFD400), (0xFE000, 0xFE300), (0xFE300, 0xFE800)]
+# FC900: rotational-idle air/gates; FD000: rev-match gearing (0.9.55); FD200: clutch-slip
 
 
 # ---------------------------------------------------------------- masked pattern search
@@ -156,18 +157,37 @@ OVERRIDE_SHAPE = [(0x4F22, 0xFFFF), (0xD100, 0xFF00), (0x6310, 0xFFFF), (0x2338,
                   (0x8F05, 0xFFFF), (0x0009, 0xFFFF), (0xD300, 0xFF00), (0xD200, 0xFF00), (0xF338, 0xFFFF), (0xA004, 0xFFFF),
                   (0xF23A, 0xFFFF), (0xD100, 0xFF00), (0xF318, 0xFFFF), (0xD000, 0xFF00), (0xF03A, 0xFFFF), (0x4F26, 0xFFFF),
                   (0x000B, 0xFFFF), (0x0009, 0xFFFF)]
+# L843EB/EC, LF9HED, LF9JED: same override, but the const is fmov'd before the dest pointer is loaded, and on the
+# plain-copy path dest is loaded before the src fmov (still 26 words; dest/src literals at different indices).
+OVERRIDE_SHAPE_ALT = [(0x4F22, 0xFFFF), (0xD100, 0xFF00), (0x6310, 0xFFFF), (0x2338, 0xFFFF), (0x8D0D, 0xFFFF), (0x0009, 0xFFFF),
+                      (0xD400, 0xFF00), (0xD300, 0xFF00), (0x430B, 0xFFFF), (0x0009, 0xFFFF), (0x600C, 0xFFFF), (0x2008, 0xFFFF),
+                      (0x8F05, 0xFFFF), (0x0009, 0xFFFF), (0xD300, 0xFF00), (0xF008, 0xF00F), (0xD200, 0xFF00), (0xA004, 0xFFFF),
+                      (0xF23A, 0xFFFF), (0xD100, 0xFF00), (0xD000, 0xFF00), (0xF008, 0xF00F), (0xF00A, 0xF00F), (0x4F26, 0xFFFF),
+                      (0x000B, 0xFFFF), (0x0009, 0xFFFF)]
+# (shape, n_words, (ovr, sw, const, d1, src, d2) literal indices)
+OVERRIDE_VARIANTS = (
+    (OVERRIDE_SHAPE, len(OVERRIDE_SHAPE), (1, 6, 14, 15, 19, 21)),
+    (OVERRIDE_SHAPE_ALT, len(OVERRIDE_SHAPE_ALT), (1, 6, 14, 16, 19, 20)),
+)
 
 
 def find_pedal_override(tgt, pout):
     """pedal-copy routines with the factory override -> [(pc, source, override_byte_addr)]"""
     found, i = [], tgt.find(b'\x4F\x22')
     while i >= 0:
-        if i % 2 == 0 and i + 2 * len(OVERRIDE_SHAPE) <= len(tgt) and \
-                all(u16(tgt, i + 2 * k) & m == v for k, (v, m) in enumerate(OVERRIDE_SHAPE)):
-            L = lambda k: lit_of(tgt, i + 2 * k)[1]
-            ovr, sw, const, d1, src, d2 = L(1), L(6), L(14), L(15), L(19), L(21)
-            if d1 == d2 == pout and src >> 16 == 0xFFFF and sw >> 16 == 0xFFFF and ovr < 0x100000 and const < 0x100000:
-                found.append((i, src, ovr))
+        if i % 2 == 0:
+            for shape, n, idx in OVERRIDE_VARIANTS:
+                if i + 2 * n > len(tgt):
+                    continue
+                if not all(u16(tgt, i + 2 * k) & m == v for k, (v, m) in enumerate(shape)):
+                    continue
+                L = lambda k: lit_of(tgt, i + 2 * k)[1]
+                ovr, sw, const, d1, src, d2 = (L(k) for k in idx)
+                if None in (ovr, sw, const, d1, src, d2):
+                    continue
+                if d1 == d2 == pout and src >> 16 == 0xFFFF and sw >> 16 == 0xFFFF and ovr < 0x100000 and const < 0x100000:
+                    found.append((i, src, ovr))
+                break
         i = tgt.find(b'\x4F\x22', i + 1)
     return found
 

@@ -6,8 +6,7 @@ NC Patcher includes ready-made ports for **85 manual-gearbox calibrations**: dro
 
 | Patches | Calibrations |
 |---|---|
-| Ignition cut + rev-match + overrun + traction control + rotational idle | 81 (29 of them two-path, see below) |
-| Ignition cut + overrun + rotational idle (COP cuts only; no rev-match / TC / air bump) | 4 (L843EB/EC, LF9HED, LF9JED) |
+| Ignition cut + rev-match + overrun + traction control + rotational idle | 85 (29 of them two-path, see below) |
 | None: automatic gearbox | 28 |
 
 Rotational idle and TC spark cuts need the per-cylinder COP coil-charge hook (`coil_sched` / `coil_lit`). Those addresses are ported for every manual calibration that has a stock ROM on [romdroptuning.net](https://romdroptuning.net/) (76 of 85). The other 9 manuals keep the same other patches; rotational idle / TC COP cuts stay unavailable until their stock ROM is ported the same way.
@@ -20,8 +19,8 @@ Rotational idle and TC spark cuts need the per-cylinder COP coil-charge hook (`c
 | L831EE | 5-speed manual | yes | yes | yes | yes | ported when ROM available |
 | L831EF | 5-speed manual | yes | yes | yes | yes | ported when ROM available |
 | L831EG | 5-speed manual | yes | yes | yes | yes | ported when ROM available |
-| L843EB | 5-speed manual | yes | no | yes | no | COP only |
-| L843EC | 5-speed manual | yes | no | yes | no | COP only |
+| L843EB | 5-speed manual | yes | yes | yes | yes | yes |
+| L843EC | 5-speed manual | yes | yes | yes | yes | yes |
 | L862ED | 5-speed manual | yes | yes (two-path) | yes | yes | yes |
 | LF4XED | 6-speed manual | yes | yes | yes | yes | yes |
 | LF4XEE | 6-speed manual | yes | yes | yes | yes | yes |
@@ -32,9 +31,9 @@ Rotational idle and TC spark cuts need the per-cylinder COP coil-charge hook (`c
 | LF5DEG | 5-speed manual | yes | yes | yes | ported when ROM available | ported when ROM available |
 | LF6JE0 | 6-speed manual | yes | yes | yes | yes | yes |
 | LF8HED | 6-speed manual | yes | yes | yes | yes | yes |
-| LF9HED | 6-speed manual | yes | no | yes | COP only | COP only |
+| LF9HED | 6-speed manual | yes | yes | yes | yes | yes |
 | LF9HEE | 6-speed manual | yes | yes (two-path) | yes | yes | yes |
-| LF9JED | 5-speed manual | yes | no | yes | COP only | COP only |
+| LF9JED | 5-speed manual | yes | yes | yes | yes | yes |
 | LF9RED | 6-speed manual | yes | yes (two-path) | yes | yes | yes |
 | LF9SED | 5-speed manual | yes | yes (two-path) | yes | yes | yes |
 | LF9VEB | 6-speed manual | yes | yes | yes | yes | yes |
@@ -108,11 +107,11 @@ Rev-match works by taking over the routine that copies the accelerator pedal to 
 
 **Two-path software (29 calibrations, marked "two-path"; from 0.9.32):** the engine-side pedal is written by two copy routines, one per task list. One copies the pedal stage; the other copies a processed version of it made by extra routines in this newer software. Rev-match and traction control take over both, with a second entry point each (see [rev-match.md](rev-match.md#how-its-built)). Every emulator test passes through both entries on all 29. **This layout isn't proven on a car yet.**
 
-**Not supported (4: L843EB, L843EC, LF9HED, LF9JED):** no routine of the LFJ1EE shape writes the engine-side pedal, so `port.py` refuses to build rev-match there rather than guess. Ignition cut, launch control, flat shift and overrun crackle are unaffected.
+**Factory pedal override, alt shape (4: L843EB, L843EC, LF9HED, LF9JED):** these write the engine-side pedal from a factory override routine whose instruction order differs from the LF9WEB shape `port.py` originally matched. The alt shape is recognised now (override byte `0xBACA6`, currently 0 on all four stock ROMs), so rev-match, traction control and rotational-idle air bump install like the other manuals.
 
-**Traction control** runs from the same task slots as rev-match, so it's available on exactly the same 81 calibrations. On all 81, its RAM (`AC40`–`AC4E`) is free and `tc_emu.py` passes. Spark cuts use the COP coil hook (same as rotational idle).
+**Traction control** runs from the same task slots as rev-match, so it's available on exactly the same 85 calibrations. On all 85, its RAM (`AC40`–`AC4E`) is free and `tc_emu.py` passes. Spark cuts use the COP coil hook (same as rotational idle).
 
-**Rotational idle** (hold DSC/TCS) is available on every manual calibration with a ported `coil_sched` / `coil_lit` (76 verified against [romdroptuning.net](https://romdroptuning.net/) OEM ROMs). The 4 without rev-match get COP spark cuts only (no air bump).
+**Rotational idle** (hold DSC/TCS) is available on every manual calibration with a ported `coil_sched` / `coil_lit` (76 verified against [romdroptuning.net](https://romdroptuning.net/) OEM ROMs), including air bump on all 85 manuals that have a pedal-copy task slot.
 
 ## Automatic gearboxes (not supported)
 
