@@ -7,7 +7,7 @@ It compares each **rear** wheel with the **front** wheel on the same side. The f
 
 **Where the wheel speeds come from:** the ABS unit sends all four wheel speeds to the ECU over CAN (message `0x4B0`: front left, front right, rear left, rear right, each km/h × 100 + 10000). The factory software copies all four into RAM but only uses the rears; TC reads all four there. This was checked in the code of all 113 NC stock ROMs. NC Patcher shows the four speeds live (tab 1), so you can check them on your car first.
 
-**It needs the [ignition cut](ignition-cut.md).** Dropped sparks go through the ignition cut's shared cut check, and TC's timing hook sits in front of the ignition cut's retard. Without it NC Patcher and the installer refuse to install TC.
+**It needs the [ignition cut](ignition-cut.md)** for the timing-retard stage (TC's timing hook sits in front of the ignition cut's retard). **Dropped sparks** skip individual COP coil charges through the [rotational idle](rotational-idle.md) coil hook (pending count at `FFFFAC4E`), walking the firing order the same way rotational idle does — not the shared dwell. That hook is shared with ignition-cut hard cuts (Enable + latch `FFFFAC58`). Installing TC or the ignition cut installs the coil trampoline if it is missing. Without the ignition cut, NC Patcher and the installer refuse to install TC.
 
 It works alongside every other patch, in any install order, and alongside romdrop (it uses none of romdrop's RAM).
 
@@ -87,7 +87,7 @@ By default the throttle stage scales the engine-side pedal value. With **Throttl
 - **The slip settles above the target (never quite reined in):** raise **Ki** a little (e.g. 0.2). **It oscillates / hunts:** lower **Ki** and/or **Kd**.
 - **The power comes back too slowly:** that is mostly **Kd**'s job now (raise it); the closed loop already releases within a call or two of grip returning.
 - **Different-size front and rear tyres** (staggered wheels) change the "no slip" reading: a smaller rear tyre turns faster all the time. Check the live slip driving straight and raise Slip Allowed km/h past it.
-- **The dropped sparks** use the ignition cut's Dwell table (and its Retard on those calls).
+- **The dropped sparks** skip the next COP coil charge(s) via pending `FFFFAC4E` (rotating across cylinders). Timing retard still uses the ignition cut's retard path.
 
 ## Testing it on the car
 1. **Check the wheel speeds first:** NC Patcher tab 1, Live values. Driving straight, all four should match the speedo, and rear slip should sit near 0%.
@@ -115,10 +115,11 @@ By default the throttle stage scales the engine-side pedal value. With **Throttl
   python scripts/build_tc.py your.bin SLIPKMH=4 SLIPPCT=12    # change settings
   python scripts/build_tc.py your.bin remove                 # take it out again; writes "your - no tc.bin"
   ```
-- **RAM:** `FFFFAC40`–`AC57`, zero and unused by stock and romdrop code (checked in RAM dumps, and in every calibration's code by `tools/port.py`): `AC40` wheel-data signature, `AC44` unchanged-calls counter, `AC46` intervention length, `AC47` rest, `AC48` spark-cut counter, `AC49` intervention level, `AC4A` lockout, `AC4B` **TC cut flag (1 = drop this call's spark)**, read by the ignition cut, `AC4C` level for the timing hook, `AC50` PID integral term (f32), `AC54` previous error (f32). The two PID floats are cleared whenever TC is off, so no windup carries over.
+- **RAM:** `FFFFAC40`–`AC57`, zero and unused by stock and romdrop code (checked in RAM dumps, and in every calibration's code by `tools/port.py`): `AC40` wheel-data signature, `AC44` unchanged-calls counter, `AC46` intervention length, `AC47` rest, `AC48` spark-cut counter, `AC49` intervention level, `AC4A` lockout, `AC4B` **cut-queued this task (OBD live data)**, `AC4C` level for the timing hook, `AC4D` torque-limit armed (prototype), `AC4E` **pending COP cylinder cuts** (consumed by the rotational-idle coil hook, rotating across cylinders), `AC50` PID integral term (f32), `AC54` previous error (f32). The two PID floats are cleared whenever TC is off, so no windup carries over.
 - **Timing hook:** the ignition cut's spark-advance literal points to TC's `0xFEA00`, which runs the ignition cut's retard and then takes TC's timing pull off. Reinstalling the ignition cut leaves it there; removing TC points it back.
+- **COP coil hook:** `0xFF400` (shared with rotational idle). Each queued cut increments `AC4E`; the next firings skip that cylinder's coil charge and walk 1-3-4-2.
 - **Flash:** code `0xFE800`–`0xFE9FF` and `0xFEA00`–`0xFEBFF`, tables `0xFE380`–`0xFE3BF` (`FE39E` holds the table layout version, 4). Outside the ROM checksums.
-- **Calibrations:** available on the 81 calibrations with rev-match (same task slots; [calibrations.md](calibrations.md)). On the 29 two-path ones, the second task list calls TC's second entry `0xFE9C0`, which calls what that list ran before through `0xFE3B8`; both entries share the same state.
+- **Calibrations:** available on the 85 calibrations with rev-match (same task slots; [calibrations.md](calibrations.md)). On the 29 two-path ones, the second task list calls TC's second entry `0xFE9C0`, which calls what that list ran before through `0xFE3B8`; both entries share the same state.
 
 ## Upgrading from 0.9.42–0.9.43 (open-loop scaled intervention)
 Those versions set the intervention level straight from the instantaneous slip and gave it back at a fixed **Ease Off Rate**. Saving with 0.9.44 or later replaces that with the closed-loop **PID**: **all your settings are kept** (same addresses) — the **Full Intervention at Slip** and **Ease Off Rate** tables are gone, and the new **Kp / Ki / Kd** gains start at their defaults (1.0 / 0.1 / 0.5). Click **Show the new tables in NC Flash** again: it removes the two old tables and adds the three gains.

@@ -24,6 +24,12 @@ python scripts/build_tc.py "stock - igncut - revmatch - overrun.bin" EN=1
 ```
 See [traction-control.md](traction-control.md).
 
+**Rotational idle** (optional) has no `.patch` file: it hooks the per-cylinder COP coil-charge scheduler. Install with:
+```
+python scripts/build_rotidle.py stock.bin EN=1 AIRPED=6 MAXT=10
+```
+See [rotational-idle.md](rotational-idle.md).
+
 **To remove a patch,** run the same command on the patched file. It refuses if the ROM holds a different version of the patch, because removing it with the wrong file would corrupt the ROM.
 
 ## 3. Choose your settings

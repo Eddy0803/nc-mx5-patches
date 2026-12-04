@@ -46,6 +46,15 @@ spec = importlib.util.spec_from_file_location('addrs', os.path.join(here, 'addrs
 AD = importlib.util.module_from_spec(spec); spec.loader.exec_module(AD)
 Asm = SA.Asm
 
+
+def _load_ri():
+    """rotational idle (optional chain peer). Lazy to avoid an import cycle with build_rotidle."""
+    try:
+        s = importlib.util.spec_from_file_location('build_rotidle', os.path.join(here, 'build_rotidle.py'))
+        m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+    except Exception:
+        return None
+
 CODE = 0xFE400
 TBL = {'EN': 0xFE300, 'MAXPCT': 0xFE304, 'PMAX': 0xFE308, 'VMIN': 0xFE30C, 'BRK': 0xFE310, 'MAXT': 0xFE316,
        'GAIN': 0xFE318, 'DGAIN': 0xFE31C, 'OFS': 0xFE320, 'MAXRPM': 0xFE324,
@@ -456,11 +465,20 @@ def install(rom, table_values=None, keep_common=True, A=None):
     hooks = A['task_literals']
     assert hooks and A.get('pedal_copy') and A.get('crosscheck_lit'), f"rev-match is not available for {A['cal']} (see its PORT_REPORT.md)"
     pc = A['pedal_copy']; pc_orig = bytes.fromhex(A['pedal_copy_orig'])
+    # rotational idle air task may sit under TC (chain: TC -> air -> rev-match); follow its NEXT when present
+    RI = _load_ri()
+    ri_entry = ri_entry2 = None
+    if RI and RI.air_available(A):
+        _, ri_entry, ri_entry2 = RI.assemble_task(A)
     targets = {struct.unpack_from('>I', rom, lit)[0] for lit in hooks}
     assert len(targets) == 1, 'the task literals point to different places - refusing'
     via_tc = targets == {TC_CODE}             # traction control sits in front: rev-match goes into its NEXT pointer
     cur = struct.unpack_from('>I', rom, TC_NEXT)[0] if via_tc else next(iter(targets))
-    assert cur in (pc, CODE), f'task literal 0x{hooks[0]:05X} unexpected (0x{cur:08X})'
+    via_air = ri_entry is not None and cur == ri_entry
+    if via_air:
+        cur = struct.unpack_from('>I', rom, RI.TASK_NEXT)[0]
+    under = {pc, CODE}
+    assert cur in under, f'task literal 0x{hooks[0]:05X} unexpected (0x{cur:08X})'
     assert struct.unpack_from('>I', rom, A['crosscheck_lit'])[0] in (A['cruise_flag'], RAM_FLAG), 'cross-check literal unexpected'
     assert rom[pc:pc + len(pc_orig)] == pc_orig, 'pedal-copy routine differs'
     code = assemble(A)
@@ -472,6 +490,8 @@ def install(rom, table_values=None, keep_common=True, A=None):
         t2 = t2.pop()
         assert (t2 == TC_ENTRY2) == via_tc, 'traction control is only in one of the two task lists - refusing'
         cur2 = struct.unpack_from('>I', rom, TC_NEXT2)[0] if via_tc else t2
+        if via_tc and ri_entry2 is not None and cur2 == ri_entry2:
+            cur2 = struct.unpack_from('>I', rom, RI.TASK_NEXT2)[0]
         if via_tc and cur2 not in (pc2, ENTRY2):      # pre-fix install: TC's second-path pointer was in the old slot
             legacy = struct.unpack_from('>I', rom, TC_NEXT2_LEGACY)[0]
             if legacy in (pc2, ENTRY2): cur2 = legacy
@@ -518,7 +538,11 @@ def install(rom, table_values=None, keep_common=True, A=None):
     if two:
         rom[ENTRY2:CODE] = b'\xFF' * (CODE - ENTRY2)   # clear the second-entry gap (free; TC tables end at 0xFE3BF)
         rom[ENTRY2:ENTRY2 + len(stub)] = stub
-    if via_tc:
+    if via_air:
+        # TC -> air -> us: refresh under the air task, leave TC pointing at air
+        rom[RI.TASK_NEXT:RI.TASK_NEXT + 4] = struct.pack('>I', CODE)
+        if two: rom[RI.TASK_NEXT2:RI.TASK_NEXT2 + 4] = struct.pack('>I', ENTRY2)
+    elif via_tc:
         rom[TC_NEXT:TC_NEXT + 4] = struct.pack('>I', CODE)
         if two: rom[TC_NEXT2:TC_NEXT2 + 4] = struct.pack('>I', ENTRY2)
     else:

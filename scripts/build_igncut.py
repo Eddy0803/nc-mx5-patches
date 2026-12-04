@@ -13,20 +13,26 @@ Cut point (checked by CUTCHK, used by both hooks):
     hysteresis (0.9.57, Hysteresis table, 0 = off): once cutting, the cut point is lowered by Hysteresis rpm until RPM
     falls below it (latch byte FFFFAC58, written by the cut-point routine at 0xFE200)
     cutting = Enable > 0 and RPM > cut point
-    (also cutting when an optional traction-control add-on is enabled at 0xFE380 and raises flag FFFFAC4B;
-     without it 0xFE380 is erased flash (NaN) and the check is ignored)
+
+Hard spark drops (when coil_sched / coil_lit are known):
+    DWELL still calls CUTCHK so the latch stays current, but does not shorten shared dwell.
+    The shared COP coil hook (build_rotidle, 0xFF400) skips each firing's coil while Enable > 0 and the latch is set.
+    Calibrations without coil addresses keep the legacy shared-dwell shortening path.
+    (TC spark drops also use that coil hook via FFFFAC4E — not shared dwell / AC4B.)
+
+Timing retard stays on the existing RETARD path (CUTCHK + retard table).
 
 Hooks
     1) Coil dwell 0x50CFA: the factory short-dwell flag test at 0x50D00 becomes a call to DWELL (via literal 0x50DDC).
-       DWELL keeps the factory short-dwell path; otherwise, while cutting, it returns T=1 and fr3 = cut dwell
-       (floor 0.2 ms) so the coil cannot fire. Not cutting -> T=0, normal dwell map.
+       DWELL keeps the factory short-dwell path; otherwise calls CUTCHK (updates latch). With COP: always returns
+       T=0 / normal dwell map. Without COP: while cutting, T=1 and fr3 = cut dwell (floor 0.2 ms).
     2) Spark-advance sum 0x4DA9C: the load of the factory term FFFF7D68 at 0x4DAE8 becomes a call to RETARD
        (via literal 0x4DCC0), which returns fr1 = [FFFF7D68] - Retard while cutting.
 
 Tables (float, big-endian)
     0xFE180 Enable                         1
     0xFE184 Offset from RPM Fuel Cut, rpm  -300
-    0xFE188 Dwell while cutting, ms        0.3  (floor 0.2 in code)
+    0xFE188 Dwell while cutting, ms        0.3  (legacy / no-coil fallback only; ignored when COP skips are used)
     0xFE18C Timing retard while cutting    5 deg
     0xFE190 Flat Shift RPM (0 = off)       0
     0xFE194 Launch RPM (0 = off)           0
@@ -44,6 +50,19 @@ spec = importlib.util.spec_from_file_location('sh_asm', os.path.join(here, 'sh_a
 SA = importlib.util.module_from_spec(spec); spec.loader.exec_module(SA)
 spec = importlib.util.spec_from_file_location('addrs', os.path.join(here, 'addrs.py'))
 AD = importlib.util.module_from_spec(spec); spec.loader.exec_module(AD)
+
+
+def _load_ri():
+    s = importlib.util.spec_from_file_location('build_rotidle', os.path.join(here, 'build_rotidle.py'))
+    m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+
+
+def coil_available(A=None):
+    """Per-cylinder COP hard cuts need coil_sched / coil_lit (LFJ1EE built in)."""
+    A = A or AD.LFJ1EE
+    if A.get('coil_sched') and A.get('coil_lit'):
+        return True
+    return A.get('cal') == 'LFJ1EE'
 
 CODE, CODE_END = 0xFE000, 0xFE180
 TBL = {'EN': 0xFE180, 'OFS': 0xFE184, 'DW': 0xFE188, 'RET': 0xFE18C, 'FS': 0xFE190, 'LAUNCH': 0xFE194,
@@ -67,26 +86,36 @@ MIN_DWELL = 0.2
 # every calibration-specific address comes from an address set (scripts/addrs.py; LFJ1EE built in)
 TC_TBL_EN, TC_RAM_ACT = 0xFE380, 0xFFFFAC4B
 TC_SPARK = 0xFEA00          # traction control's timing hook (build_tc.SPK): when the spark literal points there, TC calls RETARD
+RETARD_AT = 0xFE0AE          # RETARD's address since 0.9.57 (TC's timing hook calls it directly)
+ROTIDLE_CODE, ROTIDLE_NEXT = 0xFF400, 0xFF5A8   # legacy v2 rotidle dwell chain (v3+ uses coil_lit instead)
 
 
-def assemble(A=None):
+def assemble(A=None, cop=None):
     A = A or AD.LFJ1EE
+    if cop is None:
+        cop = coil_available(A)
     a = SA.Asm(CODE); W = a.w
     # ---- DWELL (called from the dwell routine instead of the factory flag test)
     a.L('DWELL')
     a.lit('movl', 0, 'P_FLAG'); W(0x6000); W(0xC820); a.br('bt', 'CHECK')     # factory short-dwell flag clear?
     a.lit('movl', 1, 'P_SLDW'); W(0xF318); W(0x000B); W(0x0018)               # factory path: fr3 = its dwell, T=1
     a.L('CHECK'); W(0x4F22); a.br('bsr', 'CUTCHK'); W(0x0009); W(0x4F26)      # (lds.l keeps T)
-    a.br('bf', 'OFF')
-    a.lit('movl', 1, 'P_DW'); W(0xF318)                                       # fr3 = cut dwell
+    # COP: never shorten shared dwell (hard cuts skip coils via the hook + latch). Keep the cut-dwell
+    # instructions as the bra delay-slot / dead fall-through so RETARD stays at 0xFE098 for TC.
+    if cop:
+        a.br('bra', 'OFF')
+    else:
+        a.br('bf', 'OFF')
+    a.lit('movl', 1, 'P_DW'); W(0xF318)                                       # fr3 = cut dwell (legacy / no-coil)
     a.lit('mova', 0, 'C_MIN'); W(0xF208); W(0xF235); a.br('bf', 'OK'); W(0xF32C)   # floor 0.2 ms
     a.L('OK'); W(0x000B); W(0x0018)
     a.L('OFF'); W(0x000B); W(0x0008)
     # ---- CUTCHK: T = cutting.  clobbers r0, r1, fr0, fr3, fr5
     a.L('CUTCHK')
-    a.lit('movl', 1, 'P_TCEN'); W(0xF018); W(0xF38D); W(0xF035); a.br('bf', 'NOTC')    # optional TC add-on
-    a.lit('movl', 1, 'P_TCACT'); W(0x6010); W(0x8801); a.br('bf', 'NOTC'); W(0x000B); W(0x0018)
-    a.L('NOTC')
+    # Hard spark drops / TC cuts are per-cylinder via the COP coil hook, not AC4B shared dwell.
+    # 11 nops where the old TC-flag test was, so RETARD stays at 0xFE0AE: traction control from 0.9.65 and earlier
+    # calls RETARD at that fixed address, and a file whose ignition cut is updated without refreshing TC must keep working.
+    for _ in range(11): W(0x0009)
     a.lit('movl', 1, 'P_EN'); W(0xF018); W(0xF38D); W(0xF035); a.br('bf', 'RET0')      # Enable > 0
     a.lit('movl', 1, 'P_FCUT'); W(0xF318); a.lit('movl', 1, 'P_OFS'); W(0xF518); W(0xF350)   # fr3 = fuel cut + offset
     a.lit('movl', 1, 'P_CLUTCH'); W(0x6010); W(0x8801); a.br('bf', 'CMP')             # clutch pressed?
@@ -109,12 +138,13 @@ def assemble(A=None):
     a.L('DONE'); W(0x000B); W(0x0009)
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([('P_FLAG', P(A['dwell_flag'])), ('P_SLDW', P(A['factory_short_dwell'])), ('P_DW', P(TBL['DW'])), ('C_MIN', F(MIN_DWELL)),
-            ('P_TCEN', P(TC_TBL_EN)), ('P_TCACT', P(TC_RAM_ACT)), ('P_EN', P(TBL['EN'])), ('P_FCUT', P(A['fuel_cut_rpm'])),
+            ('P_EN', P(TBL['EN'])), ('P_FCUT', P(A['fuel_cut_rpm'])),
             ('P_OFS', P(TBL['OFS'])), ('P_CLUTCH', P(A['clutch'])), ('P_VSS', P(A['speed'])), ('P_VSPLIT', P(TBL['VSPLIT'])),
             ('P_LAUNCH', P(TBL['LAUNCH'])), ('P_FS', P(TBL['FS'])), ('P_APP', P(A.get('igncut_pedal') or A['pedal_in'])), ('P_FSAPP', P(TBL['FSAPP'])),
             ('P_RPM', P(A['rpm'])), ('P_TERM', P(A['spark_term'])), ('P_RET', P(TBL['RET'])), ('P_OHLIM', P(OH_CODE))])
     code = a.assemble()
     assert a.labels['DWELL'] == CODE and CODE + len(code) <= CODE_END, hex(CODE + len(code))
+    assert a.labels['RETARD'] == RETARD_AT, hex(a.labels['RETARD'])      # fixed: older TC calls it here
     return code + b'\xFF' * (CODE_END - CODE - len(code)), a.labels['DWELL'], a.labels['RETARD']
 
 
@@ -175,25 +205,34 @@ def install(rom, table_values=None, keep_tables=True, A=None):
     A = A or AD.for_rom(rom)
     assert AD.is_cal(rom, A), f"not a {A['cal']} ROM"
     AD.assert_not_automatic(rom)
-    code, dwell, retard = assemble(A)
+    cop = coil_available(A)
+    code, dwell, retard = assemble(A, cop=cop)
     DW_HOOK, DW_ORIG = A['dwell_site'], bytes.fromhex(A['dwell_orig'])
     SP_HOOK, SP_ORIG = A['spark_site'], bytes.fromhex(A['spark_orig'])
     DW_LIT, SP_LIT = AD.dwell_info(A)['dwell_lit'], AD.spark_info(A)['term_lit']
     dw = bytes(rom[DW_HOOK:DW_HOOK + len(DW_ORIG)]); sp = bytes(rom[SP_HOOK:SP_HOOK + 8])
     lits = (struct.unpack_from('>I', rom, DW_LIT)[0], struct.unpack_from('>I', rom, SP_LIT)[0])
     via_tc = lits[1] == TC_SPARK                      # traction control's timing hook sits in front of RETARD: keep it
+    via_ri = lits[0] == ROTIDLE_CODE                  # legacy v2 rotidle in front of DWELL: keep it
     if via_tc: lits = (lits[0], retard)
+    if via_ri: lits = (dwell, lits[1])                # compare as if the dwell literal still pointed at us
     prev = bytes(rom[CODE:CODE_END])
     ohcode = assemble_overheat(A)
     oh_empty = all(b == 0xFF for b in rom[OH_TBL['OHEN']:OH_END])
+    hooks_ours = dw == AD.dwell_hook(A) and sp == AD.spark_hook(A)
     if dw == DW_ORIG and sp == SP_ORIG and lits == (A['factory_short_dwell'], A['spark_term']):
         assert all(b == 0xFF for b in prev) and all(b == 0xFF for b in rom[CODE_END:TBL_END]) and oh_empty, \
             'code area 0xFE000-0xFE2FF is not empty - another patch is using it'
         notes.append('fresh install'); fresh = True
-    elif dw == AD.dwell_hook(A) and sp == AD.spark_hook(A) and lits == (dwell, retard) and prev == code:
+    elif hooks_ours and lits == (dwell, retard) and prev == code:
         notes.append('already installed: tables updated'); fresh = False
-    elif dw == AD.dwell_hook(A) and sp == AD.spark_hook(A) and lits == (dwell, OLD_RETARD) and oh_empty:
+    elif hooks_ours and lits == (dwell, OLD_RETARD) and oh_empty:
         notes.append('updated from the version without overheat protection (settings kept)'); fresh = False
+    elif hooks_ours:
+        # prior standalone igncut with our hooks (dwell-cut era, address rebuild, etc.): refresh in place
+        notes.append('updated ignition-cut hard cuts to COP coil skips' if cop else
+                     'ignition-cut code refreshed (shared-dwell fallback; no coil addresses)')
+        fresh = False
     else:
         raise AssertionError('the dwell / spark-advance hook sites or the code area hold something unexpected '
                              '(a different ignition-cut patch, or a different calibration) - refusing')
@@ -216,14 +255,28 @@ def install(rom, table_values=None, keep_tables=True, A=None):
         rom[adr:adr + 4] = struct.pack('>f', v)
     rom[OH_CODE:OH_END] = ohcode
     rom[CODE:CODE_END] = code
-    rom[DW_HOOK:DW_HOOK + len(DW_ORIG)] = AD.dwell_hook(A); rom[DW_LIT:DW_LIT + 4] = struct.pack('>I', dwell)
+    rom[DW_HOOK:DW_HOOK + len(DW_ORIG)] = AD.dwell_hook(A)
+    if via_ri:
+        rom[ROTIDLE_NEXT:ROTIDLE_NEXT + 4] = struct.pack('>I', dwell)   # keep rotational idle in front
+    else:
+        rom[DW_LIT:DW_LIT + 4] = struct.pack('>I', dwell)
     rom[SP_HOOK:SP_HOOK + 8] = AD.spark_hook(A)
     if not via_tc: rom[SP_LIT:SP_LIT + 4] = struct.pack('>I', retard)
+    if cop:
+        RI = _load_ri()
+        notes += RI.ensure_coil_hook(rom, A)
+        notes.append('hard spark drops skip COP coils via shared hook (Enable + latch FFFFAC58)')
+    else:
+        notes.append('no coil_sched/coil_lit: hard cuts still shorten shared dwell')
     return notes
 
 
 def build(stock_path, outdir, A=None):
-    """Patch file (1 MB, 6-byte calibration ID + XOR delta) from a stock ROM of the calibration."""
+    """Patch file (1 MB, 6-byte calibration ID + XOR delta) from a stock ROM of the calibration.
+
+    Includes the COP coil trampoline (0xFF400) and coil_lit redirect when coil addresses are known,
+    matching install() — hard spark drops are COP skips, not shared-dwell shortening.
+    """
     rom = bytearray(open(stock_path, 'rb').read()); orig = bytes(rom)
     A = A or AD.for_rom(rom)
     print(install(rom, keep_tables=False, A=A))

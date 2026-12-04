@@ -45,7 +45,7 @@ python tools/port.py --ref lfj1ee_stock.bin --rom my_stock.bin --cal LFZZE0
 
 The ignition cut doesn't depend on any of that.
 
-**Factory pedal override (LF9WEB and many others):** in 50 of the 113 stock ROMs (33 of them manuals), the pedal-copy routine also contains a factory override. When a calibration byte is set and a switch input reads 0, it forces the engine-side pedal to a fixed value. The byte is 0 in all 50. `port.py` recognises this routine, records the byte as `pedal_override`, and builds rev-match with a guard: while the byte is 0, rev-match runs as normal; if it is ever set, every call is handed straight back to the untouched factory routine. The emulator test checks both paths.
+**Factory pedal override (LF9WEB and many others):** in 50 of the 113 stock ROMs (33 of them manuals), the pedal-copy routine also contains a factory override. When a calibration byte is set and a switch input reads 0, it forces the engine-side pedal to a fixed value. The byte is 0 in all 50. `port.py` recognises this routine (including an alt instruction order on L843EB/EC, LF9HED and LF9JED), records the byte as `pedal_override`, and builds rev-match with a guard: while the byte is 0, rev-match runs as normal; if it is ever set, every call is handed straight back to the untouched factory routine. The emulator test checks both paths.
 
 **What it can't do:**
 - **Confirm the clutch and brake addresses on your car.** They come from code similarity, which is strong evidence, but they differ between builds. Check them with RAM snapshots ([porting-with-claude.md](porting-with-claude.md#step-5-confirm-the-clutch-and-brake-on-the-car)) before relying on them. If they turn out different, rerun with `--clutch 0x…` / `--brake 0x…`.

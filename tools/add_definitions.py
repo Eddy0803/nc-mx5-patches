@@ -62,6 +62,7 @@ GROUPS = {'igncut': ('Engine Limiter - RPM Ignition Cut', 'Engine Limiter - Over
           'revmatch': ('DBW - Downshift Rev Match', 'DBW - Upshift Hold', 'DBW - Rev Match / Upshift Hold - Shared',
                        'DBW - Anti-Stall', 'DBW - Clutch Slip Protection'),
           'overrun': ('Spark - Overrun Crackle',),
+          'rotidle': ('Spark - Rotational Idle',),
           'tc': ('Traction Control - Spark Cut',)}
 
 

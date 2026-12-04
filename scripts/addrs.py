@@ -23,6 +23,9 @@ LFJ1EE = {
     'pedal_copy': 0x387F8, 'pedal_copy_orig': 'D32AF338D12A000BF13A',
     'task_literals': [0x11B00, 0x134D4],
     'crosscheck_lit': 0xB61F0,
+    # COP: coil-charge scheduler (r4 = cylinder 0..3), the task-list literal that holds it,
+    # and the 4×0x18 ATU channel table (masks 1/2/4/8). Rotational idle hooks the scheduler.
+    'coil_sched': 0x9DD0, 'coil_lit': 0x1A7C0, 'coil_table': 0x10CDC,
     # overrun: coolant temp (f32 degC), decel fuel cut (DFCO) routine + its task literal + its fuel multiplier,
     # and the second spark-advance term load
     'ect': 0xFFFF6D44, 'dfco_routine': 0x45940, 'dfco_lit': 0x1384C, 'dfco_mult': 0xFFFF7560,
@@ -36,7 +39,8 @@ LFJ1EE = {
 }
 OPTIONAL = ('igncut_pedal', 'pedal_copy', 'crosscheck_lit', 'pedal_override',   # may be absent / None in a port
             'ect', 'dfco_routine', 'dfco_lit', 'dfco_mult', 'spark2_site', 'spark2_term', 'wheel_speeds',
-            'pedal_copy2', 'pedal_copy2_orig', 'pedal_in2', 'task_literals2')
+            'pedal_copy2', 'pedal_copy2_orig', 'pedal_in2', 'task_literals2',
+            'coil_sched', 'coil_lit', 'coil_table')
 # Two-path throttle software (LFLM**, LFLP**, LFG***, LFF*ED, ... - 29 calibrations): the engine-side pedal is written by two
 # plain copy routines, one per task list: pedal_copy (task_literals) copies pedal_in (the pedal stage, sensor or factory
 # override), pedal_copy2 (task_literals2) copies pedal_in2 (a processed version of it). Rev-match and traction control then
@@ -46,7 +50,7 @@ OPTIONAL = ('igncut_pedal', 'pedal_copy', 'crosscheck_lit', 'pedal_override',   
 HEX_KEYS = ('id_offset', 'rpm', 'speed', 'pedal_in', 'pedal_out', 'clutch', 'brake', 'dwell_flag', 'spark_term',
             'cruise_flag', 'fuel_cut_rpm', 'factory_short_dwell', 'dwell_site', 'spark_site', 'pedal_copy', 'crosscheck_lit',
             'pedal_override', 'ect', 'dfco_routine', 'dfco_lit', 'dfco_mult', 'spark2_site', 'spark2_term', 'wheel_speeds',
-            'pedal_copy2', 'pedal_in2')
+            'pedal_copy2', 'pedal_in2', 'coil_sched', 'coil_lit', 'coil_table')
 
 
 def to_json(A):

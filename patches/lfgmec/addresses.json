@@ -48,5 +48,8 @@
   "dfco_routine": "0x47778",
   "dfco_lit": "0x18AD8",
   "verified_on_car": false,
-  "tc_ok": true
+  "tc_ok": true,
+  "coil_sched": "0x8AF8",
+  "coil_lit": "0x215A0",
+  "coil_table": "0x111C8"
 }
