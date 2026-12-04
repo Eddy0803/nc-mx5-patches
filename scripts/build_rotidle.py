@@ -1,13 +1,20 @@
 """
-Rotational idle for the Mazda MX-5 NC — hold the DSC/TCS button to lope:
+Rotational idle for the Mazda MX-5 NC — DSC/TCS off toggles the lope on:
 
-  Hold TCS off (DSC button held; same TCS byte as overrun sport mode) ->
+  Press DSC/TCS once so DSC/TCS is off (TCS OFF light on) -> rotational idle ON:
     raise engine-side pedal (more air than a stock 1250 rpm idle) and
     skip charging individual COP coils on a rotating pattern so RPM holds
     near Target RPM (default 1250).
+  Press again so DSC/TCS is back on -> rotational idle OFF.
+
+Activation follows the latched TCS-off byte (same capture as overrun sport mode
+at FF068-FF06D): (byte & mask) == value means off. That byte is the ECU's view of
+the DSC button's latched off/on state after a press, not a hold-while-pressed or
+edge-only signal — so we gate on that state directly (no edge-detect latch of our
+own). Holding the button also lights TCS OFF and counts as off, same as overrun.
 
 Per-cylinder cuts hook the factory coil-charge scheduler (LFJ1EE: 0x9DD0),
-called once per firing with r4 = cylinder 0..3 (ATU table 0x10CDC). The shared
+    called once per firing with r4 = cylinder 0..3 (ATU table 0x10CDC). The shared
 dwell at 0x50CFA is NOT per-cylinder.
 
 The same coil hook also services traction-control spark cuts: TC queues a
@@ -60,8 +67,8 @@ TBL = {
     'MAXPED': 0xFF594,   # real pedal above this -> off
     'MAXVSS': 0xFF598,   # road speed above this -> off
     'MINECT': 0xFF59C,
-    'AIRPED': 0xFF5A4,   # engine-side pedal % while button held (hard-capped)
-    'MAXT': 0xFF5B0,     # max seconds held before lockout
+    'AIRPED': 0xFF5A4,   # engine-side pedal % while DSC/TCS off (hard-capped)
+    'MAXT': 0xFF5B0,     # max seconds engaged (DSC off) before lockout
 }
 FLOATS = tuple(TBL)
 # legacy names kept readable in upgrades
@@ -117,7 +124,7 @@ def dual(A):
 
 
 def assemble_coil(A=None):
-    """RICOIL: r4 = cyl 0..3. Engaged flag is set by the task (TCS held). Skip ATU on TC pending or pattern."""
+    """RICOIL: r4 = cyl 0..3. Engaged flag is set by the task (DSC/TCS off). Skip ATU on TC pending or pattern."""
     A = A or AD.LFJ1EE
     a = Asm(COIL); W = a.w
     fact, _ = coil_addrs(A)
@@ -178,7 +185,7 @@ def assemble_coil(A=None):
 
 
 def assemble_task(A=None):
-    """TCS-hold gates + air bump. Sets engaged for the coil hook; MAXT lockout + CAP_AIR."""
+    """DSC/TCS-off gates + air bump. Sets engaged while latched TCS-off; MAXT lockout + CAP_AIR."""
     A = A or AD.LFJ1EE
     a = Asm(TASK); W = a.w
     ect = A.get('ect')
@@ -356,14 +363,14 @@ def install(rom, table_values=None, keep_tables=True, A=None):
         if struct.unpack_from('>I', rom, dw_lit)[0] == 0xFF400:
             rom[dw_lit:dw_lit + 4] = rom[0xFF5A8:0xFF5AC]
         rom[COIL:TBL_END] = b'\xFF' * (TBL_END - COIL)
-        notes = ['upgraded rotational idle to TCS-hold COP hook (v5)']
+        notes = ['upgraded rotational idle to DSC/TCS-off COP hook (v5)']
         nxt = fact
         had = False
     else:
         assert cur == fact, f'coil-scheduler literal is 0x{cur:05X}, not factory 0x{fact:05X}'
         assert all(b == 0xFF for b in rom[COIL:TBL_END]), '0xFF400-0xFF5BF not empty'
         nxt = fact
-        notes = ['rotational idle installed (hold TCS/DSC button; COP rotating cuts)']
+        notes = ['rotational idle installed (DSC/TCS off = on; COP rotating cuts)']
         had = False
 
     want_air = air_available(A)
@@ -408,7 +415,7 @@ def install(rom, table_values=None, keep_tables=True, A=None):
                 task_nxt2 = struct.unpack_from('>I', rom, TASK_NEXT2)[0] if prev2 in our2 else prev2
             else:
                 task_nxt2 = struct.unpack_from('>I', rom, TASK_NEXT2)[0] if (had and t2 in our2) else t2
-        notes.append('air bump on while TCS button held' + (' (under TC)' if via_tc else ''))
+        notes.append('air bump on while DSC/TCS off' + (' (under TC)' if via_tc else ''))
     else:
         notes.append('air bump unavailable — spark cuts only')
 
@@ -431,7 +438,7 @@ def install(rom, table_values=None, keep_tables=True, A=None):
             for k in ('TARGET', 'AIRPED', 'MAXT'):
                 if k not in (table_values or {}):
                     vals[k] = DEFAULTS[k]
-            notes.append('v5 defaults applied where settings changed (TARGET 1250, hold TCS)')
+            notes.append('v5 defaults applied where settings changed (TARGET 1250, DSC/TCS off)')
     vals.update({k: v for k, v in (table_values or {}).items() if k in FLOATS})
     # map legacy CLI names
     if table_values:
@@ -536,7 +543,8 @@ if __name__ == '__main__':
     if len(sys.argv) < 2:
         sys.exit(
             'usage: python build_rotidle.py <rom.bin> [EN=1 TARGET=1250 AIRPED=8 ...] | remove\n'
-            'Hold the DSC/TCS button (TCS off). Needs the TCS byte (same as overrun sport mode).\n'
+            'Press DSC/TCS once (TCS off) to engage; press again (TCS on) to stop.\n'
+            'Needs the latched TCS-off byte (same as overrun sport mode).\n'
             'TARGET = hold rpm; AIRPED = extra air (hard cap 12%). Cuts rotate across COP cylinders.'
         )
     src = sys.argv[1]

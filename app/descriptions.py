@@ -79,17 +79,17 @@ PATCH = {
     'Overrun - Sport Mode Only: TCS off, or DSC pressed twice quickly (custom patch)': '1 = crackle only with TCS off, or after pressing DSC off then on quickly (sport mode).',
     'Overrun - Sport Mode Toggle Window, s (custom patch)': 'How quickly DSC must be pressed off then on again to toggle sport mode.',
     'Overrun - TCS Off RAM Address [hex] (custom patch)': 'Where the ECU keeps the TCS on/off state (found by NC Patcher\'s TCS check in tab 1).',
-    # rotational idle (hold DSC/TCS button)
-    'Rotational Idle - Enable (custom patch)': 'Turns the lumpy / big-cam idle on (1) or off (0). While the DSC/TCS button is held, skips individual COP coil charges on a rotating pattern and bumps air. Needs the TCS byte (same as overrun). Not yet tested on a car.',
+    # rotational idle (DSC/TCS off = on; press again = off)
+    'Rotational Idle - Enable (custom patch)': 'Turns the lumpy / big-cam idle on (1) or off (0). With DSC/TCS off (press once; TCS OFF light on), skips individual COP coil charges on a rotating pattern and bumps air; press again so DSC/TCS is on to stop. Needs the TCS byte (same as overrun). Not yet tested on a car.',
     'Rotational Idle - Period, cut every N firing events (custom patch)': 'Length of the cut cycle in coil-charge calls (one per cylinder firing). Must be odd (3-15) so cuts rotate through all four cylinders; even values are bumped up. Smaller = lumpier. Default 5.',
     'Rotational Idle - Cylinders per cut (custom patch)': 'How many firings in each period are skipped (1 or 2). Two is much rougher.',
-    'Rotational Idle - Target RPM (custom patch)': 'Hold near this rpm while the button is held. Cuts only when at or above it; below it, air alone lifts the idle. Default 1250.',
+    'Rotational Idle - Target RPM (custom patch)': 'Hold near this rpm while DSC/TCS is off. Cuts only when at or above it; below it, air alone lifts the idle. Default 1250.',
     'Rotational Idle - Max RPM (custom patch)': 'No rotational idle above this rpm (safety ceiling).',
     'Rotational Idle - Max Pedal (custom patch)': 'Only with the pedal at or below this %. Any real throttle input stops it.',
     'Rotational Idle - Max Speed (custom patch)': 'Only at or below this road speed (parked / crawling).',
     'Rotational Idle - Min Coolant Temp (custom patch)': 'No rotational idle until the engine is at least this warm.',
-    'Rotational Idle - Air Pedal (custom patch)': 'Engine-side pedal % while the button is held (more air than a stock idle at Target RPM). Hard-capped at 12% in code. Default 8.',
-    'Rotational Idle - Max Time, s (custom patch)': 'Stops air+cuts after this many seconds held (catalyst safety). Lockout clears when you release the button. Hard-capped at 30 s.',
+    'Rotational Idle - Air Pedal (custom patch)': 'Engine-side pedal % while DSC/TCS is off (more air than a stock idle at Target RPM). Hard-capped at 12% in code. Default 8.',
+    'Rotational Idle - Max Time, s (custom patch)': 'Stops air+cuts after this many seconds engaged with DSC/TCS off (catalyst safety). Lockout clears when you turn DSC/TCS back on (or another gate fails). Hard-capped at 30 s.',
 }
 
 

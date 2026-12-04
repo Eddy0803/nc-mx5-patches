@@ -159,7 +159,7 @@
 <table level="4" type="1D" category="Spark - Overrun Crackle" swapxy="true" name="Overrun - TCS Off RAM Address [hex] (custom patch)" address="ff068" elements="1" scaling="blip_addr"/>
 <table level="4" type="1D" category="Spark - Overrun Crackle" swapxy="true" name="Overrun - TCS Off Mask, Value [hex] (custom patch)" address="ff06c" elements="2" scaling="ov_hex8"/>
 
-<!-- Spark - Rotational Idle (scripts/build_rotidle.py; hold DSC/TCS button; COP rotating cuts) -->
+<!-- Spark - Rotational Idle (scripts/build_rotidle.py; DSC/TCS off = on; COP rotating cuts) -->
 <table level="4" type="1D" category="Spark - Rotational Idle" swapxy="true" name="Rotational Idle - Enable (custom patch)" address="ff580" elements="1" scaling="igncut_enable"/>
 <table level="4" type="1D" category="Spark - Rotational Idle" swapxy="true" name="Rotational Idle - Period, cut every N firing events (custom patch)" address="ff584" elements="1" scaling="ri_period"/>
 <table level="4" type="1D" category="Spark - Rotational Idle" swapxy="true" name="Rotational Idle - Cylinders per cut (custom patch)" address="ff588" elements="1" scaling="ri_ncut"/>

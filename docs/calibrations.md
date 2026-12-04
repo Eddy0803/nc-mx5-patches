@@ -111,7 +111,7 @@ Rev-match works by taking over the routine that copies the accelerator pedal to 
 
 **Traction control** runs from the same task slots as rev-match, so it's available on exactly the same 85 calibrations. On all 85, its RAM (`AC40`–`AC4E`) is free and `tc_emu.py` passes. Spark cuts use the COP coil hook (same as rotational idle).
 
-**Rotational idle** (hold DSC/TCS) is available on every manual calibration with a ported `coil_sched` / `coil_lit` (76 verified against [romdroptuning.net](https://romdroptuning.net/) OEM ROMs), including air bump on all 85 manuals that have a pedal-copy task slot.
+**Rotational idle** (DSC/TCS off = on) is available on every manual calibration with a ported `coil_sched` / `coil_lit` (76 verified against [romdroptuning.net](https://romdroptuning.net/) OEM ROMs), including air bump on all 85 manuals that have a pedal-copy task slot.
 
 ## Automatic gearboxes (not supported)
 

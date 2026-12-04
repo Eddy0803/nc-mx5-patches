@@ -1,4 +1,4 @@
-"""Emulate rotational idle v5: TCS-button hold, target RPM air+cuts, TC pending COP cuts.
+"""Emulate rotational idle v5: DSC/TCS-off toggle, target RPM air+cuts, TC pending COP cuts.
 
 usage: python rotidle_emu.py
 """
@@ -142,18 +142,23 @@ def reset_state():
     S(RI.RAM_TC_PEND, bytes([0]))
 
 
-print('rotational idle emulator (TCS hold + COP cuts)')
+print('rotational idle emulator (DSC/TCS-off toggle + COP cuts)')
 tables()
 reset_state()
 inputs(tcs_off=False)
 run_task(); cut, last, _ = fire(0)
-check('TCS on: not engaged', R(RI.RAM_STATE + 2, 1)[0] != RI.ENGAGED, hex(R(RI.RAM_STATE + 2, 1)[0]))
-check('TCS on: no cut', cut == 0)
+check('DSC on: not engaged', R(RI.RAM_STATE + 2, 1)[0] != RI.ENGAGED, hex(R(RI.RAM_STATE + 2, 1)[0]))
+check('DSC on: no cut', cut == 0)
 
 reset_state()
 inputs(tcs_off=True, rpm=1300.0)
 run_task()
-check('TCS held: engaged', R(RI.RAM_STATE + 2, 1)[0] == RI.ENGAGED)
+check('DSC off (press once): engaged', R(RI.RAM_STATE + 2, 1)[0] == RI.ENGAGED)
+
+# stay engaged across task calls while DSC remains off (latched, not momentary)
+inputs(tcs_off=True, rpm=1300.0)
+run_task(); run_task()
+check('DSC still off: stays engaged', R(RI.RAM_STATE + 2, 1)[0] == RI.ENGAGED)
 
 # pattern while above target
 FO = RI.FIRING_ORDER
@@ -179,12 +184,12 @@ inputs(tcs_off=True, rpm=1300.0)
 S(A['pedal_out'], f2b(0.0))
 run_task()
 ped = struct.unpack('>f', R(A['pedal_out'], 4))[0]
-check('air bump while held', abs(ped - 8.0) < 1e-4, str(ped))
+check('air bump while DSC off', abs(ped - 8.0) < 1e-4, str(ped))
 
-# release button
+# press again: DSC/TCS back on
 inputs(tcs_off=False)
 run_task()
-check('release TCS: disengages', R(RI.RAM_STATE + 2, 1)[0] != RI.ENGAGED)
+check('DSC on again: disengages', R(RI.RAM_STATE + 2, 1)[0] != RI.ENGAGED)
 
 # TC pending path (no rotidle engage needed)
 reset_state()

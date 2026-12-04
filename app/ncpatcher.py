@@ -401,7 +401,7 @@ class App(tk.Tk):
                                       'this calibration. The patches are built with what is here, and the emulator tests use the same '
                                       'values. Change them only for your own car\'s confirmed addresses (hex, FFFF0000-FFFFBFFF); '
                                       'they are remembered for this calibration. The TCS byte is optional: it is needed for the '
-                                      'overrun "sport mode" and for rotational idle (hold DSC/TCS).', style='Hint.TLabel', wraplength=px(860))
+                                      'overrun "sport mode" and for rotational idle (DSC/TCS off).', style='Hint.TLabel', wraplength=px(860))
         addr_hint.grid(row=3, column=0, columnspan=7, sticky='w', **PAD); autowrap(addr_hint, a)
         for k in ('tcs', 'tcsm', 'tcsv'): self.addr[k].trace_add('write', lambda *_: self.tcs_changed())
         body = ttk.Frame(t); body.pack(fill='x', padx=px(4))
@@ -501,10 +501,10 @@ class App(tk.Tk):
         self.ov_sport_note.grid(row=6, column=0, columnspan=5, sticky='w', padx=px(6), pady=(0, px(6)))
         autowrap(self.ov_sport_note, o)
         autowrap(lam_hint, o); autowrap(self.ov_note, o)
-        # rotational idle (hold DSC/TCS; COP rotating cuts + air bump)
+        # rotational idle (DSC/TCS off = on; COP rotating cuts + air bump)
         self.ri_on, self.ri_en = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.ri_vars = {k: tk.StringVar() for k in ('TARGET', 'AIRPED', 'PERIOD', 'NCUT', 'MAXT')}
-        ri = ttk.LabelFrame(t, text='Rotational idle (hold DSC/TCS: lumpy / "big cam" idle)')
+        ri = ttk.LabelFrame(t, text='Rotational idle (DSC/TCS off: lumpy / "big cam" idle)')
         ri.pack(fill='x', padx=px(8), pady=(px(6), 0))
         self.ri_chk = ttk.Checkbutton(ri, text='Install / keep this patch', variable=self.ri_on)
         self.ri_chk.grid(row=0, column=0, sticky='w', **PAD)
@@ -520,7 +520,8 @@ class App(tk.Tk):
             ttk.Label(f2, text=tip, style='Hint.TLabel').pack(side='left', padx=(px(4), 0))
         self.ri_note = ttk.Label(ri, text='', style='Hint.TLabel', wraplength=px(800))
         self.ri_note.grid(row=2, column=0, columnspan=5, sticky='w', padx=px(6), pady=(0, px(6))); autowrap(self.ri_note, ri)
-        self.ri_note_default = ('Hold the DSC/TCS button (TCS off). Needs the TCS byte from tab 1 (same as overrun sport mode). '
+        self.ri_note_default = ('Press DSC/TCS once (TCS OFF light on) to engage; press again (DSC/TCS on) to stop. '
+                                'Needs the TCS byte from tab 1 (same latched off/on byte as overrun sport mode). '
                                 'Target ~1250 with extra air; spark cuts rotate across COP cylinders (not the shared dwell). '
                                 'Period must be odd so cuts walk all four cylinders. Not yet tested on a car.')
         self.ri_note.config(text=self.ri_note_default)
