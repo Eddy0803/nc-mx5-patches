@@ -121,5 +121,34 @@ class Definition:
                 else: self.bad.append(f'{tb.name}: unknown scaling')
             except (ValueError, TypeError) as e:
                 self.bad.append(f'{t.get("name")}: {e}')
+        self._index()
+
+    def _index(self):
         self.categories = {}
         for t in self.tables: self.categories.setdefault(t.category or 'Other', []).append(t)
+
+    def merge(self, path, rom=None):
+        """add the patch tables from a custom-tables file (loose <scaling>/<table> lines) that this definition doesn't have
+        yet (matched by address). With rom: only tables whose flash isn't erased, i.e. patches installed in that file.
+        -> number of tables added"""
+        import re
+        txt = re.sub(r'<\?xml[^>]*>', '', open(path, encoding='utf-8-sig').read())
+        frag = ET.fromstring('<rom>' + txt + '</rom>')
+        for s in frag.iter('scaling'):
+            if s.get('name') in self.scalings: continue
+            try: self.scalings[s.get('name')] = Scaling(s)
+            except ValueError as e: self.bad.append(str(e))
+        have, n = {t.address for t in self.tables}, 0
+        for t in frag.findall('table'):
+            if t.get('address') is None: continue
+            try:
+                tb = Table(t, self.scalings)
+            except (ValueError, TypeError):
+                continue
+            if not tb.ok or tb.address in have: continue
+            if rom is not None:
+                a, b = tb.span()
+                if all(x == 0xFF for x in rom[a:b]): continue
+            self.tables.append(tb); have.add(tb.address); n += 1
+        self._index()
+        return n

@@ -111,7 +111,7 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
 
 ## Tab 3: Edit tables
 Edit any table in the ECU file loaded in tab 2.
-- **Which tables:** it reads the NC Flash definition already on your PC for that calibration (`%APPDATA%\NCFlash\metadata\<cal>.xml`), so you see every factory table plus the patch tables (click **Show the new tables in NC Flash** in tab 2 once so they're in it). **Load definition...** opens another NC Flash or EcuFlash definition file. Nothing from NC Flash is included in the app.
+- **Which tables:** it reads the NC Flash definition already on your PC for that calibration (`%APPDATA%\NCFlash\metadata\<cal>.xml`), so you see every factory table plus the patch tables. Tables of patches installed in your file that the definition doesn't have yet (for example after an update that added a patch) are added automatically, and the info line says how many; **Show the new tables in NC Flash** in tab 2 puts them in the definition for NC Flash too. **Load definition...** opens another NC Flash or EcuFlash definition file. Nothing from NC Flash is included in the app.
 - **Navigator:**
   - **Search** at the top.
   - **★ Favourites:** click the star next to a table.

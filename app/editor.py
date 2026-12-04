@@ -174,7 +174,15 @@ class EditorTab:
             self.D = defs.Definition(path, self.app.A['cal'] if self.app.A else '')
         except Exception as e:
             self.D = None; self.fill_tree(); self.info.config(text=f'Could not read {os.path.basename(path)}: {e}'); return
+        added = 0
+        try:                                     # patch tables the definition doesn't have yet ("Show the new tables in NC Flash" not run)
+            src = core.defs_source(self.app.A) if self.app.A else None
+            if src: added = self.D.merge(src, self.app.rom)
+        except Exception:
+            added = 0
         self.info.config(text=f'{len(self.D.tables)} tables from {os.path.basename(path)}'
+                              + (f' (+{added} patch tables not yet in that file: "Show the new tables in NC Flash" in tab 2 adds them for NC Flash)'
+                                 if added else '')
                               + (f' ({len(self.D.bad)} skipped)' if self.D.bad else '')
                               + '. Edits apply to the file in tab 2 (its "Save patched file" includes them).')
         self.find_diffs(); self.fill_tree()
