@@ -1,7 +1,7 @@
 # NC MX-5 ECU Patches
 
 > [!WARNING]
-> **Disclaimer:** Any changes made to your ECU or vehicle using these patches are the sole responsibility of the user. These patches were made with the assistance of Claude Code and Curson. While I have checked their work with my own knowledge of previous years ECU tuning other platforms, their results may not always be perfect. 
+> **Disclaimer:** Any changes made to your ECU or vehicle using these patches are the sole responsibility of the user. These patches were made with the assistance of Claude Code and Cursor. While I have checked their work with my own knowledge of previous years ECU tuning other platforms, their results may not always be perfect. 
 
 **Ignition-cut limiter · launch control · flat shift · rev-match · overrun crackle · rotational idle · traction control · OBD live data · table editor · datalogger** for the 2006–2015 Mazda MX-5 (NC).
 
