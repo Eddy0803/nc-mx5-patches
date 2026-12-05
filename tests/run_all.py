@@ -1,0 +1,50 @@
+"""Run every emulator on one or more ROMs, with every patch the calibration supports installed.
+
+usage:  python tests/run_all.py <stock or tuned .bin> [more .bin ...]
+
+Each ROM is patched in memory exactly as NC Patcher would (ignition cut, rev-match, overrun, traction control,
+rotational idle and OBD live data, each where the calibration supports it), then every emulator for an installed
+patch runs on it. The ROM files are never changed. Exit code 1 if anything fails.
+"""
+import os, sys
+
+REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+sys.path.insert(0, os.path.join(REPO, 'app'))
+import core                                                    # noqa: E402
+
+TESTS = (('igncut', 'igncut_emu.py'), ('revmatch', 'revemu.py'), ('overrun', 'overrun_emu.py'), ('tc', 'tc_emu.py'),
+         ('rotidle', 'rotidle_emu.py'), ('obdpid', 'obdpid_emu.py'))
+
+
+def run(path):
+    rom = core.read_rom(path); cal, A = core.guess_cal(rom)
+    name = os.path.basename(path)
+    if not A:
+        print(f'{name}: calibration not recognised'); return False
+    A, _ = core.with_switches(A)
+    want = dict(igncut={},
+                revmatch={} if core.rev_available(A) else None,
+                overrun={} if core.overrun_available(A) else None,
+                tc={'EN': 1.0} if core.tc_available(A) else None,
+                rotidle={'EN': 1.0} if core.RI.coil_addrs(A)[1] else None,
+                obd=core.obdpid_available(rom, A))
+    r = bytearray(rom)
+    try:
+        core.patch(r, A, **want)
+    except Exception as e:
+        print(f'{name} ({cal}): could not patch: {type(e).__name__}: {e}'); return False
+    want['obdpid'] = want.pop('obd')
+    which = [t for key, t in TESTS if want.get(key) is not None and want[key] is not False]
+    ok = True
+    for t, (line, fails) in core.emulate(bytes(r), A, which).items():
+        print(f'{name} ({cal}) {t:16} {line}')
+        for f in fails: print('    ' + f)
+        ok &= line == 'ALL PASS' and not fails
+    return ok
+
+
+if __name__ == '__main__':
+    if len(sys.argv) < 2: sys.exit(__doc__)
+    results = [run(p) for p in sys.argv[1:]]
+    print('ALL PASS' if all(results) else 'SOME FAILED')
+    sys.exit(0 if all(results) else 1)

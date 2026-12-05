@@ -48,8 +48,10 @@ spec = importlib.util.spec_from_file_location('sh_asm', os.path.join(here, 'sh_a
 SA = importlib.util.module_from_spec(spec); spec.loader.exec_module(SA)
 spec = importlib.util.spec_from_file_location('addrs', os.path.join(here, 'addrs.py'))
 AD = importlib.util.module_from_spec(spec); spec.loader.exec_module(AD)
+spec = importlib.util.spec_from_file_location('layout', os.path.join(here, 'layout.py'))
+LY = importlib.util.module_from_spec(spec); spec.loader.exec_module(LY)
 
-TBL_START, CODE, CODE_END = 0xFF000, 0xFF080, 0xFF400
+(TBL_START, CODE_END), CODE = LY.OVERRUN, 0xFF080
 OLD_BASE = 0xFE800                # 0.9.7-0.9.10 kept the overrun at 0xFE800-0xFEBFF (moved: clashed with romdrop-era add-ons)
 TBL = {'EN': 0xFF000, 'STR': 0xFF004, 'DUR': 0xFF008, 'RMIN': 0xFF00C, 'RMAX': 0xFF010, 'VMIN': 0xFF014,
        'TMIN': 0xFF018, 'ARM': 0xFF01C, 'CLOSED': 0xFF020, 'RETLO': 0xFF024, 'RETHI': 0xFF028,
@@ -71,7 +73,7 @@ SPORT = 0x5A                      # sport-mode byte value meaning "on"; anything
 # lambda limited to 0.8 (rich: multiplier 1.25, keeps unburnt fuel in a hot exhaust in check) .. 1.2 (lean: multiplier
 # 0.83, well above the factory's 0.6 full-cut point, so it never turns into a full cut)
 RET_CAP, LAM_MIN, LAM_MAX, DUR_CAP = 45.0, 0.8, 1.2, 5.0
-RAM_STATE = 0xFFFFACD0            # +0 f32 time left, +4 u8 armed, +5 u8 active magic, +8 f32 retard
+RAM_STATE = LY.RAM_OVERRUN[0]      # +0 f32 time left, +4 u8 armed, +5 u8 active magic, +8 f32 retard
 MAGIC = 0x5A
 
 

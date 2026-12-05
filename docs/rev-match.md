@@ -199,7 +199,7 @@ Somewhere safe, with a datalog running (RPM, speed, pedal, throttle):
 
 ## Clutch-slip protection
 
-**Off by default. Emulator-tested, not yet tested on a car.** It needs rev-match and the CAN wheel speeds.
+**Off by default. Emulator-tested, not yet tested on a car.** It needs rev-match and the CAN wheel speeds. On a calibration whose wheel-speed address isn't known (LF9WEB and LFG3EE), rev-match installs without it and NC Patcher greys the box out.
 
 With the clutch pedal up and a gear engaged, engine RPM should equal **rear wheel speed × gear ratio × final drive**
 (the gearing tables above). If RPM stays well above that, the clutch is slipping. Rev-match then lowers the

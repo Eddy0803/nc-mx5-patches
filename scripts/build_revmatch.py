@@ -44,6 +44,8 @@ spec = importlib.util.spec_from_file_location('sh_asm', os.path.join(here, 'sh_a
 SA = importlib.util.module_from_spec(spec); spec.loader.exec_module(SA)
 spec = importlib.util.spec_from_file_location('addrs', os.path.join(here, 'addrs.py'))
 AD = importlib.util.module_from_spec(spec); spec.loader.exec_module(AD)
+spec = importlib.util.spec_from_file_location('layout', os.path.join(here, 'layout.py'))
+LY = importlib.util.module_from_spec(spec); spec.loader.exec_module(LY)
 Asm = SA.Asm
 
 
@@ -55,7 +57,7 @@ def _load_ri():
     except Exception:
         return None
 
-CODE = 0xFE400
+CODE = LY.REVMATCH_CODE
 TBL = {'EN': 0xFE300, 'MAXPCT': 0xFE304, 'PMAX': 0xFE308, 'VMIN': 0xFE30C, 'BRK': 0xFE310, 'MAXT': 0xFE316,
        'GAIN': 0xFE318, 'DGAIN': 0xFE31C, 'OFS': 0xFE320, 'MAXRPM': 0xFE324,
        'UPEN': 0xFE340, 'UPOFS': 0xFE344,
@@ -77,7 +79,7 @@ WORDS = ('MAXT', 'TWIN', 'TFBT', 'CDLY')        # u16 (calls)
 # diff is just a table edit. Up to 0.9.54 it was one RPM-per-km/h table per gear at 0xFE328 (OLD_K); installing over
 # that works the ratios back out of it, so the car behaves exactly as before.
 GTBL = {'FD': 0xFD000, 'GR': 0xFD004, 'KC': 0xFD01C}
-GTBL_START, GTBL_END = 0xFD000, 0xFD020
+GTBL_START, GTBL_END = LY.GEARING
 GEAR_LIMITS = {'FD': (2.0, 6.0), 'GR': (0.3, 6.0), 'KC': (5.0, 15.0)}   # a gear ratio of 0 = no such gear
 
 # Clutch-slip protection: tables at 0xFD200 (free flash, not checksummed), code at 0xFD240, state RAM at FFFFAC78.
@@ -85,9 +87,9 @@ CS_TBL = {'CSEN': 0xFD200, 'CSVMIN': 0xFD204, 'CSRPM': 0xFD208, 'CSTIME': 0xFD20
 CS_DEFAULTS = {'CSEN': 0.0, 'CSVMIN': 20.0, 'CSRPM': 300.0, 'CSTIME': 55.0, 'CSDELAY': 90.0, 'CSCUT': 30.0}
 CS_LIMITS = {'CSEN': (0.0, 1.0), 'CSVMIN': (5.0, 80.0), 'CSRPM': (100.0, 1500.0), 'CSTIME': (10.0, 255.0),
              'CSDELAY': (0.0, 255.0), 'CSCUT': (0.0, 50.0)}
-CS_START, CS_CODE, CS_END = 0xFD200, 0xFD240, 0xFD400
+(CS_START, CS_END), CS_CODE = LY.CLUTCHSLIP, 0xFD240
 CS_CAP = 50.0                    # at most 50 % less pedal, whatever the table says
-RAM_CS = 0xFFFFAC78              # +0 u8 clutch-up timer, +1 u8 slip-confirm counter, +2 u8 slipping (1),
+RAM_CS = LY.RAM_CLUTCHSLIP[0]     # +0 u8 clutch-up timer, +1 u8 slip-confirm counter, +2 u8 slipping (1),
                                  # +3 u8 gear when slipping, +4 u16 slip events, +6 u16 last slip RPM
 OLD_K = 0xFE328
 SW_ON, SW_OFF, TAPS, SW_VMAX, CAP_FB_RPM, CAP_FB_T = 0x5AA5, 0xA55A, 3, 3.0, 4000.0, 1100
@@ -98,28 +100,28 @@ SW_ON, SW_OFF, TAPS, SW_VMAX, CAP_FB_RPM, CAP_FB_T = 0x5AA5, 0xA55A, 3, 3.0, 400
 CALL_MS, CD_MIN, CD_MAX = 5.5, 0, 91
 CD_REC_MIN, CD_REC_MAX = 9, 73
 CAP_AS, AS_RUNNING = 20.0, 300.0
-CODE_END = 0xFE800
+CODE_END = LY.REVMATCH[1]
 # traction control (build_tc.py) can sit in front of rev-match in the task slot: the task literals then point to TC_CODE
 # and TC calls the routine in TC_NEXT (rev-match, or the factory pedal copy). Its tables are at 0xFE380-0xFE3BF.
-TC_CODE, TC_NEXT = 0xFE800, 0xFE3BC
+TC_CODE, TC_NEXT = LY.TC_CODE, LY.TC_NEXT
 # Two-path throttle software (address set has pedal_copy2 / task_literals2 / pedal_in2; see addrs.py): the second task
 # list's copy routine is replaced by a short entry stub at ENTRY2 that loads pedal_in2 and then runs the same rev-match
 # code (same state and timers, so it runs from both task lists at LFJ1EE's rate). With traction control in front, TC's
 # second entry (TC_ENTRY2) calls it through TC_NEXT2.
-ENTRY2 = 0xFE3C0        # second-entry stub lives in the free gap after TC's tables (FE3C0-FE3FF), so the main routine gets all of FE400-FE800
-TC_ENTRY2, TC_NEXT2 = 0xFE9C0, 0xFE9FC   # TC's second entry and its second-path chain pointer (in TC's code region, clear of the tables)
-TC_NEXT2_LEGACY = 0xFE3B8                # where TC's second-path pointer used to live (it clashed with TC's Kd table); migrate on reinstall
+ENTRY2 = LY.REVMATCH_ENTRY  # second-entry stub lives in the free gap after TC's tables (FE3C0-FE3FF), so the main routine gets all of FE400-FE800
+TC_ENTRY2, TC_NEXT2 = LY.TC_ENTRY2, LY.TC_NEXT2   # TC's second entry and its second-path chain pointer (in TC's code region, clear of the tables)
+TC_NEXT2_LEGACY = LY.TC_NEXT2_LEGACY       # where TC's second-path pointer used to live (it clashed with TC's Kd table); migrate on reinstall
 # Anti-stall (runs whenever rev-match is not active): speed <= ASVMAX, rpm > 300 (running, not cranking),
 # rpm < ASRPM -> virtual pedal = ASGAIN*(ASRPM - rpm), clamped to min(ASMAX, 20); out = max(real, it).
 # Mode while the clutch is down: brake ON  -> downshift: target gear = remembered gear - 1, offset OFS
 #                                 brake OFF -> upshift  : target gear = remembered gear + 1, offset UPOFS (needs UPEN > 0)
 CAP_PCT, CAP_T, GEAR_TOL = 40.0, 600, 0.08
-RAM_STATE, RAM_FLAG = 0xFFFFAC10, 0xFFFFAC12
+RAM_STATE = LY.RAM_REVMATCH[0]; RAM_FLAG = RAM_STATE + 2
 # AC50-57 is traction control's PID RAM (build_tc.py), so the switch block moved to AC5C-65 to avoid clobbering it.
 # AC68-6F holds the deceleration estimate. romdrop uses AC08-0B / AC18-21; none of AC5C-6F is touched by stock or romdrop.
-RAM_SW = 0xFFFFAC5C          # switch + clutch-delay state (AC5C switch, AC5E taps, AC5F last, AC60 window, AC62 conf, AC64 delay)
-RAM_DECV = 0xFFFFAC68        # f32 previous vehicle speed (for the deceleration estimate)
-RAM_DECEL = 0xFFFFAC6C       # f32 smoothed deceleration, km/h/s (exponential moving average)
+RAM_SW = LY.RAM_REVMATCH_SW[0] # switch + clutch-delay state (AC5C switch, AC5E taps, AC5F last, AC60 window, AC62 conf, AC64 delay)
+RAM_DECV = RAM_SW + 0xC       # f32 previous vehicle speed (for the deceleration estimate)
+RAM_DECEL = RAM_SW + 0x10     # f32 smoothed deceleration, km/h/s (exponential moving average)
 DECEL_RATE = 182.0           # task calls per second (~5.5 ms); the km/h/s figure is nominal - tune the slider on the car
 DECEL_ALPHA = 1.0 / 16       # EMA smoothing (~90 ms time constant)
 # every calibration-specific address comes from an address set (scripts/addrs.py; LFJ1EE built in)
@@ -347,6 +349,10 @@ def assemble_clutchslip(A=None):
     pedal by CSCUT % (at most 50) until it stops."""
     A = A or AD.LFJ1EE
     a = Asm(CS_CODE); W = a.w
+    if not clutchslip_available(A):                  # no wheel speeds: only the exit (rev-match always ends here)
+        a.lit('movl', 1, 'P_POUT'); W(0x000B); W(0xF13A)                              # rts ; engine-side pedal = fr3
+        a.pool([('P_POUT', struct.pack('>I', A['pedal_out']))])
+        return a.assemble()
     n = [0]
     def far(cond, label):                         # bt / bf beyond the short range: the opposite short test over a bra
         n[0] += 1; skip = f'_F{n[0]}'
@@ -402,10 +408,16 @@ def assemble_clutchslip(A=None):
     return code
 
 
+def clutchslip_available(A):
+    """clutch-slip protection compares RPM with the rear wheels' speed: it needs the CAN wheel-speed buffer"""
+    return bool(A.get('wheel_speeds'))
+
+
 def write_clutchslip(rom, vals, A):
-    """clutch-slip tables (clamped to CS_LIMITS) and code; the block is erased first"""
+    """clutch-slip tables (clamped to CS_LIMITS) and code; the block is erased first. Without the wheel-speed buffer
+    only rev-match's exit is written, and no tables (the protection isn't there)."""
     rom[CS_START:CS_END] = b'\xFF' * (CS_END - CS_START)
-    for k, adr in CS_TBL.items():
+    for k, adr in (CS_TBL.items() if clutchslip_available(A) else ()):
         lo, hi = CS_LIMITS[k]; rom[adr:adr + 4] = struct.pack('>f', max(lo, min(hi, float(vals[k]))))
     code = assemble_clutchslip(A); rom[CS_CODE:CS_CODE + len(code)] = code
 
@@ -500,7 +512,7 @@ def install(rom, table_values=None, keep_common=True, A=None):
         assert rom[pc2:pc2 + len(bytes.fromhex(A['pedal_copy2_orig']))] == bytes.fromhex(A['pedal_copy2_orig']), 'second pedal-copy routine differs'
         stub = assemble2(A)
     had_rev = cur == CODE
-    free = [(0xFE300, 0xFE380), (0xFE3C0, CODE_END)] if via_tc else [(0xFE300, CODE_END)]   # FE380-FE3BF: TC's tables
+    free = [LY.REVMATCH_TBL, (ENTRY2, CODE_END)] if via_tc else [(LY.REVMATCH_TBL[0], CODE_END)]   # FE380-FE3BF: TC's tables
     assert had_rev or all(b == 0xFF for s, e in free for b in rom[s:e]), 'rev-match area 0xFE300-0xFE7FF is not empty'
     gearing = read_gearing(rom) if had_rev else None
     assert gearing or all(b == 0xFF for b in rom[GTBL_START:GTBL_END]), \
@@ -522,7 +534,6 @@ def install(rom, table_values=None, keep_common=True, A=None):
             v = struct.unpack_from('>H', rom, TBL[k])[0]
             if v != 0xFFFF:        # erased (table not present in older version) -> keep default
                 vals[k] = v
-    assert A.get('wheel_speeds'), f"rev-match's clutch-slip protection needs the CAN wheel-speed buffer, not found for {A['cal']}"
     assert had_rev or all(b == 0xFF for b in rom[CS_START:CS_END]), \
         f'flash 0x{CS_START:05X}-0x{CS_END - 1:05X} (clutch-slip protection) is not empty - another patch is using it'
     cs = dict(CS_DEFAULTS)
@@ -530,7 +541,7 @@ def install(rom, table_values=None, keep_common=True, A=None):
         cs.update({k: v for k, v in read_clutchslip(rom).items() if v == v and CS_LIMITS[k][0] <= v <= CS_LIMITS[k][1]})
     cs.update({k: v for k, v in (table_values or {}).items() if k in CS_TBL})
     vals.update({k: v for k, v in (table_values or {}).items() if k not in CS_TBL})
-    rom[0xFE300:0xFE380] = b'\xFF' * 0x80
+    rom[LY.REVMATCH_TBL[0]:LY.REVMATCH_TBL[1]] = b'\xFF' * (LY.REVMATCH_TBL[1] - LY.REVMATCH_TBL[0])
     rom[CODE:CODE_END] = b'\xFF' * (CODE_END - CODE)   # remove any older rev-match code
     write_tables(rom, vals)
     rom[CODE:CODE + len(code)] = code

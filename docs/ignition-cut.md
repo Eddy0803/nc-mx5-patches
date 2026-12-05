@@ -8,7 +8,7 @@ Above the cut point, **hard spark drops skip charging individual COP coils** thr
 - **Timing retard:** while cutting, spark advance on the cylinders that still fire is reduced by the retard table (existing RETARD path), which cuts torque further.
 - **Factory behaviour kept:** the factory’s own short-dwell mode is left exactly as it was. Shared dwell is **not** shortened for the hard cut when coil addresses are known.
 - **Status (0.9.66):** the COP coil-skip cut is emulator-tested but **not yet tested on a car**. Up to 0.9.65 the cut shortened the shared dwell instead, which is the method proven on an LFJ1EE car. Test the limiter, launch and flat shift on the car before relying on them. The factory itself skips the same coil routine per cylinder (from its own mask, and for every cylinder while ignition is disabled), so a skipped call is a state the ECU expects.
-- **No coil addresses:** the nine manuals still waiting on a stock ROM for `coil_sched` / `coil_lit` keep the legacy shared-dwell shortening path (table `0xFE188`).
+- **No coil addresses:** the nine manuals still waiting on a stock ROM for `coil_sched` / `coil_lit` keep the legacy shared-dwell shortening path (table `0xFE188`), for traction control's spark cuts too.
 
 ## Which cut point applies
 | Situation | Cut point |
@@ -83,7 +83,7 @@ Somewhere safe, with a datalog running (RPM, speed, pedal, fuel pulse width, spa
 - **Dwell hook:** the factory short-dwell flag test at `0x50D00` becomes a call (via literal `0x50DDC`) to the dwell routine at `0xFE000`. With COP, it still runs CUTCHK (to keep the latch current) but returns the normal dwell map; hard cuts are coil skips.
 - **Spark hook:** the load of a factory spark-advance term (`FFFF7D68`) at `0x4DAE8` becomes a call (via literal `0x4DCC0`) to the retard routine, which returns that term minus the retard while cutting.
 - **COP coil hook:** installing the ignition cut calls `ensure_coil_hook` so the trampoline at `0xFF400` is present. While Enable > 0 and latch `FFFFAC58` is set, each coil-charge call skips that cylinder (shared with rotational idle’s pattern cuts and TC’s pending `FFFFAC4E`).
-- **Fixed address:** the retard routine stays at `0xFE0AE` (the cut check is padded where the old TC flag test was). Traction control from 0.9.65 and earlier calls it there, so a file whose ignition cut is updated without refreshing TC keeps working.
+- **Fixed address:** the retard routine stays at `0xFE0AE` (with COP, the cut check is padded where the TC flag test is on calibrations without coil addresses). Traction control from 0.9.65 and earlier calls it there, so a file whose ignition cut is updated without refreshing TC keeps working.
 - **Cut check:** one shared routine, used by dwell (latch update) and retard. It reads RPM, speed, pedal and the clutch switch. The only RAM it writes is the hysteresis latch, one byte at `FFFFAC58`, unused by the factory software and romdrop (every port checks it).
 - **Checksums:** code `0xFE000`–`0xFE17F`, tables `0xFE180`–`0xFE1B3`, cut-point routine `0xFE200`–`0xFE2FF`, in flash the factory software doesn't use or checksum. The two hooks are in checksummed blocks, so the flashing tool must recalculate the checksums.
 

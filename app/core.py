@@ -53,6 +53,15 @@ def guess_cal(rom):
     return (next(iter(ids)).decode() if ids else None), None
 
 
+def slot_target(rom, A):
+    """what the pedal-copy task slot runs under traction control and rotational idle's air task (rev-match or the factory
+    copy): the slot runs [TC ->] [air task ->] that"""
+    t = TC.next_target(rom, A)
+    if RI.air_available(A) and t == RI.assemble_task(A)[1]:
+        t = struct.unpack_from('>I', rom, RI.TASK_NEXT)[0]
+    return t
+
+
 def state(rom, A):
     """which patches are installed and their current settings"""
     st = {'igncut': False, 'revmatch': False, 'overrun': False, 'tc': False, 'rotidle': False,
@@ -70,7 +79,7 @@ def state(rom, A):
     if A.get('task_literals') and TC.installed(rom, A):
         st['tc'] = True
         st['tcv'] = TC.read_tables(rom)
-    if A.get('task_literals') and TC.next_target(rom, A) == CODE_RV:        # directly, or underneath traction control
+    if A.get('task_literals') and slot_target(rom, A) == CODE_RV:          # directly, or under TC / rotational idle's air task
         st['revmatch'] = True
         st['rv'] = {k: struct.unpack_from('>f', rom, RV.TBL[k])[0] for k in RV.FLOATS}
         st['rv']['BRK'] = struct.unpack_from('>I', rom, RV.TBL['BRK'])[0]
@@ -97,8 +106,13 @@ IG_CODE_SIG = 0xB0          # the first 0xB0 bytes of the ignition-cut code are 
 
 
 def is_this_igncut(rom, A):
-    """the ROM's ignition-cut code is this standalone patch (perhaps built with other addresses)"""
-    return bytes(rom[IG.CODE:IG.CODE + IG_CODE_SIG]) == IG.assemble(A)[0][:IG_CODE_SIG]
+    """the ROM's ignition-cut code is this standalone patch (perhaps built with other addresses). The COP and no-coil
+    builds differ in one branch and in TC's cut-flag test (nops with COP; 0.9.66-0.9.67 used nops for both)."""
+    def masked(b):
+        b = bytearray(b[:IG_CODE_SIG]); o = IG.TC_TEST_AT - IG.CODE
+        b[o:o + IG.TC_TEST_LEN] = bytes(IG.TC_TEST_LEN); return bytes(b)
+    cur = masked(rom[IG.CODE:IG.CODE + IG_CODE_SIG])
+    return any(cur == masked(IG.assemble(A, cop=cop)[0]) for cop in (True, False))
 
 
 def remove_igncut(rom, A):

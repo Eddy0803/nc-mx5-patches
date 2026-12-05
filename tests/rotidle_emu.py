@@ -8,8 +8,8 @@ here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.normpath(os.path.join(here, '..'))
 sys.path.insert(0, os.path.join(root, 'scripts'))
 
-src = open(os.path.join(here, 'revemu.py'), encoding='utf-8-sig').read()
-exec(src[:src.index('\nrom = bytearray')], globals())
+sys.path.insert(0, here)
+from sh2emu import f2b, b2f, CPU, load
 
 
 class ICPU(CPU):
@@ -45,12 +45,9 @@ class ICPU(CPU):
         return super().step(pc, slot)
 
 
-def _load(name):
-    s = importlib.util.spec_from_file_location(name, os.path.join(root, 'scripts', name + '.py'))
-    m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
 
 
-AD, RI, OV = (_load(n) for n in ('addrs', 'build_rotidle', 'build_overrun'))
+AD, RI, OV = (load(n) for n in ('addrs', 'build_rotidle', 'build_overrun'))
 A = dict(AD.LFJ1EE)
 FACT = A['coil_sched']
 STUB = 0x3F000

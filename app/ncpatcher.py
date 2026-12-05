@@ -41,7 +41,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '0.9.67 beta'
+VERSION = '0.9.68 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -429,7 +429,8 @@ class App(tk.Tk):
         ttk.Checkbutton(g, text='Upshift hold (clutch, no brake)', variable=self.rv_up).grid(row=2, column=0, columnspan=2, sticky='w', **PAD)
         ttk.Checkbutton(g, text='Anti-stall', variable=self.rv_as).grid(row=3, column=0, columnspan=2, sticky='w', **PAD)
         ttk.Checkbutton(g, text='Downshift on/off switch (stopped: clutch + 3 brake taps)', variable=self.rv_sw).grid(row=4, column=0, columnspan=2, sticky='w', **PAD)
-        self.rv_cs = tk.BooleanVar(); ttk.Checkbutton(g, text='Clutch-slip protection (cut pedal while the clutch slips)', variable=self.rv_cs).grid(row=20, column=0, columnspan=2, sticky='w', **PAD)
+        self.rv_cs = tk.BooleanVar(); self.rv_cs_chk = ttk.Checkbutton(g, text='Clutch-slip protection (cut pedal while the clutch slips)', variable=self.rv_cs)
+        self.rv_cs_chk.grid(row=20, column=0, columnspan=2, sticky='w', **PAD)
         # clutch hold delay: how long the clutch must stay down before downshift rev-match / upshift hold act
         cf = ttk.Frame(g); cf.grid(row=5, column=0, columnspan=2, sticky='we', padx=px(6), pady=(px(4), 0))
         self.rv_cd = tk.DoubleVar(value=self.CD_DEFAULT_MS)
@@ -807,6 +808,9 @@ class App(tk.Tk):
         rv_ok = core.rev_available(A)
         self.rv_chk.config(state='normal' if rv_ok else 'disabled')
         if not rv_ok: self.rv_on.set(False)
+        cs_ok = rv_ok and core.RV.clutchslip_available(A)                 # needs the CAN wheel-speed buffer
+        self.rv_cs_chk.config(state='normal' if cs_ok else 'disabled')
+        if not cs_ok: self.rv_cs.set(False)
         self.rv_note.config(text='' if rv_ok else 'Rev-match is not available for this calibration: its throttle software is laid '
                                                   'out differently (see docs/calibrations.md).')
         ov_ok = core.overrun_available(A)

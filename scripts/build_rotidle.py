@@ -38,21 +38,21 @@ def _load(name):
     m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
 
 
-SA, AD, OV = (_load(n) for n in ('sh_asm', 'addrs', 'build_overrun'))
+SA, AD, OV, LY = (_load(n) for n in ('sh_asm', 'addrs', 'build_overrun', 'layout'))
 Asm = SA.Asm
 
-COIL, COIL_END = 0xFF400, 0xFF580
+COIL, COIL_END = LY.COIL
 # air + TCS gates: after romdrop (ends ~0xFC843). FD200-FD3FF is rev-match clutch-slip;
 # FD0F0-FD1FF is TC torque-limit prototype; FD020 gap is only 0xD0 (too small for this task).
-TASK, TASK_END = 0xFC900, 0xFCB00
-TBL_START, TBL_END = 0xFF580, 0xFF5C0
-COIL_NEXT = 0xFF5A8
+TASK, TASK_END = LY.ROTIDLE_AIR
+TBL_START, TBL_END = LY.ROTIDLE_TBL
+COIL_NEXT = LY.COIL_NEXT
 VER_ADDR, VERSION = 0xFF5AC, 6          # v6: igncut hard cuts via Enable+latch; v5: air at FC900
 TASK_NEXT, TASK_NEXT2 = 0xFF5B4, 0xFF5B8
 CODE, NEXT = COIL, COIL_NEXT
 # traction control (build_tc) may sit in front of our air task in the same slot
-TC_CODE, TC_NEXT = 0xFE800, 0xFE3BC
-TC_ENTRY2, TC_NEXT2 = 0xFE9C0, 0xFE9FC
+TC_CODE, TC_NEXT = LY.TC_CODE, LY.TC_NEXT
+TC_ENTRY2, TC_NEXT2 = LY.TC_ENTRY2, LY.TC_NEXT2
 LEGACY_AIR = (0xFD200, 0xFD400)         # v4 air/gates (clashes with clutch-slip; cleared on upgrade)
 LEGACY_AIR_V3 = (0xFD020, 0xFD0F0)
 
@@ -97,12 +97,12 @@ LIMITS = {
 
 # ACE8 counter, ACE9 cutting, ACEA engaged, ACEB lockout,
 # ACEC unused, ACEE u16 engage task-calls, ACF0 last cut cyl
-RAM_STATE = 0xFFFFACE8
+RAM_STATE = LY.RAM_ROTIDLE[0]
 # TC pending cylinder cuts (written by build_tc, consumed here)
-RAM_TC_PEND = 0xFFFFAC4E
+RAM_TC_PEND = LY.TC_PEND
 # ignition-cut hysteresis latch + Enable (build_igncut): hard COP skips while both active
-RAM_IG_LATCH = 0xFFFFAC58
-IG_EN = 0xFE180
+RAM_IG_LATCH = LY.IGNCUT_LATCH
+IG_EN = LY.IGNCUT_EN
 ENGAGED = LOCKOUT = 0x5A
 COIL_VERS = (3, 4, 5, 6)
 
@@ -374,8 +374,8 @@ def install(rom, table_values=None, keep_tables=True, A=None):
         had = True
     elif prior == 2:
         dw_lit = AD.dwell_info(A)['dwell_lit']
-        if struct.unpack_from('>I', rom, dw_lit)[0] == 0xFF400:
-            rom[dw_lit:dw_lit + 4] = rom[0xFF5A8:0xFF5AC]
+        if struct.unpack_from('>I', rom, dw_lit)[0] == COIL:
+            rom[dw_lit:dw_lit + 4] = rom[COIL_NEXT:COIL_NEXT + 4]
         rom[COIL:TBL_END] = b'\xFF' * (TBL_END - COIL)
         notes = ['upgraded rotational idle to DSC/TCS-off COP hook (v6)']
         nxt = fact
@@ -443,7 +443,7 @@ def install(rom, table_values=None, keep_tables=True, A=None):
                     vals[k] = v
             # v3 MINRPM -> TARGET
             if prior == 3:
-                old = struct.unpack_from('>f', rom, 0xFF58C)[0]
+                old = struct.unpack_from('>f', rom, TBL['TARGET'])[0]
                 if old == old and 800 <= old <= 2000:
                     vals['TARGET'] = old
         except Exception:
@@ -517,8 +517,8 @@ def remove(rom, A=None):
     if not coil_lit:
         return False
     cur = struct.unpack_from('>I', rom, coil_lit)[0]
-    if struct.unpack_from('>I', rom, AD.dwell_info(A)['dwell_lit'])[0] == 0xFF400 and rom[VER_ADDR] == 2:
-        rom[AD.dwell_info(A)['dwell_lit']:AD.dwell_info(A)['dwell_lit'] + 4] = rom[0xFF5A8:0xFF5AC]
+    if struct.unpack_from('>I', rom, AD.dwell_info(A)['dwell_lit'])[0] == COIL and rom[VER_ADDR] == 2:
+        rom[AD.dwell_info(A)['dwell_lit']:AD.dwell_info(A)['dwell_lit'] + 4] = rom[COIL_NEXT:COIL_NEXT + 4]
     if cur != COIL and rom[VER_ADDR] not in (2,) + COIL_VERS:
         return False
     tc_here = bool(A.get('task_literals')) and struct.unpack_from('>I', rom, A['task_literals'][0])[0] == TC_CODE

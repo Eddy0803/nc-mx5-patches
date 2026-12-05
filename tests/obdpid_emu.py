@@ -7,12 +7,9 @@ usage: obdpid_emu.py rom_with_obdpid.bin"""
 import sys, struct, os, importlib.util, itertools
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-src = open(os.path.join(HERE, 'revemu.py'), encoding='utf-8-sig').read()
-exec(src[:src.index('rom = bytearray')])          # f2b, b2f, CPU (shared SH-2E subset)
-def _load(name):
-    s = importlib.util.spec_from_file_location(name, os.path.join(HERE, '..', 'scripts', name + '.py'))
-    m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
-AD, OB, IG = _load('addrs'), _load('build_obdpid'), _load('build_igncut')
+sys.path.insert(0, HERE)
+from sh2emu import f2b, b2f, CPU, load
+AD, OB, IG = load('addrs'), load('build_obdpid'), load('build_igncut')
 
 class OCPU(CPU):
     FPUL = 0

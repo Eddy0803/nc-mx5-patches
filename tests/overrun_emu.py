@@ -2,14 +2,10 @@
 The factory DFCO routine is replaced by a stub that writes a chosen multiplier (it is factory code we do not change)."""
 import sys, struct, os, importlib.util
 
-f2b = lambda v: struct.pack('>f', v)
-b2f = lambda b: struct.unpack('>f', b)[0]
-
 _here = os.path.dirname(os.path.abspath(__file__))
-def _load(name):
-    s = importlib.util.spec_from_file_location(name, os.path.join(_here, '..', 'scripts', name + '.py'))
-    m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
-AD = _load('addrs'); OV = _load('build_overrun')
+sys.path.insert(0, _here)
+from sh2emu import f2b, b2f, CPU as BaseCPU, load
+AD = load('addrs'); OV = load('build_overrun')
 
 rom = bytearray(open(sys.argv[1], 'rb').read())
 A = AD.for_rom(rom)
@@ -20,71 +16,26 @@ ST = OV.RAM_STATE
 factory_mult = [0.0]
 
 
-class CPU:
+class CPU(BaseCPU):
+    """the shared CPU, plus push / pop of PR, bsr, dt, fcmp/eq, a division-by-zero check, and the factory DFCO routine
+    stubbed out (jsr to it writes the chosen multiplier)"""
     def __init__(self):
-        self.r = [0] * 16; self.fr = [0.0] * 16; self.T = 0; self.PR = 0
-        self.r[15] = 0xFFFFB000; self.tr, self.tf = set(), set()
-    def mem(self, a, n):
-        a &= 0xFFFFFFFF
-        if a < 0x100000: return bytes(rom[a:a + n])
-        assert a >= 0xFFFF0000, hex(a); return R(a, n)
-    def wmem(self, a, d):
-        a &= 0xFFFFFFFF; assert a >= 0xFFFF0000, f'write to 0x{a:08X}'; S(a, d)
-    def setr(self, n, v): self.r[n] = v & 0xFFFFFFFF; self.tr.add(n)
-    def setf(self, n, v): self.fr[n] = b2f(f2b(v)); self.tf.add(n)
-    sx8 = staticmethod(lambda b: b - 256 if b & 0x80 else b)
+        super().__init__(rom, ram); self.r[15] = 0xFFFFB000
     def step(self, pc, slot=False):
-        op = struct.unpack_from('>H', rom, pc)[0]; n, m, d = (op >> 8) & 15, (op >> 4) & 15, op & 0xFF; hi = op >> 12; nx = pc + 2
-        if hi == 0xD: self.setr(n, struct.unpack('>I', self.mem((pc & ~3) + 4 + d * 4, 4))[0])
-        elif op >> 8 == 0xC7: self.setr(0, (pc & ~3) + 4 + d * 4)
-        elif hi == 0xE: self.setr(n, self.sx8(d))
-        elif op & 0xF00F == 0x6000: self.setr(n, self.sx8(self.mem(self.r[m], 1)[0]))
-        elif op & 0xF00F == 0x6002: self.setr(n, struct.unpack('>I', self.mem(self.r[m], 4))[0])
-        elif op & 0xF00F == 0x6003: self.setr(n, self.r[m])
-        elif op & 0xF00F == 0x600C: self.setr(n, self.r[m] & 0xFF)
-        elif op & 0xF00F == 0x2009: self.setr(n, self.r[n] & self.r[m])
-        elif op & 0xF00F == 0x2008: self.T = int((self.r[n] & self.r[m]) == 0)
-        elif op & 0xF00F == 0x3000: self.T = int(self.r[n] == self.r[m])
-        elif op & 0xF00F == 0x3002: self.T = int(self.r[n] >= self.r[m])
-        elif op & 0xF0FF == 0x0029: self.setr(n, self.T)
-        elif op >> 8 == 0x84: self.setr(0, self.sx8(self.mem(self.r[(op >> 4) & 15] + (op & 15), 1)[0]))
-        elif op >> 8 == 0x80: self.wmem(self.r[(op >> 4) & 15] + (op & 15), bytes([self.r[0] & 0xFF]))
-        elif op >> 8 == 0x88: self.T = int(self.r[0] == (self.sx8(d) & 0xFFFFFFFF))
-        elif op == 0x0009: pass
-        elif op == 0x4F22: self.setr(15, self.r[15] - 4); self.wmem(self.r[15], struct.pack('>I', self.PR))
-        elif op == 0x4F26: self.PR = struct.unpack('>I', self.mem(self.r[15], 4))[0]; self.setr(15, self.r[15] + 4)
-        elif op & 0xF00F == 0xF008: self.setf(n, b2f(self.mem(self.r[m], 4)))
-        elif op & 0xF00F == 0xF006: self.setf(n, b2f(self.mem(self.r[0] + self.r[m], 4)))
-        elif op & 0xF00F == 0xF007: self.wmem(self.r[0] + self.r[n], f2b(self.fr[m]))
-        elif op & 0xF00F == 0xF00A: self.wmem(self.r[n], f2b(self.fr[m]))
-        elif op & 0xF0FF == 0xF08D: self.setf(n, 0.0)
-        elif op & 0xF0FF == 0xF09D: self.setf(n, 1.0)
-        elif op & 0xF00F == 0xF005: self.T = int(self.fr[n] > self.fr[m])
-        elif op & 0xF00F == 0xF004: self.T = int(self.fr[n] == self.fr[m])
-        elif op & 0xF00F == 0xF00C: self.setf(n, self.fr[m])
-        elif op & 0xF00F == 0xF000: self.setf(n, self.fr[n] + self.fr[m])
-        elif op & 0xF00F == 0xF001: self.setf(n, self.fr[n] - self.fr[m])
-        elif op & 0xF00F == 0xF002: self.setf(n, self.fr[n] * self.fr[m])
-        elif op & 0xF00F == 0xF003:
-            assert self.fr[m] != 0.0, f'division by zero at {pc:05X}'
-            self.setf(n, self.fr[n] / self.fr[m])
-        elif op >> 8 in (0x89, 0x8B):
-            assert not slot; take = self.T == (1 if op >> 8 == 0x89 else 0)
-            return pc + 4 + self.sx8(d) * 2 if take else nx
-        elif op & 0xF0FF == 0x400B:                                   # jsr @Rn
+        op = struct.unpack_from('>H', rom, pc)[0]; n, m = (op >> 8) & 15, (op >> 4) & 15
+        if op == 0x4F22: self.setr(15, self.r[15] - 4); self.wmem(self.r[15], struct.pack('>I', self.PR)); return pc + 2
+        if op == 0x4F26: self.PR = struct.unpack('>I', self.mem(self.r[15], 4))[0]; self.setr(15, self.r[15] + 4); return pc + 2
+        if op & 0xF00F == 0xF004: self.T = int(self.fr[n] == self.fr[m]); return pc + 2
+        if op & 0xF00F == 0xF003: assert self.fr[m] != 0.0, f'division by zero at {pc:05X}'
+        if op & 0xF0FF == 0x4010: self.setr(n, self.r[n] - 1); self.T = int(self.r[n] == 0); return pc + 2   # dt
+        if op & 0xF0FF == 0x400B:                                   # jsr @Rn
             t = self.r[n]; self.step(pc + 2, True)
             if t == A['dfco_routine']:                                # factory DFCO: stub
                 S(A['dfco_mult'], f2b(factory_mult[0])); return pc + 4
             self.PR = pc + 4; return t
-        elif op == 0x000B: t = self.PR; self.step(pc + 2, True); return t
-        elif hi == 0xB:                                                # bsr
+        if op >> 12 == 0xB:                                         # bsr
             dd = op & 0xFFF; dd = dd - 4096 if dd & 0x800 else dd; self.PR = pc + 4; self.step(pc + 2, True); return pc + 4 + dd * 2
-        elif op & 0xF00F == 0xF009: self.setf(n, b2f(self.mem(self.r[m], 4))); self.setr(m, self.r[m] + 4)
-        elif op & 0xF0FF == 0x4010: self.setr(n, self.r[n] - 1); self.T = int(self.r[n] == 0)   # dt
-        elif hi == 0xA:
-            dd = op & 0xFFF; dd = dd - 4096 if dd & 0x800 else dd; self.step(pc + 2, True); return pc + 4 + dd * 2
-        else: raise NotImplementedError(f'{op:04X} @ {pc:05X}')
-        return nx
+        return super().step(pc, slot)
     def call(self, a):
         self.PR = 0xDEAD0; pc = a; k = 0
         while pc != 0xDEAD0:

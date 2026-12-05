@@ -50,6 +50,8 @@ spec = importlib.util.spec_from_file_location('sh_asm', os.path.join(here, 'sh_a
 SA = importlib.util.module_from_spec(spec); spec.loader.exec_module(SA)
 spec = importlib.util.spec_from_file_location('addrs', os.path.join(here, 'addrs.py'))
 AD = importlib.util.module_from_spec(spec); spec.loader.exec_module(AD)
+spec = importlib.util.spec_from_file_location('layout', os.path.join(here, 'layout.py'))
+LY = importlib.util.module_from_spec(spec); spec.loader.exec_module(LY)
 
 
 def _load_ri():
@@ -64,7 +66,7 @@ def coil_available(A=None):
         return True
     return A.get('cal') == 'LFJ1EE'
 
-CODE, CODE_END = 0xFE000, 0xFE180
+CODE, CODE_END = LY.IGNCUT
 TBL = {'EN': 0xFE180, 'OFS': 0xFE184, 'DW': 0xFE188, 'RET': 0xFE18C, 'FS': 0xFE190, 'LAUNCH': 0xFE194,
        'VSPLIT': 0xFE198, 'FSAPP': 0xFE19C}
 TBL_END = 0xFE1A0
@@ -72,10 +74,11 @@ TBL_END = 0xFE1A0
 OH_TBL = {'OHEN': 0xFE1A0, 'OHT1': 0xFE1A4, 'OHT2': 0xFE1A8, 'OHRPM': 0xFE1AC, 'HYST': 0xFE1B0}
 OH_DEFAULTS = {'OHEN': 0.0, 'OHT1': 110.0, 'OHT2': 120.0, 'OHRPM': 5000.0, 'HYST': 0.0}
 OH_LIMITS = {'OHEN': (0.0, 1.0), 'OHT1': (90.0, 130.0), 'OHT2': (95.0, 140.0), 'OHRPM': (3000.0, 7500.0), 'HYST': (0.0, 500.0)}
-OH_CODE, OH_END = 0xFE200, 0xFE300
+OH_CODE, OH_END = LY.IGNCUT_OH
+assert TBL['EN'] == LY.IGNCUT_EN and OH_TBL['HYST'] + 4 == LY.IGNCUT_TBL[1]
 OH_FLOOR = 3000.0
 MAX_HYST = 500.0               # rpm, also enforced in code
-RAM_LATCH = 0xFFFFAC58         # u8: 1 while the cut is on (hysteresis latch). Unused by stock and romdrop code; every
+RAM_LATCH = LY.IGNCUT_LATCH    # u8: 1 while the cut is on (hysteresis latch). Unused by stock and romdrop code; every
                                # port checks AC50-AC59 for factory references (tools/port.py)
 OLD_RETARD = 0xFE0A4          # RETARD address of the version without overheat protection (0.9.x up to 0.9.13)
 DEFAULTS = {'EN': 1.0, 'OFS': -300.0, 'DW': 0.3, 'RET': 5.0, 'FS': 0.0, 'LAUNCH': 0.0, 'VSPLIT': 10.0, 'FSAPP': 80.0}
@@ -84,10 +87,11 @@ LIMITS = {'DW': (0.2, 3.0), 'RET': (0.0, 15.0), 'OFS': (-1000.0, 0.0), 'FS': (0.
 MIN_DWELL = 0.2
 
 # every calibration-specific address comes from an address set (scripts/addrs.py; LFJ1EE built in)
-TC_TBL_EN, TC_RAM_ACT = 0xFE380, 0xFFFFAC4B
-TC_SPARK = 0xFEA00          # traction control's timing hook (build_tc.SPK): when the spark literal points there, TC calls RETARD
-RETARD_AT = 0xFE0AE          # RETARD's address since 0.9.57 (TC's timing hook calls it directly)
-ROTIDLE_CODE, ROTIDLE_NEXT = 0xFF400, 0xFF5A8   # legacy v2 rotidle dwell chain (v3+ uses coil_lit instead)
+TC_TBL_EN, TC_RAM_ACT = LY.TC_EN, LY.TC_RAM_ACT
+TC_SPARK = LY.TC_SPARK_CODE  # traction control's timing hook (build_tc.SPK): when the spark literal points there, TC calls RETARD
+TC_TEST_AT, TC_TEST_LEN = 0xFE030, 22   # TC's cut-flag test in CUTCHK (nops with COP), see assemble()
+RETARD_AT = LY.RETARD_AT     # RETARD's address since 0.9.57 (TC's timing hook calls it directly)
+ROTIDLE_CODE, ROTIDLE_NEXT = LY.COIL_CODE, LY.COIL_NEXT   # legacy v2 rotidle dwell chain (v3+ uses coil_lit instead)
 
 
 def assemble(A=None, cop=None):
@@ -112,10 +116,17 @@ def assemble(A=None, cop=None):
     a.L('OFF'); W(0x000B); W(0x0008)
     # ---- CUTCHK: T = cutting.  clobbers r0, r1, fr0, fr3, fr5
     a.L('CUTCHK')
-    # Hard spark drops / TC cuts are per-cylinder via the COP coil hook, not AC4B shared dwell.
-    # 11 nops where the old TC-flag test was, so RETARD stays at 0xFE0AE: traction control from 0.9.65 and earlier
-    # calls RETARD at that fixed address, and a file whose ignition cut is updated without refreshing TC must keep working.
-    for _ in range(11): W(0x0009)
+    # TC's spark cuts. With COP they are per-cylinder coil skips (the coil hook reads TC's pending cuts), so this slot is
+    # 11 nops. Without coil addresses, TC cuts the way it did up to 0.9.65: while TC's cut flag (AC4B) is set, cut
+    # (shared dwell). Either way the slot is 11 words, so RETARD stays at 0xFE0AE (traction control from 0.9.65 and
+    # earlier calls RETARD at that fixed address).
+    if cop:
+        for _ in range(11): W(0x0009)
+    else:
+        a.lit('movl', 1, 'P_TCEN'); W(0xF018); W(0xF38D); W(0xF035); a.br('bf', 'NOTC')    # TC Enable > 0
+        a.lit('movl', 1, 'P_TCACT'); W(0x6010); W(0x8801); a.br('bf', 'NOTC'); W(0x000B); W(0x0018)   # TC cutting: T = 1
+        a.L('NOTC')
+    a.L('TCEND')
     a.lit('movl', 1, 'P_EN'); W(0xF018); W(0xF38D); W(0xF035); a.br('bf', 'RET0')      # Enable > 0
     a.lit('movl', 1, 'P_FCUT'); W(0xF318); a.lit('movl', 1, 'P_OFS'); W(0xF518); W(0xF350)   # fr3 = fuel cut + offset
     a.lit('movl', 1, 'P_CLUTCH'); W(0x6010); W(0x8801); a.br('bf', 'CMP')             # clutch pressed?
@@ -141,9 +152,11 @@ def assemble(A=None, cop=None):
             ('P_EN', P(TBL['EN'])), ('P_FCUT', P(A['fuel_cut_rpm'])),
             ('P_OFS', P(TBL['OFS'])), ('P_CLUTCH', P(A['clutch'])), ('P_VSS', P(A['speed'])), ('P_VSPLIT', P(TBL['VSPLIT'])),
             ('P_LAUNCH', P(TBL['LAUNCH'])), ('P_FS', P(TBL['FS'])), ('P_APP', P(A.get('igncut_pedal') or A['pedal_in'])), ('P_FSAPP', P(TBL['FSAPP'])),
-            ('P_RPM', P(A['rpm'])), ('P_TERM', P(A['spark_term'])), ('P_RET', P(TBL['RET'])), ('P_OHLIM', P(OH_CODE))])
+            ('P_RPM', P(A['rpm'])), ('P_TERM', P(A['spark_term'])), ('P_RET', P(TBL['RET'])), ('P_OHLIM', P(OH_CODE))]
+           + ([] if cop else [('P_TCEN', P(TC_TBL_EN)), ('P_TCACT', P(TC_RAM_ACT))]))   # appended: the others keep their place
     code = a.assemble()
     assert a.labels['DWELL'] == CODE and CODE + len(code) <= CODE_END, hex(CODE + len(code))
+    assert (a.labels['CUTCHK'], a.labels['TCEND']) == (TC_TEST_AT, TC_TEST_AT + TC_TEST_LEN), (hex(a.labels['CUTCHK']), hex(a.labels['TCEND']))
     assert a.labels['RETARD'] == RETARD_AT, hex(a.labels['RETARD'])      # fixed: older TC calls it here
     return code + b'\xFF' * (CODE_END - CODE - len(code)), a.labels['DWELL'], a.labels['RETARD']
 

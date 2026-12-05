@@ -21,13 +21,16 @@ here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location('addrs', os.path.join(here, 'addrs.py'))
 AD = importlib.util.module_from_spec(spec); spec.loader.exec_module(AD)
 
+spec = importlib.util.spec_from_file_location('layout', os.path.join(here, 'layout.py'))
+LY = importlib.util.module_from_spec(spec); spec.loader.exec_module(LY)
+
 # patch kind (from the file name) -> (suffix, table ranges: settings you may have changed, skipped when checking
 # a ROM before removal and erased on removal)
-KINDS = {'_igncut.patch': ('igncut', [(0xFE180, 0xFE1B4)]),     # + hysteresis (0.9.57)
-         '_downshift_revmatch.patch': ('revmatch', [(0xFE300, 0xFE380), (0xFD000, 0xFD020), (0xFD200, 0xFD240)]),   # + gearing, clutch slip
-         '_overrun.patch': ('overrun', [(0xFF000, 0xFF060)])}
-FREE = [(0xFC900, 0xFCB00), (0xFD000, 0xFD020), (0xFD020, 0xFD0F0), (0xFD200, 0xFD400), (0xFE000, 0xFF5C0)]
-# patches' code/tables: erased (0xFF) in stock (igncut/rotidle/TC coil FF400-FF5BF, air/gates FC900-FCAFF)
+KINDS = {'_igncut.patch': ('igncut', [LY.IGNCUT_TBL]),
+         '_downshift_revmatch.patch': ('revmatch', [LY.REVMATCH_TBL, LY.GEARING, (LY.CLUTCHSLIP[0], 0xFD240)]),   # + clutch-slip tables
+         '_overrun.patch': ('overrun', [(LY.OVERRUN[0], 0xFF060)])}
+# every patch's flash (erased, 0xFF, in stock), plus rotational idle's old air task at 0xFD020 (v3)
+FREE = sorted(LY.FLASH.values()) + [(0xFD020, 0xFD0F0)]
 in_free = lambda i: any(a <= i < b for a, b in FREE)
 
 

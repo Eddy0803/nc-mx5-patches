@@ -9,7 +9,7 @@ NC Patcher includes ready-made ports for **85 manual-gearbox calibrations**: dro
 | Ignition cut + rev-match + overrun + traction control + rotational idle | 85 (29 of them two-path, see below) |
 | None: automatic gearbox | 28 |
 
-Rotational idle and TC spark cuts need the per-cylinder COP coil-charge hook (`coil_sched` / `coil_lit`). Those addresses are ported for every manual calibration that has a stock ROM on [romdroptuning.net](https://romdroptuning.net/) (76 of 85). The other 9 manuals keep the same other patches; rotational idle / TC COP cuts stay unavailable until their stock ROM is ported the same way.
+Rotational idle and TC spark cuts need the per-cylinder COP coil-charge hook (`coil_sched` / `coil_lit`). Those addresses are ported for every manual calibration that has a stock ROM on [romdroptuning.net](https://romdroptuning.net/) (76 of 85). The other 9 manuals keep the same other patches. Rotational idle stays unavailable until their stock ROM is ported the same way, and TC drops sparks by shortening the shared dwell instead (as up to 0.9.65).
 
 ## Manual calibrations
 
@@ -109,7 +109,7 @@ Rev-match works by taking over the routine that copies the accelerator pedal to 
 
 **Factory pedal override, alt shape (4: L843EB, L843EC, LF9HED, LF9JED):** these write the engine-side pedal from a factory override routine whose instruction order differs from the LF9WEB shape `port.py` originally matched. The alt shape is recognised now (override byte `0xBACA6`, currently 0 on all four stock ROMs), so rev-match, traction control and rotational-idle air bump install like the other manuals.
 
-**Traction control** runs from the same task slots as rev-match, so it's available on exactly the same 85 calibrations. On all 85, its RAM (`AC40`–`AC4E`) is free and `tc_emu.py` passes. Spark cuts use the COP coil hook (same as rotational idle).
+**Traction control** runs from the same task slots as rev-match, so it's available on exactly the same 85 calibrations. On all 85, its RAM (`AC40`–`AC4E`) is free and `tc_emu.py` passes. Spark cuts use the COP coil hook (same as rotational idle), or the shared dwell on the 9 manuals without coil addresses.
 
 **Rotational idle** (DSC/TCS off = on) is available on every manual calibration with a ported `coil_sched` / `coil_lit` (76 verified against [romdroptuning.net](https://romdroptuning.net/) OEM ROMs), including air bump on all 85 manuals that have a pedal-copy task slot.
 

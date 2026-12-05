@@ -44,10 +44,10 @@ here = os.path.dirname(os.path.abspath(__file__))
 def _load(name):
     s = importlib.util.spec_from_file_location(name, os.path.join(here, name + '.py'))
     m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
-SA, AD, IG, RV, OV, TC = (_load(n) for n in ('sh_asm', 'addrs', 'build_igncut', 'build_revmatch', 'build_overrun', 'build_tc'))
+SA, AD, IG, RV, OV, TC, LY = (_load(n) for n in ('sh_asm', 'addrs', 'build_igncut', 'build_revmatch', 'build_overrun', 'build_tc', 'layout'))
 Asm = SA.Asm
 
-REGION, REGION_END = 0xFEC00, 0xFF000
+REGION, REGION_END = LY.OBDPID
 ORIG_SUP, ORIG_DATA, VER_ADDR = 0xFEC00, 0xFEC04, 0xFEC08     # factory targets of the two literals; layout version
 VERSION = 2                     # 1: F1-FA (0.9.51); 2: + FB-FF, E1-E8
 CODE = 0xFEC10
@@ -70,7 +70,6 @@ OV_EN, OV_ARM, OV_ACT = OV.TBL['EN'], OV.RAM_STATE + 4, OV.RAM_STATE + 5
 OV_TIME, OV_RET, OV_SPORT = OV.RAM_STATE, OV.RAM_STATE + 8, OV.RAM_STATE + 13   # ACD0 s left, ACD8 retard, ACDD sport
 IG_EN = IG.TBL['EN']
 OV_MAGIC = 0x5A
-assert TC.RAM_STATE + 11 == IG.TC_RAM_ACT and RV.RAM_STATE == 0xFFFFAC10 and OV.RAM_STATE == 0xFFFFACD0
 
 
 def _pat(s):

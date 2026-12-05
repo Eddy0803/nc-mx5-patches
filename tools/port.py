@@ -30,6 +30,7 @@ def _load(name):
 
 
 AD = _load('addrs')
+LY = _load('layout')
 REF = AD.LFJ1EE
 u16 = lambda b, a: struct.unpack_from('>H', b, a)[0]
 u32 = lambda b, a: struct.unpack_from('>I', b, a)[0]
@@ -40,8 +41,9 @@ SITE_KEYS = {'spark_site': 0x4DAE8, 'crosscheck_load': 0xB5FF0, 'fuelcut_load': 
 WINDOWS = [(16, 16), (12, 12), (8, 12), (12, 8), (8, 8), (6, 6), (4, 8), (8, 4), (4, 4),
            (0, 16), (0, 12), (0, 8), (16, 1), (12, 1), (8, 1)]          # centred, then starting / ending at the site
 MIN_SHARE, MIN_AGREE = 0.75, 2
-PATCH_AREAS = [(0xFC900, 0xFCB00), (0xFD000, 0xFD020), (0xFD200, 0xFD400), (0xFE000, 0xFE300), (0xFE300, 0xFE800)]
-# FC900: rotational-idle air/gates; FD000: rev-match gearing (0.9.55); FD200: clutch-slip
+# every patch's flash (scripts/layout.py), except the overrun's (checked on its own: it's optional) and TC's
+# torque-limit prototype (LFJ1EE only)
+PATCH_AREAS = sorted(v for k, v in LY.FLASH.items() if k not in ('OVERRUN', 'TC_TORQUE'))
 
 
 # ---------------------------------------------------------------- masked pattern search
@@ -192,8 +194,8 @@ def find_pedal_override(tgt, pout):
     return found
 
 
-OVERRUN_AREA = (0xFF000, 0xFF400)
-OVERRUN_RAM = range(0xFFFFACD0, 0xFFFFACE4)
+OVERRUN_AREA = LY.OVERRUN
+OVERRUN_RAM = range(*LY.RAM_OVERRUN)
 DFCO_MULT_LOAD = 0x4595C          # LFJ1EE: mov.l of the multiplier address into r14, in the DFCO routine
 
 
@@ -407,7 +409,8 @@ def port(ref, tgt, cal, args, log):
             A['igncut_pedal'] = A['pedal_in']; A['pedal_in'] = src
         log(f'pedal copy at 0x{A["pedal_copy"]:05X}, task-list literals {[hex(x) for x in A["task_literals"]]}')
     # rev-match RAM free?  (and traction control's, which runs from the same task slot)
-    ram_hits = code_ram_refs(tgt, list(range(0xFFFFAC10, 0xFFFFAC18)) + list(range(0xFFFFAC50, 0xFFFFAC5A)) + list(range(0xFFFFAC78, 0xFFFFAC80)))   # main state, switch + delay
+    ram_hits = code_ram_refs(tgt, [x for k in ('RAM_REVMATCH', 'RAM_REVMATCH_SW', 'RAM_CLUTCHSLIP', 'RAM_IGNCUT')
+                                   for x in range(*LY.RAM[k])])   # rev-match state, switch + delay, clutch slip; ignition cut latch
     A['tc_ram_hits'] = code_ram_refs(tgt, range(*TC_RAM))
     A['gears'] = AD.gears_from_rom(gb)
     A['wheel_speeds'] = AD.find_wheel_speeds(tgt)          # CAN 0x4B0 buffer, shown live in NC Patcher (optional)
@@ -431,7 +434,7 @@ def port(ref, tgt, cal, args, log):
     return A, V, W, ram_hits
 
 
-TC_RAM = (0xFFFFAC40, 0xFFFFAC4D)      # traction control state (scripts/build_tc.py)
+TC_RAM = LY.RAM_TC                     # traction control state (scripts/build_tc.py)
 
 
 def dual_path(tgt, A, pcs, called):
@@ -552,7 +555,7 @@ def run_port(ref_path, rom_path, cal, out=None, clutch=None, brake=None, allow_c
             W.append(msg + ' Rev-match NOT built (allow a different call rate only if you will measure and retune).'); build_rev = False
     if ram_hits and build_rev:
         hard = [h for h in ram_hits if h[2] == '32-bit literal']
-        W.append('rev-match RAM 0xFFFFAC10-17 / AC50-59 appears to be referenced at: ' +
+        W.append('rev-match / ignition cut RAM (0xFFFFAC10-17, AC58, AC5C-6F, AC78-7F) appears to be referenced at: ' +
                  ', '.join(f'0x{a:08X} by {k} at 0x{p:05X}' for a, p, k in ram_hits) +
                  ' - check with tools/dis.py whether that is real code (data tables can look like mov.w).')
         if hard:
@@ -564,13 +567,13 @@ def run_port(ref_path, rom_path, cal, out=None, clutch=None, brake=None, allow_c
         W.append(f'rev-match gearing (RPM per km/h) was calculated from this ROM\'s {gbname} ratios and final drive '
                  f'({", ".join(f"{k:g}" for k in A["gears"])}) assuming stock tyre size - check it against a datalog '
                  '(docs/rev-match.md) if you run different tyres.')
-    # traction control: same task slot as rev-match, own RAM AC40-AC4C
+    # traction control: same task slot as rev-match, own RAM AC40-AC57
     tc_hits = A.pop('tc_ram_hits', [])
     build_tc = build_rev and bool(A.get('wheel_speeds'))
     if build_rev and not A.get('wheel_speeds'):
         W.append('Traction control NOT available: it needs the CAN wheel-speed buffer, which was not found.')
     if build_tc and tc_hits:
-        W.append('traction-control RAM 0xFFFFAC40-4C appears to be referenced at: ' +
+        W.append('traction-control RAM 0xFFFFAC40-57 appears to be referenced at: ' +
                  ', '.join(f'0x{a:08X} by {k} at 0x{p:05X}' for a, p, k in tc_hits) +
                  ' - check with tools/dis.py whether that is real code (data tables can look like mov.w).')
         if any(h[2] == '32-bit literal' for h in tc_hits):
@@ -606,6 +609,8 @@ def run_port(ref_path, rom_path, cal, out=None, clutch=None, brake=None, allow_c
         txt = '\n'.join(l for l in txt.splitlines() if 'Overrun - ' not in l)
     if not build_tc:
         txt = '\n'.join(l for l in txt.splitlines() if 'Traction Control - ' not in l)
+    if not A.get('wheel_speeds'):                    # clutch-slip protection needs the wheel speeds: not installed
+        txt = '\n'.join(l for l in txt.splitlines() if 'Clutch Slip' not in l)
     open(defs, 'w', encoding='utf-8').write(txt)
     # ---- apply to a copy and emulate (in this process)
     patched = bytearray(tgt)

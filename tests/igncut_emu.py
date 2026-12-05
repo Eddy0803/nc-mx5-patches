@@ -11,8 +11,8 @@ import sys, struct, os, importlib.util
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.normpath(os.path.join(here, '..'))
-src = open(os.path.join(here, 'revemu.py'), encoding='utf-8-sig').read()
-exec(src[:src.index('\nrom = bytearray')])          # f2b, b2f, CPU (SH-2E subset)
+sys.path.insert(0, here)
+from sh2emu import f2b, b2f, CPU, load
 
 
 class ICPU(CPU):
@@ -48,12 +48,9 @@ class ICPU(CPU):
         return super().step(pc, slot)
 
 
-def _load(name):
-    s = importlib.util.spec_from_file_location(name, os.path.join(root, 'scripts', name + '.py'))
-    m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
 
 
-AD, IG, RI = (_load(n) for n in ('addrs', 'build_igncut', 'build_rotidle'))
+AD, IG, RI = (load(n) for n in ('addrs', 'build_igncut', 'build_rotidle'))
 STUB = 0x3F000
 LATCH = IG.RAM_LATCH
 
@@ -172,9 +169,14 @@ c = run(D, 5400, vss=60.0, clutch=0, pedal=100.0, fs=5300); check('clutch up at 
 c = run(D, 5400, vss=60.0, clutch=1, pedal=100.0, fs=0.0); check('flat shift off (0) -> no cut', RB(LATCH, 1)[0] == 0)
 c = run(D, 4600, vss=60.0, clutch=1, pedal=100.0, launch=4500, fs=0.0); check('launch RPM not used when moving', RB(LATCH, 1)[0] == 0)
 c = run(D, 5400, vss=5.0, clutch=1, pedal=100.0, fs=5300); check('flat shift RPM not used when stationary', RB(LATCH, 1)[0] == 0)
-# TC spark drops no longer go through shared dwell / AC4B (COP pending AC4E instead)
+# TC spark drops: with COP they are coil skips (pending AC4E), so AC4B doesn't cut here; without coil addresses AC4B
+# cuts through shared dwell, as up to 0.9.65
 c = run(D, 2500, tcflag=1, tc=None); check('TC flag ignored when TC tables erased', c.T == 0)
-c = run(D, 2500, tcflag=1, tc=1.0); check('TC AC4B no longer shortens dwell (COP hook cuts instead)', c.T == 0)
+c = run(D, 2500, tcflag=0, tc=1.0); check('TC Enable on, flag clear: no cut', c.T == 0)
+if IG.coil_available(A):
+    c = run(D, 2500, tcflag=1, tc=1.0); check('COP: TC AC4B does not shorten dwell (the coil hook cuts instead)', c.T == 0)
+else:
+    c = run(D, 2500, tcflag=1, tc=1.0); check('no coil addresses: TC AC4B cuts (shared dwell, as up to 0.9.65)', c.T == 1)
 # retard (unchanged path)
 c = run(R, 1000, term=2.5); check('retard: not cutting -> term unchanged', abs(c.fr[1] - 2.5) < 1e-6, f'fr1={c.fr[1]}')
 c = run(R, 6750, term=0.0, ret=5.0); check('retard: cutting -> -5', abs(c.fr[1] + 5.0) < 1e-6, f'fr1={c.fr[1]}')

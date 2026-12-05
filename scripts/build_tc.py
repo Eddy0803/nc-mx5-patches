@@ -9,7 +9,8 @@ the rear two; TC reads all four there. The front wheels aren't driven, so they g
 The ignition cut (build_igncut.py) is needed for the timing hook: TC's SPARK (0xFEA00) sits in front of its spark-advance
 RETARD and pulls timing. Spark *drops* are per-cylinder: overflow of the cut accumulator queues a pending cut at
 FFFFAC4E; the COP coil-charge hook (build_rotidle, 0xFF400) skips the next firing's coil and walks the firing order.
-AC4B is still set when a cut is queued (OBD live data), but the ignition cut no longer shortens shared dwell for TC.
+AC4B is set for the task in which a cut is queued (OBD live data). On calibrations without coil addresses there is no coil
+hook: the ignition cut cuts every spark while AC4B is set (shared dwell), as every calibration did up to 0.9.65.
 
 Every call (task slot, ~5.5 ms; TC first runs what the slot ran before - rev-match or the pedal copy - via NEXT 0xFE3BC):
   stale:   the 8 wheel-speed bytes haven't changed for 100 calls (~0.55 s: CAN lost)        -> off
@@ -57,25 +58,23 @@ here = os.path.dirname(os.path.abspath(__file__))
 def _load(name):
     s = importlib.util.spec_from_file_location(name, os.path.join(here, name + '.py'))
     m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
-SA, AD, IG, RV, RI = (_load(n) for n in ('sh_asm', 'addrs', 'build_igncut', 'build_revmatch', 'build_rotidle'))
+SA, AD, IG, RV, RI, LY = (_load(n) for n in ('sh_asm', 'addrs', 'build_igncut', 'build_revmatch', 'build_rotidle', 'layout'))
 Asm = SA.Asm
 RAM_TC_PEND = RI.RAM_TC_PEND            # FFFFAC4E: pending per-cylinder COP cuts
 
-CODE, CODE_END = 0xFE800, 0xFEA00
-REVMATCH = RV.CODE                    # rev-match's code (build_revmatch.CODE)
+CODE, CODE_END = LY.TC
+REVMATCH = LY.REVMATCH_CODE           # rev-match's code
 # two-path throttle software (address set has pedal_copy2 / task_literals2): TC's second entry, for the second task list,
 # calls what that list ran before through NEXT2 (the second factory copy, or rev-match's second entry), then runs the same
 # TC code (shared state, so it runs from both lists at LFJ1EE's rate)
-ENTRY2, NEXT2 = 0xFE9C0, 0xFE9FC      # second entry; its chain pointer lives in TC's code region, not the table slot it used to share with Kd
-NEXT2_LEGACY = 0xFE3B8                # old NEXT2 slot (= TBL['KD']): pre-fix two-path installs kept the pointer here - migrate them
-REVMATCH2 = RV.ENTRY2                 # rev-match's second entry (build_revmatch.ENTRY2; derived so it can't drift)
+ENTRY2, NEXT2 = LY.TC_ENTRY2, LY.TC_NEXT2   # second entry; its chain pointer lives in TC's code region, not the table slot it used to share with Kd
+NEXT2_LEGACY = LY.TC_NEXT2_LEGACY     # old NEXT2 slot (= TBL['KD']): pre-fix two-path installs kept the pointer here - migrate them
+REVMATCH2 = LY.REVMATCH_ENTRY         # rev-match's second entry
 TBL = {'EN': 0xFE380, 'SLIPKMH': 0xFE384, 'SLIPPCT': 0xFE388, 'KP': 0xFE38C, 'VMIN': 0xFE390, 'PMIN': 0xFE394,
        'RPMMIN': 0xFE398, 'LOCK': 0xFE39D, 'VER': 0xFE39E, 'MAXACT': 0xFE3A0, 'REST': 0xFE3A1, 'TRET': 0xFE3A4,
        'THST': 0xFE3A8, 'CUTST': 0xFE3AC, 'THR': 0xFE3B0, 'KI': 0xFE3B4, 'KD': 0xFE3B8, 'NEXT': 0xFE3BC}
-TBL_START, TBL_END = 0xFE380, 0xFE3C0
-# build_tc and build_revmatch each hold the other's entry/chain addresses: fail loudly if they ever drift apart
-assert (RV.CODE, RV.ENTRY2, RV.TC_CODE, RV.TC_NEXT, RV.TC_ENTRY2, RV.TC_NEXT2) == (REVMATCH, REVMATCH2, CODE, TBL['NEXT'], ENTRY2, NEXT2), \
-    'build_tc / build_revmatch address constants have drifted apart'
+TBL_START, TBL_END = LY.TC_TBL
+assert TBL['EN'] == LY.TC_EN and TBL['NEXT'] == LY.TC_NEXT
 FLOATS = ('EN', 'SLIPKMH', 'SLIPPCT', 'KP', 'VMIN', 'PMIN', 'RPMMIN', 'TRET', 'THST', 'CUTST', 'THR', 'KI', 'KD')
 BYTES = ('LOCK', 'MAXACT', 'REST')
 VERSION = 5
@@ -85,10 +84,9 @@ VERSION = 5
 # v3's FULL / DECAY are gone (the PID replaces the open-loop level and ease-off). v2 keeps only its shared slip settings.
 SAME_LAYOUT = (3, 4, 5)
 OLD_CUTST_DEFAULT = 40.0            # Cut Start default up to v4 (cuts joined timing and throttle early)
-SPK, SPK_END = 0xFEA00, 0xFEC00     # timing hook + the scaled-intervention code
+SPK, SPK_END = LY.TC_SPARK          # timing hook + the scaled-intervention code
 THR_CODE = 0xFE940                  # the throttle stage (v5), between the main code and the second entry (0xFE9C0)
 CAP_TRET, CAP_THR = 10.0, 50.0
-assert SPK == IG.TC_SPARK
 DEFAULTS = {'EN': 0.0, 'SLIPKMH': 3.0, 'SLIPPCT': 10.0, 'VMIN': 5.0, 'PMIN': 20.0, 'RPMMIN': 2000.0, 'LOCK': 20,
             'MAXACT': 180, 'REST': 30, 'TRET': 6.0, 'THST': 30.0, 'CUTST': 65.0, 'THR': 25.0, 'KP': 1.0, 'KI': 0.1, 'KD': 0.5}
 LIMITS = {'EN': (0.0, 1.0), 'SLIPKMH': (0.0, 30.0), 'SLIPPCT': (5.0, 20.0), 'VMIN': (2.0, 100.0), 'PMIN': (0.0, 100.0),
@@ -98,17 +96,16 @@ LIMITS = {'EN': (0.0, 1.0), 'SLIPKMH': (0.0, 30.0), 'SLIPPCT': (5.0, 20.0), 'VMI
 V2_KEEP = ('EN', 'SLIPKMH', 'SLIPPCT', 'VMIN', 'PMIN', 'RPMMIN', 'LOCK')
 V1_DEFAULTS = {'PMIN': 40.0, 'RPMMIN': 2000.0}     # a v1 value different from these was set by the user: kept on upgrade
 STALE_CALLS = 100
-RAM_STATE = 0xFFFFAC40
-RAM_ITERM, RAM_EPREV = 0xFFFFAC50, 0xFFFFAC54      # PID state: integral term (0..1), previous error (both f32)
-RAM = (0xFFFFAC40, 0xFFFFAC58)
+RAM_STATE = LY.RAM_TC[0]
+RAM_ITERM, RAM_EPREV = RAM_STATE + 0x10, RAM_STATE + 0x14   # PID state: integral term (0..1), previous error (both f32)
+RAM = LY.RAM_TC
 # prototype: stage 2 through the factory torque limit (LFJ1EE only; see the docstring)
-TQ_TBL, TQ_CODE, TQ_END = 0xFD0F0, 0xFD100, 0xFD200   # TQEN (f32, 0 / 1), then the code
+(TQ_TBL, TQ_END), TQ_CODE = LY.TC_TORQUE, 0xFD100   # TQEN (f32, 0 / 1), then the code
 TQ_SITES = {'LFJ1EE': (0x3CF38, 0x97370)}             # literals holding the factory float-read helper, used by the torque code
 TQ_HELPER = 0x1B984                                   # rts ; fmov.s @r4,fr0
 TQ_LIMIT, TQ_ACTUAL = 0xFFFF7024, 0xFFFF7018           # factory torque limit (65537 = none) and actual torque, same units
-RAM_TQARM, RAM_TQBASE, RAM_TQFAC = 0xFFFFAC4D, 0xFFFFAC70, 0xFFFFAC74
+RAM_TQARM, RAM_TQBASE, RAM_TQFAC = RAM_STATE + 0xD, LY.RAM_TC_TORQUE[0], LY.RAM_TC_TORQUE[0] + 4
 TQ_DEFAULT, TQ_LIMITS = 0.0, (0.0, 1.0)
-assert RAM_STATE + 11 == IG.TC_RAM_ACT and TBL['EN'] == IG.TC_TBL_EN
 
 
 def available(A):
@@ -438,7 +435,10 @@ def install(rom, table_values=None, keep_tables=True, A=None):
     assert available(A), f"traction control is not available for {A['cal']} (see docs/calibrations.md)"
     assert bytes(rom[A['dwell_site']:A['dwell_site'] + 26]) == AD.dwell_hook(A), \
         'traction control needs the ignition cut installed (timing pull chains through it)'
-    notes_coil = RI.ensure_coil_hook(rom, A)
+    if IG.coil_available(A):
+        notes_coil = RI.ensure_coil_hook(rom, A)
+    else:                                              # no coil addresses: the ignition cut cuts every spark while AC4B is set
+        notes_coil = ['no coil addresses: TC spark cuts shorten the shared dwell (as up to 0.9.65)']
     hooks, pc = A['task_literals'], A['pedal_copy']
     # rotational idle's air task may already own the slot (TC chains in front of it)
     ri_entry = ri_entry2 = None
@@ -545,7 +545,7 @@ def install(rom, table_values=None, keep_tables=True, A=None):
         for lit in hooks2:
             rom[lit:lit + 4] = struct.pack('>I', ENTRY2)
     notes += notes_coil
-    notes.append('spark cuts rotate across COP cylinders (pending FFFFAC4E)')
+    if IG.coil_available(A): notes.append('spark cuts rotate across COP cylinders (pending FFFFAC4E)')
     return notes
 
 
