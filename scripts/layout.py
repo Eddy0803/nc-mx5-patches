@@ -51,8 +51,9 @@ REVMATCH_ENTRY = REVMATCH_ENTRY2[0]     # rev-match's second-task-list entry
 TC_SPARK_CODE = TC_SPARK[0]
 RETARD_AT = 0xFE0AE                     # fixed: traction control from 0.9.65 and earlier calls RETARD here
 
-# Coil-charge call: the shared coil hook decides per firing (ignition cut latch + Enable, TC pending cuts, rotational
-# idle pattern), then calls the factory coil routine.
+# Coil-charge call: the shared coil hook decides per firing in priority order (ignition-cut latch + Enable, then TC
+# pending cuts with same-cyl deferral, then rotational-idle pattern with Target hysteresis), then calls the factory
+# coil routine.
 COIL_CODE = COIL[0]
 COIL_NEXT = 0xFF5A8                     # chain pointer (also the v2 dwell chain's)
 

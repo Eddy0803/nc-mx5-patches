@@ -13,17 +13,17 @@ Engaged while DSC/TCS is **off** (TCS-off byte matches the overrun capture at `F
 The factory coil-charge scheduler at `0x9DD0` is called **once per firing** with `r4 = cylinder index 0..3`. It programs the ATU channel table at `0x10CDC` (four 24-byte records, bitmasks 1/2/4/8). Rotational idle replaces the task-list literal at `0x1A7C0` so that scheduler runs through our hook first:
 
 1. Task (while DSC/TCS off): set engaged, raise engine-side pedal to **Air Pedal %**.
-2. Coil hook: if engaged and RPM ≥ **Target RPM**, skip coil charge on a rotating pattern. Below target, charge normally (air alone lifts rpm).
+2. Coil hook (shared trampoline at `0xFF400`, priority **igncut → TC → rotidle**): if engaged and RPM is above **Target RPM** (or still in the 50 rpm anti-chatter band below Target once cutting has started), skip coil charge on a rotating pattern. Below that threshold, charge normally (air alone lifts rpm).
 3. Pattern: a free-running counter cycles `0 .. Period-1`. While the counter is `< Cylinders per cut`, this firing’s coil charge is **skipped** (early return — no ATU program). Otherwise the factory scheduler runs as normal.
-4. The cylinder index of the last cut is stored in RAM for checks.
+4. The cylinder index of the last cut is stored in RAM (as cyl+1; 0 = none yet) for checks and TC same-cylinder deferral.
 
 **Period is always odd (3–15)** so cuts walk all four cylinders (default **5**). Even values are bumped up.
 
 The shared dwell routine at `0x50CFA` only writes **one** dwell time for all coils — it is **not** per-cylinder — so cuts do **not** go through the ignition-cut dwell chain.
 
 The same coil hook also services:
-- **Traction-control** spark cuts: TC queues a pending count at `FFFFAC4E`; each consumed pending skips that firing’s cylinder and walks the firing order.
-- **Ignition-cut** hard spark drops: while igncut Enable > 0 and hysteresis latch `FFFFAC58` is set, every firing’s coil charge is skipped (full hard cut via COP — not shared dwell).
+- **Ignition-cut** hard spark drops (highest priority): while igncut Enable > 0 and hysteresis latch `FFFFAC58` is set, every firing’s coil charge is skipped. One TC pending is drained per such firing so leftovers do not burst after the limiter releases. Does not touch rotidle’s cut-regime latch.
+- **Traction-control** spark cuts: TC queues a pending count at `FFFFAC4E`; each consumed pending skips that firing’s cylinder. If this cylinder is the same as the last cut, the pending is deferred so cuts keep walking the firing order. Does not touch rotidle’s cut-regime latch.
 
 ### Air bump
 When the calibration has a pedal-copy task slot (same as rev-match / TC), a second hook at `0xFC900` raises the engine-side pedal to **Air Pedal %** while DSC/TCS is off — more air than a stock idle at Target RPM. Hard-capped at 12% in code. **Max Time** stops air+cuts after N seconds (hard-capped at 30 s) until you turn DSC/TCS back on / blip / brake / move (lockout clears when gates fail). (`0xFD200`–`0xFD3FF` is rev-match clutch-slip protection.)
@@ -63,9 +63,10 @@ Needs `coil_sched` / `coil_lit` in the address set (built in for LFJ1EE), and th
 - Coil hook `0xFF400`–`0xFF57F`, tables `0xFF580`–`0xFF5BF`
 - Air/gates task `0xFC900`–`0xFCAFF` (when available)
 - `FF5A8` = pointer to the factory coil scheduler
-- RAM `FFFFACE8`: counter, cutting, engaged, lockout, engage-calls, last cut cylinder
-- TC pending cuts `FFFFAC4E` (written by TC, consumed here)
+- RAM `FFFFACE8`: counter, cut-regime latch (ACE9), engaged, lockout, engage-calls, last cut cylinder+1 (ACF0)
+- TC pending cuts `FFFFAC4E` (written by TC, consumed here; also drained during igncut hard cuts)
 - Ignition-cut hard cuts via Enable `FE180` + latch `FFFFAC58` (written by igncut, consumed here)
+- Coil hook version byte `FF5AC` = 7 (priority + Target hysteresis + same-cyl TC defer)
 
 ## Testing
 1. Install with Enable 0, Full Flash, confirm normal idle. Set the TCS byte in NC Patcher tab 1.

@@ -1,4 +1,4 @@
-"""Emulate rotational idle v5: DSC/TCS-off toggle, target RPM air+cuts, TC pending COP cuts.
+"""Emulate rotational idle v7: DSC/TCS-off toggle, TARGET hysteresis, stacked COP priority.
 
 usage: python rotidle_emu.py
 """
@@ -124,14 +124,20 @@ def run_task():
 
 
 def fire(cyl=0):
+    """Returns (cut, last_cyl_0based_or_None, cpu). cut = early rts (any priority)."""
     c = ICPU(rom, ram); c.r[15] = 0xFFFFE000; c.r[4] = cyl; c.PR = 0xDEAD0
     pc = RI.CODE; k = 0
     while pc != 0xDEAD0 and pc != STUB:
         pc = c.step(pc); k += 1
         assert k < 400
-    cut = R(RI.RAM_STATE + 1, 1)[0]
-    last = R(RI.RAM_STATE + 8, 1)[0]
+    cut = pc == 0xDEAD0
+    last_enc = R(RI.RAM_STATE + 8, 1)[0]
+    last = (last_enc - 1) if last_enc else None
     return cut, last, c
+
+
+def ri_cutting():
+    return R(RI.RAM_STATE + 1, 1)[0]
 
 
 def reset_state():
@@ -139,13 +145,13 @@ def reset_state():
     S(RI.RAM_TC_PEND, bytes([0]))
 
 
-print('rotational idle emulator (DSC/TCS-off toggle + COP cuts)')
+print('rotational idle emulator (DSC/TCS-off toggle + COP cuts v7)')
 tables()
 reset_state()
 inputs(tcs_off=False)
 run_task(); cut, last, _ = fire(0)
 check('DSC on: not engaged', R(RI.RAM_STATE + 2, 1)[0] != RI.ENGAGED, hex(R(RI.RAM_STATE + 2, 1)[0]))
-check('DSC on: no cut', cut == 0)
+check('DSC on: no cut', not cut)
 
 reset_state()
 inputs(tcs_off=True, rpm=1300.0)
@@ -168,12 +174,30 @@ for i in range(20):
 check('period 5 ncut 1 above target',
       all(sum(pattern[i:i + 5]) == 1 for i in range(0, 20, 5)), str(pattern))
 check('cuts remember cylinder IDs', len(set(cut_cyls)) >= 3, str(cut_cyls))
+check('rotidle pattern sets cutting flag', ri_cutting() == 1)
 
 reset_state()
 inputs(tcs_off=True, rpm=1100.0)   # below target
 run_task()
 cuts = [fire(FO[i % 4])[0] for i in range(10)]
 check('below target: air only, no cuts', all(c == 0 for c in cuts), str(cuts))
+
+# TARGET anti-chatter hysteresis: once cutting, stay cutting until Target - band
+reset_state()
+inputs(tcs_off=True, rpm=1300.0)
+run_task()
+for i in range(5):
+    fire(FO[i % 4])
+check('above target armed cutting flag', ri_cutting() == 1)
+inputs(tcs_off=True, rpm=1220.0)   # Target 1250 - 50 < 1220 < 1250
+run_task()
+hyst_cuts = [fire(FO[i % 4])[0] for i in range(10)]
+check('hysteresis: still patterns between Target-band and Target',
+      any(hyst_cuts) and ri_cutting() == 1, str(hyst_cuts))
+inputs(tcs_off=True, rpm=1190.0)   # below Target - band
+run_task()
+below = [fire(FO[i % 4])[0] for i in range(8)]
+check('hysteresis: below Target-band stops cuts', all(c == 0 for c in below) and ri_cutting() == 0, str(below))
 
 # air bump
 reset_state()
@@ -199,6 +223,17 @@ for i in range(4):
         cut_cyls.append(last)
 check('TC pending consumes 2 rotating cuts', len(cut_cyls) == 2 and R(RI.RAM_TC_PEND, 1)[0] == 0, str(cut_cyls))
 check('TC pending cut different cylinders', len(set(cut_cyls)) == 2, str(cut_cyls))
+check('TC skip does not set rotidle cutting flag', ri_cutting() == 0)
+
+# same-cylinder deferral: pending stays until a different cyl fires
+reset_state()
+inputs(tcs_off=False)
+S(RI.RAM_TC_PEND, bytes([1]))
+S(RI.RAM_STATE + 8, bytes([1]))   # last cut was cyl 0 (encoded +1)
+cut_same, _, _ = fire(0)
+check('TC defers same cylinder as last cut', not cut_same and R(RI.RAM_TC_PEND, 1)[0] == 1)
+cut_next, last_next, _ = fire(2)
+check('TC consumes on next different cylinder', cut_next and last_next == 2 and R(RI.RAM_TC_PEND, 1)[0] == 0)
 
 # igncut hard cut via Enable + hysteresis latch (shared coil hook)
 reset_state()
@@ -207,6 +242,7 @@ rom[RI.IG_EN:RI.IG_EN + 4] = f2b(1.0)
 S(RI.RAM_IG_LATCH, bytes([1]))
 ig_cuts = [fire(FO[i % 4])[0] for i in range(4)]
 check('igncut latch: skips every COP firing', all(ig_cuts), str(ig_cuts))
+check('igncut skip does not set rotidle cutting flag', ri_cutting() == 0)
 S(RI.RAM_IG_LATCH, bytes([0]))
 ig_ok = [fire(FO[i % 4])[0] for i in range(4)]
 check('igncut latch clear: charges normally', not any(ig_ok), str(ig_ok))
@@ -216,8 +252,35 @@ ig_off = [fire(FO[i % 4])[0] for i in range(4)]
 check('igncut Enable 0: ignores latch', not any(ig_off), str(ig_off))
 rom[RI.IG_EN:RI.IG_EN + 4] = f2b(1.0)
 
+# igncut drains TC pending (no post-limiter burst)
+reset_state()
+S(RI.RAM_IG_LATCH, bytes([1]))
+S(RI.RAM_TC_PEND, bytes([2]))
+fire(0); fire(2)
+check('igncut drains TC pending', R(RI.RAM_TC_PEND, 1)[0] == 0, str(R(RI.RAM_TC_PEND, 1)[0]))
+S(RI.RAM_IG_LATCH, bytes([0]))
+
+# stacked: rotidle cutting flag survives an igncut skip
+reset_state()
+inputs(tcs_off=True, rpm=1300.0)
+run_task()
+for i in range(5):
+    fire(FO[i % 4])
+check('pre-stack rotidle cutting armed', ri_cutting() == 1)
+S(RI.RAM_IG_LATCH, bytes([1]))
+fire(0)
+check('igncut over rotidle leaves cutting flag', ri_cutting() == 1)
+S(RI.RAM_IG_LATCH, bytes([0]))
+inputs(tcs_off=True, rpm=1220.0)
+run_task()
+check('rotidle hysteresis still armed after igncut', any(fire(FO[i % 4])[0] for i in range(5)))
+
 tables(PERIOD=6.0)
 check('even period bumped odd', RI.read_tables(rom)['PERIOD'] == 7.0)
+
+# soft-fail: no coil addresses → ensure_coil_hook does not raise
+soft = RI.ensure_coil_hook(bytearray(b'\xFF' * 0x100000), A={**A, 'coil_sched': None, 'coil_lit': None, 'cal': 'L831ED'})
+check('ensure_coil_hook soft-fails without coil addrs', soft and 'shared-dwell' in soft[0].lower(), str(soft))
 
 c1 = bytearray(rom)
 RI.install(c1, A=A)

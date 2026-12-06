@@ -9,7 +9,7 @@ NC Patcher includes ready-made ports for **85 manual-gearbox calibrations**: dro
 | Ignition cut + rev-match + overrun + traction control + rotational idle | 85 (29 of them two-path, see below) |
 | None: automatic gearbox | 28 |
 
-Rotational idle and TC spark cuts need the per-cylinder COP coil-charge hook (`coil_sched` / `coil_lit`). Those addresses are ported for every manual calibration that has a stock ROM on [romdroptuning.net](https://romdroptuning.net/) (76 of 85). The other 9 manuals keep the same other patches. Rotational idle stays unavailable until their stock ROM is ported the same way, and TC drops sparks by shortening the shared dwell instead (as up to 0.9.65).
+Rotational idle and TC spark cuts need the per-cylinder COP coil-charge hook (`coil_sched` / `coil_lit`). Those addresses are ported for every manual calibration that has a stock ROM on [romdroptuning.net](https://romdroptuning.net/) (76 of 85). The other 9 manuals keep the same other patches — **no fake coil addresses** — and soft-fail: rotational idle stays unavailable until their stock ROM is ported the same way, and TC / igncut hard cuts shorten the shared dwell instead (as up to 0.9.65).
 
 ## Manual calibrations
 

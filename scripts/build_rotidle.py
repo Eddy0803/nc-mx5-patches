@@ -17,12 +17,19 @@ Per-cylinder cuts hook the factory coil-charge scheduler (LFJ1EE: 0x9DD0),
     called once per firing with r4 = cylinder 0..3 (ATU table 0x10CDC). The shared
 dwell at 0x50CFA is NOT per-cylinder.
 
-The same coil hook also services:
-  - traction-control spark cuts: TC queues a pending cut (FFFFAC4E); each firing
-    that consumes one skips that cylinder and walks the firing order
-  - ignition-cut hard spark drops: while igncut Enable > 0 and the hysteresis latch
-    (FFFFAC58) is set, every firing's coil charge is skipped (full hard cut via COP,
-    not shared dwell)
+The same coil hook also services (priority order, v7):
+  1. ignition-cut hard spark drops: while igncut Enable > 0 and the hysteresis latch
+     (FFFFAC58) is set, every firing's coil charge is skipped (full hard cut via COP,
+     not shared dwell). One TC pending is drained per such firing so queued TC cuts
+     do not burst after the limiter releases.
+  2. traction-control spark cuts: TC queues a pending cut (FFFFAC4E); each consumed
+     pending skips that cylinder. Same-cylinder as the last cut is deferred so cuts
+     keep walking the firing order when firings interleave with other skips.
+  3. rotational-idle pattern: engaged + RPM above Target (with anti-chatter hysteresis
+     below Target once cutting) skips on the Period/NCut counter.
+
+High-priority skips (igncut / TC) do not write the rotidle "cutting" flag, so stacked
+patches do not fight each other's hysteresis state.
 
 Flash: coil 0xFF400-0xFF57F, tables 0xFF580-0xFF5BF, air/gates task 0xFC900-0xFCAFF
 (after romdrop's region; FD200-FD3FF is rev-match clutch-slip protection).
@@ -47,7 +54,7 @@ COIL, COIL_END = LY.COIL
 TASK, TASK_END = LY.ROTIDLE_AIR
 TBL_START, TBL_END = LY.ROTIDLE_TBL
 COIL_NEXT = LY.COIL_NEXT
-VER_ADDR, VERSION = 0xFF5AC, 6          # v6: igncut hard cuts via Enable+latch; v5: air at FC900
+VER_ADDR, VERSION = 0xFF5AC, 7          # v7: priority + TARGET hyst + same-cyl TC defer; v6: igncut latch
 TASK_NEXT, TASK_NEXT2 = 0xFF5B4, 0xFF5B8
 CODE, NEXT = COIL, COIL_NEXT
 # traction control (build_tc) may sit in front of our air task in the same slot
@@ -80,6 +87,8 @@ LEGACY_FLOATS = {'MINRPM': 'TARGET', 'DELAY': None}
 FIRING_ORDER = (0, 2, 3, 1)          # MZR 1-3-4-2 as 0-based
 CALLS_PER_SEC = 180.0
 CAP_AIR, CAP_SEC = 12.0, 30.0
+# once rotidle pattern-cutting, keep cutting until RPM falls this far below Target (anti-chatter)
+TARGET_HYST = 50.0
 DEFAULTS = {
     'EN': 0.0, 'PERIOD': 5.0, 'NCUT': 1.0,
     'TARGET': 1250.0, 'MAXRPM': 2000.0, 'MAXPED': 5.0, 'MAXVSS': 10.0,
@@ -95,8 +104,8 @@ LIMITS = {
     'AIRPED': (0.0, CAP_AIR), 'MAXT': (1.0, CAP_SEC),
 }
 
-# ACE8 counter, ACE9 cutting, ACEA engaged, ACEB lockout,
-# ACEC unused, ACEE u16 engage task-calls, ACF0 last cut cyl
+# ACE8 counter, ACE9 cutting (rotidle pattern only), ACEA engaged, ACEB lockout,
+# ACEC unused, ACEE u16 engage task-calls, ACF0 last cut cyl+1 (0 = none yet)
 RAM_STATE = LY.RAM_ROTIDLE[0]
 # TC pending cylinder cuts (written by build_tc, consumed here)
 RAM_TC_PEND = LY.TC_PEND
@@ -104,7 +113,7 @@ RAM_TC_PEND = LY.TC_PEND
 RAM_IG_LATCH = LY.IGNCUT_LATCH
 IG_EN = LY.IGNCUT_EN
 ENGAGED = LOCKOUT = 0x5A
-COIL_VERS = (3, 4, 5, 6)
+COIL_VERS = (3, 4, 5, 6, 7)
 
 
 def odd_period(v):
@@ -131,7 +140,7 @@ def dual(A):
 
 
 def assemble_coil(A=None):
-    """RICOIL: r4 = cyl 0..3. Skip ATU on igncut latch, TC pending, or rotidle pattern."""
+    """RICOIL: r4 = cyl 0..3. Priority: igncut latch → TC pending → rotidle pattern."""
     A = A or AD.LFJ1EE
     a = Asm(COIL); W = a.w
     fact, _ = coil_addrs(A)
@@ -139,23 +148,37 @@ def assemble_coil(A=None):
 
     a.L('RICOIL')
     W(0x4F22); W(0x2F46)                                                   # save PR, cyl
-    # ---- igncut hard COP cut (Enable > 0 and hysteresis latch set)
+    # ---- 1) igncut hard COP cut (Enable > 0 and hysteresis latch set)
     a.lit('movl', 1, 'P_IGEN'); W(0xF018); W(0xF58D); W(0xF055); a.br('bf', 'TCPEND')
     a.lit('movl', 1, 'P_IGLATCH'); W(0x6010); W(0x2008); a.br('bt', 'TCPEND')
-    a.br('bra', 'SKIP'); W(0x0009)
+    # drain one TC pending so limiter release does not burst leftover TC cuts
+    a.lit('movl', 1, 'P_TCPEND'); W(0x6010); W(0x2008); a.br('bt', 'SKIP_HI')
+    W(0x70FF); W(0x2100)
+    a.br('bra', 'SKIP_HI'); W(0x0009)
 
-    # ---- TC pending COP cuts (rotate with successive firings)
+    # ---- 2) TC pending COP cuts (defer same cylinder as last cut → walk FO)
     a.L('TCPEND')
     a.lit('movl', 1, 'P_TCPEND'); W(0x6010); W(0x2008); a.br('bt', 'RI')
-    W(0x70FF); W(0x2100)                              # mov.b r0,@r1  pending--
-    a.br('bra', 'SKIP'); W(0x0009)
+    W(0x6303)                                                              # r3 = pending
+    a.lit('movl', 2, 'P_STATE')
+    W(0x8428); W(0x2008); a.br('bt', 'TCGO')                               # last==0 → none yet
+    W(0x70FF); W(0x65F2); W(0x3050); a.br('bt', 'RI')                    # last-1 == cyl → defer
+    a.L('TCGO')
+    a.lit('movl', 1, 'P_TCPEND'); W(0x6033); W(0x70FF); W(0x2100)          # pending--
+    a.br('bra', 'SKIP_HI'); W(0x0009)
 
+    # ---- 3) rotational idle pattern (TARGET anti-chatter hysteresis via ACE9 regime)
+    # ACE9 = cut-regime latch: set on SKIP_RI, cleared only when RPM falls through the band
+    # (not on pattern non-cut firings — those keep the regime so Target hysteresis works).
     a.L('RI')
     a.lit('movl', 2, 'P_STATE')
-    W(0x8422); W(0x8800 | ENGAGED); a.br('bf', 'PASS')                     # not engaged
-    W(0x8423); W(0x8800 | LOCKOUT); a.br('bt', 'PASS')
+    W(0x8422); W(0x8800 | ENGAGED); a.br('bf', 'PASS_CLR')                 # not engaged
+    W(0x8423); W(0x8800 | LOCKOUT); a.br('bt', 'PASS_CLR')
     a.lit('movl', 1, 'P_RPM'); W(0xF018); a.lit('movl', 1, 'P_TARGET'); W(0xF518)
-    W(0xF055); a.br('bf', 'PASS')                                          # below target: charge (air alone)
+    W(0x8421); W(0x8801); a.br('bf', 'RI_THR')                            # regime off: plain Target
+    a.lit('mova', 0, 'C_BAND'); W(0xF108); W(0xF511)                       # fr1 = band; fr5 = Target - band
+    a.L('RI_THR')
+    W(0xF055); a.br('bf', 'PASS_CLR')                                      # RPM <= threshold: leave regime
 
     a.lit('movl', 1, 'P_PERIOD'); W(0xF018); W(0xF03D); W(0x015A)
     W(0xE003); W(0x3102); a.br('bt', 'P3'); W(0x0009); W(0x6103)
@@ -172,25 +195,33 @@ def assemble_coil(A=None):
     a.lit('movl', 1, 'P_NCUT'); W(0xF018); W(0xF03D); W(0x015A)
     W(0xE001); W(0x3102); a.br('bt', 'N1'); W(0x0009); W(0x6103)
     a.L('N1'); W(0xE002); W(0x3102); a.br('bf', 'N2'); W(0x0009); W(0x6103)
-    a.L('N2'); W(0x6033); W(0x3013); a.br('bt', 'PASS'); W(0x0009)
-    a.br('bra', 'SKIP'); W(0x0009)
+    a.L('N2'); W(0x6033); W(0x3013); a.br('bt', 'PASS_KEEP'); W(0x0009)
+    a.br('bra', 'SKIP_RI'); W(0x0009)
 
-    a.L('PASS')
-    W(0xE000); W(0x8021)
+    a.L('PASS_CLR')
+    W(0xE000); W(0x8021)                                                   # regime off
+    a.L('PASS_KEEP')
     W(0x64F6); W(0x4F26)
     a.lit('movl', 0, 'P_FACT'); W(0x402B); W(0x0009)
 
-    a.L('SKIP')
+    # rotidle skip: set pattern-cutting flag + record last cyl (cyl+1)
+    a.L('SKIP_RI')
     a.lit('movl', 2, 'P_STATE')
     W(0xE001); W(0x8021)
-    W(0x64F6); W(0x6043); W(0x8028)
+    W(0x64F6); W(0x6043); W(0x7001); W(0x8028)
     W(0x4F26); W(0x000B); W(0x0009)
 
-    P = lambda v: struct.pack('>I', v)
+    # igncut / TC skip: leave rotidle cutting flag alone; still record last cyl
+    a.L('SKIP_HI')
+    a.lit('movl', 2, 'P_STATE')
+    W(0x64F6); W(0x6043); W(0x7001); W(0x8028)
+    W(0x4F26); W(0x000B); W(0x0009)
+
+    P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([
         ('P_IGEN', P(IG_EN)), ('P_IGLATCH', P(RAM_IG_LATCH)),
         ('P_TCPEND', P(RAM_TC_PEND)), ('P_STATE', P(RAM_STATE)),
-        ('P_RPM', P(A['rpm'])), ('P_TARGET', P(TBL['TARGET'])),
+        ('P_RPM', P(A['rpm'])), ('P_TARGET', P(TBL['TARGET'])), ('C_BAND', F(TARGET_HYST)),
         ('P_PERIOD', P(TBL['PERIOD'])), ('P_NCUT', P(TBL['NCUT'])), ('P_FACT', P(fact)),
     ])
     code = a.assemble()
@@ -334,17 +365,20 @@ def ensure_coil_hook(rom, A=None):
 
     Does not take the pedal-copy task slot — that belongs to TC / rev-match / a full
     rotational-idle install. Tables stay at defaults with Enable 0 if freshly created.
+    Soft-fails when coil_sched / coil_lit are unknown (nine manuals): callers keep the
+    shared-dwell fallback instead of crashing install or port.py.
     """
     A = A or AD.for_rom(rom)
     fact, coil_lit = coil_addrs(A)
-    assert fact and coil_lit, 'COP coil hook needs coil_sched / coil_lit'
+    if not (fact and coil_lit):
+        return ['no coil_sched/coil_lit: COP hook not installed (shared-dwell fallback)']
     cur = struct.unpack_from('>I', rom, coil_lit)[0]
     if coil_hook_present(rom) and cur == COIL:
         nxt = struct.unpack_from('>I', rom, COIL_NEXT)[0]
         rom[COIL:COIL_END] = assemble_coil(A)
         rom[COIL_NEXT:COIL_NEXT + 4] = struct.pack('>I', nxt)
         rom[VER_ADDR] = VERSION
-        return ['COP coil hook refreshed (igncut hard cuts + TC pending)']
+        return ['COP coil hook refreshed (igncut → TC → rotidle priority)']
     assert cur == fact, f'coil-scheduler literal is 0x{cur:05X}, not factory 0x{fact:05X}'
     assert all(b == 0xFF for b in rom[COIL:TBL_END]), '0xFF400-0xFF5BF not empty'
     # coil code only — leave tables erased so installed() stays false until a full rotidle install
@@ -377,7 +411,7 @@ def install(rom, table_values=None, keep_tables=True, A=None):
         if struct.unpack_from('>I', rom, dw_lit)[0] == COIL:
             rom[dw_lit:dw_lit + 4] = rom[COIL_NEXT:COIL_NEXT + 4]
         rom[COIL:TBL_END] = b'\xFF' * (TBL_END - COIL)
-        notes = ['upgraded rotational idle to DSC/TCS-off COP hook (v6)']
+        notes = [f'upgraded rotational idle to DSC/TCS-off COP hook (v{VERSION})']
         nxt = fact
         had = False
     else:
@@ -454,7 +488,7 @@ def install(rom, table_values=None, keep_tables=True, A=None):
                     vals[k] = DEFAULTS[k]
             notes.append('v5+ defaults applied where settings changed (TARGET 1250, DSC/TCS off)')
         elif prior in COIL_VERS and prior != VERSION:
-            notes.append(f'coil hook upgraded to v{VERSION} (igncut hard COP cuts)')
+            notes.append(f'coil hook upgraded to v{VERSION} (priority + TARGET hysteresis)')
     vals.update({k: v for k, v in (table_values or {}).items() if k in FLOATS})
     # map legacy CLI names
     if table_values:
