@@ -5,12 +5,12 @@
     StringFileInfo([StringTable('040904B0', [
       StringStruct('CompanyName', 'nc-mx5-patches'),
       StringStruct('FileDescription', 'NC Patcher - ECU patches for the Mazda MX-5 NC'),
-      StringStruct('FileVersion', '0.9.69 beta'),
+      StringStruct('FileVersion', '0.9.70 beta'),
       StringStruct('InternalName', 'NCPatcher'),
       StringStruct('LegalCopyright', 'GPL-3.0'),
       StringStruct('OriginalFilename', 'NCPatcher.exe'),
       StringStruct('ProductName', 'NC Patcher'),
-      StringStruct('ProductVersion', '0.9.69 beta')])]),
+      StringStruct('ProductVersion', '0.9.70 beta')])]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
   ]
 )

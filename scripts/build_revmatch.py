@@ -20,15 +20,18 @@ reads that calibration byte and, if it is not 0, jumps to the untouched factory 
 
 On/off switch for downshift rev-match (no remap needed), when SwEnable (TGEN) > 0:
   car stopped (< 3 km/h), clutch down, tap the brake 3 times within TapWindow calls -> downshift rev-match toggles.
-  Confirmation: the engine is held at FbOnRPM (switched on) or FbOffRPM (switched off) for FbTime calls, through the
-  same controller as rev-match (targets capped at 4000 rpm in code, time at 1100 calls). It stops at once if the clutch
-  comes up or the car moves. The switch starts each ECU power-up at SwDefault (1 = on). Upshift hold and anti-stall
-  are not affected. Enable (EN) stays the master switch.
+  Confirmation for FbTime calls (capped at 1100), targets FbOnRPM / FbOffRPM (capped at 4000):
+    ConfirmDash (FDASH) 0 = engine (default): hold with the rev-match controller (same as before).
+    ConfirmDash 1 + CAN 0x201 TX known: dash only — no throttle; post-pack stub writes rpm*4 into 0x201 TX bytes 0-3
+      (tach cue). Soft-fails to the engine path if the TX buffer / packer continuation is not found.
+  It stops at once if the clutch comes up or the car moves. The switch starts each ECU power-up at SwDefault (1 = on).
+  Upshift hold and anti-stall are not affected. Enable (EN) stays the master switch.
 
 RAM (unused by the factory software): AC10 u16 hold timer, AC12 flag mirror, AC13 gear, AC14 f32 previous RPM,
 AC5C u16 switch (0x5AA5 on / 0xA55A off / anything else = not set yet), AC5E u8 brake taps, AC5F u8 brake last call,
 AC60 u16 tap window left, AC62 u16 confirmation time left, AC64 u16 clutch-hold delay counter,
-AC68 f32 previous speed and AC6C f32 smoothed deceleration (km/h/s) for the downshift-blip gate.
+AC66 u16 dash cue raw (rpm*4, 0 = none), AC68 f32 previous speed and AC6C f32 smoothed deceleration (km/h/s)
+for the downshift-blip gate.
 (The switch block was at AC50 before traction control took AC40-AC57. AC10-AC17 and AC5C-AC6F are zero and unused by
 stock and romdrop code in RAM dumps; romdrop uses AC08-AC0B, AC18-AC21.)
 
@@ -60,18 +63,20 @@ def _load_ri():
 CODE = LY.REVMATCH_CODE
 TBL = {'EN': 0xFE300, 'MAXPCT': 0xFE304, 'PMAX': 0xFE308, 'VMIN': 0xFE30C, 'BRK': 0xFE310, 'MAXT': 0xFE316,
        'GAIN': 0xFE318, 'DGAIN': 0xFE31C, 'OFS': 0xFE320, 'MAXRPM': 0xFE324,
+       'FDASH': 0xFE328,   # Confirm via dash (1) / engine (0); old per-gear K slot (retired 0.9.55)
        'UPEN': 0xFE340, 'UPOFS': 0xFE344,
        'ASEN': 0xFE350, 'ASRPM': 0xFE354, 'ASGAIN': 0xFE358, 'ASMAX': 0xFE35C, 'ASVMAX': 0xFE360,
        'TGEN': 0xFE364, 'TDEF': 0xFE368, 'TFON': 0xFE36C, 'TFOFF': 0xFE370, 'TWIN': 0xFE374, 'TFBT': 0xFE376,
        'CDLY': 0xFE378, 'MINDEC': 0xFE37C}
 DEFAULTS = {'EN': 0.0, 'MAXPCT': 30.0, 'PMAX': 3.0, 'VMIN': 15.0, 'BRK': None, 'MAXT': 270,     # BRK: from the address set
             'GAIN': 0.03, 'DGAIN': 0.3, 'OFS': 100.0, 'MAXRPM': 6000.0,
+            'FDASH': 0.0,   # 0 = engine confirmation until car-validated; 1 = tach-only cue
             'UPEN': 0.0, 'UPOFS': 150.0,
             'ASEN': 0.0, 'ASRPM': 850.0, 'ASGAIN': 0.03, 'ASMAX': 10.0, 'ASVMAX': 20.0,
             'TGEN': 0.0, 'TDEF': 1.0, 'TFON': 2000.0, 'TFOFF': 1500.0, 'TWIN': 364, 'TFBT': 545,  # 2 s / 3 s at ~5.5 ms
             'CDLY': 27,                                                                          # ~150 ms
             'MINDEC': 12.0}       # min deceleration (km/h/s) for a downshift blip: sporty braking only; lower it (0 = every braked downshift)
-FLOATS = ('EN', 'MAXPCT', 'PMAX', 'VMIN', 'GAIN', 'DGAIN', 'OFS', 'MAXRPM', 'UPEN', 'UPOFS',
+FLOATS = ('EN', 'MAXPCT', 'PMAX', 'VMIN', 'GAIN', 'DGAIN', 'OFS', 'MAXRPM', 'FDASH', 'UPEN', 'UPOFS',
           'ASEN', 'ASRPM', 'ASGAIN', 'ASMAX', 'ASVMAX', 'TGEN', 'TDEF', 'TFON', 'TFOFF', 'MINDEC')
 WORDS = ('MAXT', 'TWIN', 'TFBT', 'CDLY')        # u16 (calls)
 # Gearing (0.9.55): final drive, gear ratios 1st-6th and the speed constant, at 0xFD000 (free flash, not checksummed).
@@ -93,6 +98,7 @@ RAM_CS = LY.RAM_CLUTCHSLIP[0]     # +0 u8 clutch-up timer, +1 u8 slip-confirm co
                                  # +3 u8 gear when slipping, +4 u16 slip events, +6 u16 last slip RPM
 OLD_K = 0xFE328
 SW_ON, SW_OFF, TAPS, SW_VMAX, CAP_FB_RPM, CAP_FB_T = 0x5AA5, 0xA55A, 3, 3.0, 4000.0, 1100
+CANCUE_CODE, CANCUE_END = LY.CANCUE_CODE, LY.REVMATCH_CANCUE[1]
 # Clutch hold delay: the clutch must stay down this many calls (without coming up) before downshift rev-match or upshift
 # hold may act. Enforced in code: 0 calls (no delay, the old behaviour) .. 91 calls (~500 ms). NC Patcher's slider keeps
 # to the recommended 9..73 calls (~50..400 ms): below that it's effectively no delay (the throttle can open while the
@@ -120,6 +126,7 @@ RAM_STATE = LY.RAM_REVMATCH[0]; RAM_FLAG = RAM_STATE + 2
 # AC50-57 is traction control's PID RAM (build_tc.py), so the switch block moved to AC5C-65 to avoid clobbering it.
 # AC68-6F holds the deceleration estimate. romdrop uses AC08-0B / AC18-21; none of AC5C-6F is touched by stock or romdrop.
 RAM_SW = LY.RAM_REVMATCH_SW[0] # switch + clutch-delay state (AC5C switch, AC5E taps, AC5F last, AC60 window, AC62 conf, AC64 delay)
+RAM_CUE = RAM_SW + 0xA        # u16 dash cue raw (rpm*4) while confirmation is in dash mode; 0 = none
 RAM_DECV = RAM_SW + 0xC       # f32 previous vehicle speed (for the deceleration estimate)
 RAM_DECEL = RAM_SW + 0x10     # f32 smoothed deceleration, km/h/s (exponential moving average)
 DECEL_RATE = 182.0           # task calls per second (~5.5 ms); the km/h/s figure is nominal - tune the slider on the car
@@ -213,16 +220,29 @@ def _assemble(A=None):
     a.lit('movl', 1, 'P_CAPFB'); W(0x3016); a.br('bf', 'FBS'); W(0x6013)   # cap
     a.L('FBS'); W(0x8123)
     a.L('FBCHK')                                      # confirmation running?
-    W(0x8523); W(0x600D); W(0x2008); a.br('bt', 'SWEND')
+    W(0x8523); W(0x600D); W(0x2008); a.br('bf', 'FBRUN')   # timer != 0 -> run
+    a.lit('movl', 1, 'P_CUE'); W(0xE000); W(0x2101)   # timer done: clear dash cue raw
+    a.br('bra', 'SWEND'); W(0x0009)
+    a.L('FBRUN')
     W(0x70FF); W(0x8123)                              # time--
     W(0x8520); W(0x600D); a.lit('movl', 1, 'P_SWON'); W(0x3010)
     a.lit('movl', 1, 'P_TFOFF'); a.br('bf', 'FBT'); a.lit('movl', 1, 'P_TFON')
     a.L('FBT'); W(0xF018)                             # fr0 = confirmation target
     a.lit('mova', 0, 'C_FBCAP'); W(0xF108)            # fr1 = 4000
     W(0xF015); a.br('bf', 'FBG'); W(0xF01C)           # cap
-    a.L('FBG'); a.lit('movl', 2, 'P_STATE')          # r2 back to the main state block
-    a.br('bra', 'TOK'); W(0x0009)                     # hold it with the rev-match controller
+    a.L('FBG')
+    # dash vs engine: helper at CANCUE sets AC66 and returns r0=1 (dash) / 0 (engine).
+    # Keep task PR in r3 across jsr (helper only uses r0/r1); this routine later jmp's to clutch-slip which rts.
+    W(0x032A)                                         # sts PR,r3
+    a.lit('movl', 1, 'P_FBH'); W(0x410B); W(0x0009)  # jsr @r1 (confirm helper)
+    W(0x432A)                                         # lds r3,PR
+    W(0x2008); a.br('bt', 'FBENG')                    # r0 == 0 -> engine hold
+    a.lit('movl', 2, 'P_STATE')
+    a.br('bra', 'NOTACT'); W(0x0009)                 # dash: no throttle; post-pack drives the tach
+    a.L('FBENG')
+    a.br('bra', 'TOK'); a.lit('movl', 2, 'P_STATE')  # engine hold; delay: r2=state
     a.L('GRST'); W(0xE000); W(0x8022); W(0x8122); W(0x8123)   # not stopped with the clutch down: reset
+    a.lit('movl', 1, 'P_CUE'); W(0x2101)             # clear dash cue (r0 is 0)
     a.L('SWEND'); a.lit('movl', 2, 'P_STATE')        # r2 = main state block (AC10) again
     a.lit('movl', 1, 'P_CLUTCH'); W(0x6010); W(0x8801); a.br('bt', 'CDOWN')
     # ---- clutch up: clutch-hold delay counter = 0, reload hold timer, detect gear
@@ -333,12 +353,111 @@ def _assemble(A=None):
             ('C_ASCAP', F(CAP_AS)), ('P_SWON', P(SW_ON)), ('P_SWOFF', P(SW_OFF)), ('P_TDEF', P(TBL['TDEF'])),
             ('P_TGEN', P(TBL['TGEN'])), ('C_SWV', F(SW_VMAX)), ('P_TWIN', P(TBL['TWIN'])), ('P_TFBT', P(TBL['TFBT'])),
             ('P_CAPFB', P(CAP_FB_T)), ('P_TFON', P(TBL['TFON'])), ('P_TFOFF', P(TBL['TFOFF'])),
-            ('C_FBCAP', F(CAP_FB_RPM)), ('P_CDLY', P(TBL['CDLY'])), ('P_SW', P(RAM_SW)),
+            ('C_FBCAP', F(CAP_FB_RPM)), ('P_CUE', P(RAM_CUE)), ('P_FBH', P(CANCUE_CODE)),
+            ('P_CDLY', P(TBL['CDLY'])), ('P_SW', P(RAM_SW)),
             ('P_DECV', P(RAM_DECV)), ('P_DECEL', P(RAM_DECEL)), ('P_MINDEC', P(TBL['MINDEC'])),
             ('C_DRATE', F(DECEL_RATE)), ('C_DALPHA', F(DECEL_ALPHA))] +([('P_OVR', P(ovr)), ('P_FACT', P(A['pedal_copy']))] if ovr else []))
     code = a.assemble()
     assert CODE + len(code) <= CODE_END, hex(CODE + len(code))
     return code, dict(a.labels)
+
+
+def dashcue_available(A):
+    """dash-only on/off confirmation needs the CAN 0x201 TX buffer (cluster tach)"""
+    return bool(A.get('can_201_tx'))
+
+
+# CANCUE region: [confirm helper at CANCUE_CODE][post-pack stub at CANCUE_POST]
+CANCUE_POST = CANCUE_CODE + 0x40
+
+
+def assemble_fb_helper(A):
+    """Confirm helper: fr0 = capped target rpm in. Sets AC66 and returns r0=1 if dash cue, else clears AC66 and r0=0."""
+    a = Asm(CANCUE_CODE); W = a.w; P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
+    tx = A['can_201_tx'] if dashcue_available(A) else 0
+    a.lit('movl', 1, 'P_FDASH'); W(0xF118); W(0xF28D); W(0xF125); a.br('bf', 'ENG')  # FDASH > 0?
+    a.lit('movl', 1, 'P_TX'); W(0x6112); W(0x2318); a.br('bt', 'ENG')               # TX == 0 -> engine
+    a.lit('mova', 0, 'C_FOUR'); W(0xF108); W(0xF012)                                # fr0 *= 4
+    W(0xF03D); W(0x005A)                                                            # ftrc ; sts -> r0
+    a.lit('movl', 1, 'P_CUE'); W(0x2101)                                           # AC66 = raw
+    W(0xE001); W(0x000B); W(0x0009)                                                 # r0=1 ; rts ; nop
+    a.L('ENG')
+    a.lit('movl', 1, 'P_CUE'); W(0xE000); W(0x2101)                                 # AC66 = 0
+    W(0x000B); W(0x0009)                                                            # rts ; nop (r0 already 0)
+    a.pool([('P_FDASH', P(TBL['FDASH'])), ('P_TX', P(tx)), ('P_CUE', P(RAM_CUE)), ('C_FOUR', F(4.0))])
+    code = a.assemble()
+    assert CANCUE_CODE + len(code) <= CANCUE_POST, hex(CANCUE_CODE + len(code))
+    return code
+
+
+def assemble_cancue(A, cont):
+    """Post-pack stub at CANCUE_POST: if AC66 != 0, copy rpm*4 to TX bytes 0-1 and 2-3, then jmp factory cont.
+    Returns (full_region_bytes_from_CANCUE_CODE, P_CONT pool address)."""
+    helper = assemble_fb_helper(A)
+    a = Asm(CANCUE_POST); W = a.w; P = lambda v: struct.pack('>I', v)
+    a.lit('movl', 1, 'P_CUE'); W(0x6111); W(0x600D)          # r1 = cue raw (u16)
+    W(0x2118); a.br('bt', 'FWD')                              # tst r1,r1 ; cue == 0 -> forward only
+    a.lit('movl', 2, 'P_TX')                                  # r2 = 0x201 TX buffer
+    W(0x2211)                                                 # mov.w r1, @r2               bytes 0-1
+    W(0x6013); W(0x8121)                                      # mov r1,r0 ; mov.w r0,@(2,r2) bytes 2-3
+    a.L('FWD')
+    a.lit('movl', 0, 'P_CONT'); W(0x402B); W(0x0009)          # jmp @r0
+    a.pool([('P_CUE', P(RAM_CUE)), ('P_TX', P(A.get('can_201_tx') or 0)), ('P_CONT', P(cont))])
+    post = a.assemble()
+    assert CANCUE_POST + len(post) <= CANCUE_END, hex(CANCUE_POST + len(post))
+    region = bytearray(b'\xFF' * (CANCUE_END - CANCUE_CODE))
+    region[0:len(helper)] = helper
+    region[CANCUE_POST - CANCUE_CODE:CANCUE_POST - CANCUE_CODE + len(post)] = post
+    return bytes(region), a.labels['P_CONT']
+
+
+def cancue_hooked(rom):
+    """True if the 0x201 packer continuation already points at our post-pack stub."""
+    site = AD.find_can_201_pack_continue(rom)
+    return bool(site) and site[1] == CANCUE_POST
+
+
+def install_cancue_hook(rom, A):
+    """Write the confirm helper (+ post-pack stub when CAN 0x201 TX/packer are known). Soft-fail: without TX,
+    helper still runs (always chooses engine) and the packer is left untouched."""
+    found = AD.find_can_201_pack_continue(rom, A.get('can_201_tx')) if dashcue_available(A) else None
+    cont = 0
+    lit = None
+    if found:
+        lit, cont = found
+        if cont == CANCUE_POST:
+            _, cont_at = assemble_cancue(A, 0)
+            cont = struct.unpack_from('>I', rom, cont_at)[0]
+            if not cont or cont in (CANCUE_CODE, CANCUE_POST) or cont >= 0x10000:
+                found = None; lit = None; cont = 0
+    region, _ = assemble_cancue(A, cont if found else 0)
+    # if we can't hook the packer, still write the helper so jsr P_FBH is safe; leave post-pack as FF
+    if not found:
+        helper = assemble_fb_helper(A)
+        rom[CANCUE_CODE:CANCUE_END] = b'\xFF' * (CANCUE_END - CANCUE_CODE)
+        rom[CANCUE_CODE:CANCUE_CODE + len(helper)] = helper
+        return 'CAN 0x201 TX/packer not hooked: on/off confirmation stays engine-rev only'
+    rom[CANCUE_CODE:CANCUE_END] = region
+    rom[lit:lit + 4] = struct.pack('>I', CANCUE_POST)
+    return 'dash on/off confirmation: CAN 0x201 post-pack cue hooked'
+
+
+def remove_cancue_hook(rom, A=None):
+    """Restore the factory packer continuation and clear the CANCUE region. Safe if never hooked."""
+    tx = (A or {}).get('can_201_tx') if A else None
+    found = AD.find_can_201_pack_continue(rom, tx)
+    if found and found[1] == CANCUE_POST:
+        A = dict(A or {})
+        if not A.get('can_201_tx'):
+            A['can_201_tx'] = tx or AD.find_can_201_tx(rom) or 0
+        try:
+            _, cont_at = assemble_cancue(A, 0)
+            factory = struct.unpack_from('>I', rom, cont_at)[0]
+            if factory and factory not in (CANCUE_CODE, CANCUE_POST) and factory < 0x10000:
+                rom[found[0]:found[0] + 4] = struct.pack('>I', factory)
+        except Exception:
+            pass
+    rom[CANCUE_CODE:CANCUE_END] = b'\xFF' * (CANCUE_END - CANCUE_CODE)
 
 
 def assemble_clutchslip(A=None):
@@ -471,9 +590,11 @@ def factory_gearing(rom):
 def install(rom, table_values=None, keep_common=True, A=None):
     """Install into an LFJ1EE (or ported calibration) ROM, or update an earlier version keeping its table values."""
     assert len(rom) == 0x100000, 'ROM must be 1 MB'
-    A = A or AD.for_rom(rom)
+    A = dict(A or AD.for_rom(rom))
     assert AD.is_cal(rom, A), f"not a {A['cal']} ROM"
     AD.assert_not_automatic(rom)
+    if A.get('can_201_tx') is None:
+        A['can_201_tx'] = AD.find_can_201_tx(rom)       # soft-fail optional; dash cue needs it
     hooks = A['task_literals']
     assert hooks and A.get('pedal_copy') and A.get('crosscheck_lit'), f"rev-match is not available for {A['cal']} (see its PORT_REPORT.md)"
     pc = A['pedal_copy']; pc_orig = bytes.fromhex(A['pedal_copy_orig'])
@@ -527,8 +648,11 @@ def install(rom, table_values=None, keep_common=True, A=None):
     if had_rev and keep_common:    # already rev-match (any version): keep every current table value
         for k in FLOATS:
             v = struct.unpack_from('>f', rom, TBL[k])[0]
-            if v == v:             # NaN (0xFFFFFFFF, table not present in older version) -> keep default
-                vals[k] = v
+            if v != v:             # NaN (0xFFFFFFFF, table not present in older version) -> keep default
+                continue
+            if k == 'FDASH' and not (0.0 <= v <= 1.0):
+                continue           # FE328 used to hold gear K[0]; ignore leftovers
+            vals[k] = v
         vals['BRK'] = struct.unpack_from('>I', rom, TBL['BRK'])[0]
         for k in WORDS:
             v = struct.unpack_from('>H', rom, TBL[k])[0]
@@ -536,6 +660,8 @@ def install(rom, table_values=None, keep_common=True, A=None):
                 vals[k] = v
     assert had_rev or all(b == 0xFF for b in rom[CS_START:CS_END]), \
         f'flash 0x{CS_START:05X}-0x{CS_END - 1:05X} (clutch-slip protection) is not empty - another patch is using it'
+    assert had_rev or all(b == 0xFF for b in rom[CANCUE_CODE:CANCUE_END]), \
+        f'flash 0x{CANCUE_CODE:05X}-0x{CANCUE_END - 1:05X} (dash RPM cue) is not empty - another patch is using it'
     cs = dict(CS_DEFAULTS)
     if had_rev and keep_common:                        # keep valid clutch-slip settings (NaN: not there yet -> default)
         cs.update({k: v for k, v in read_clutchslip(rom).items() if v == v and CS_LIMITS[k][0] <= v <= CS_LIMITS[k][1]})
@@ -562,6 +688,7 @@ def install(rom, table_values=None, keep_common=True, A=None):
         for lit in (A['task_literals2'] if two else []):
             rom[lit:lit + 4] = struct.pack('>I', ENTRY2)
     rom[A['crosscheck_lit']:A['crosscheck_lit'] + 4] = struct.pack('>I', RAM_FLAG)
+    install_cancue_hook(rom, A)          # soft-fail: without TX/packer, confirmation stays engine-rev
     return had_rev
 
 

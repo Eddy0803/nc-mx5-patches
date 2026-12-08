@@ -41,7 +41,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '0.9.69 beta'
+VERSION = '0.9.70 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -91,7 +91,7 @@ HARD LIMITS (IN THE CODE)
 - Clutch hold delay: {round(RV.CD_MIN * RV.CALL_MS, -1):.0f}-{round(RV.CD_MAX * RV.CALL_MS, -1):.0f} ms (0 = no delay). The slider here covers the recommended {round(RV.CD_REC_MIN * RV.CALL_MS, -1):.0f}-{round(RV.CD_REC_MAX * RV.CALL_MS, -1):.0f} ms; NC Flash accepts the full range.
   The clutch switch closes near the top of the pedal travel. Under {round(RV.CD_REC_MIN * RV.CALL_MS, -1):.0f} ms is effectively no delay, so the throttle can open while the clutch still bites and the car jolts. Over {round(RV.CD_REC_MAX * RV.CALL_MS, -1):.0f} ms, on a quick shift the blip could start just as the clutch comes back up (a jolt at the other end), and the revs would be late. The code stops at {round(RV.CD_MAX * RV.CALL_MS, -1):.0f} ms, so a wrong or corrupted value can't delay it far beyond a normal shift.
 - On/off switch confirmation: at most {RV.CAP_FB_RPM:.0f} rpm for {RV.CAP_FB_T} calls (about {RV.CAP_FB_T * ms:.0f} s).
-  It revs a stationary engine with no load, so it's kept mild and short.
+  With Confirm via dash = 0 (default) the engine holds that RPM; with 1 the tach shows it and the pedal stays idle. Kept mild and short either way.
 - Gears: it only targets gears that exist in the RPM-per-km/h table (1st-6th, 0 = no gear), recognised within +-{RV.GEAR_TOL * 100:.0f}% above 10 km/h. Otherwise it stays off rather than guess.
 - Anti-stall only works with the engine running (above {RV.AS_RUNNING:.0f} rpm), never while cranking or after a stall.
 - The ECU's throttle plausibility check is relaxed only while rev-match is actually adding throttle, the same way the factory does it for cruise control.

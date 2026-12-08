@@ -35,10 +35,13 @@ LFJ1EE = {
     # CAN 0x4B0 receive buffer (from the ABS unit): 4 x u16 wheel speeds FL, FR, RL, RR, each km/h * 100 + 10000.
     # The factory code only uses the rear two; NC Patcher shows all four live (tab 1).
     'wheel_speeds': 0xFFFF6A80,
+    # CAN 0x201 transmit buffer (RPM / speed / pedal to the instrument cluster). Soft-fail if missing on a port.
+    'can_201_tx': 0xFFFF6ABC,
     'verified_on_car': True,
 }
 OPTIONAL = ('igncut_pedal', 'pedal_copy', 'crosscheck_lit', 'pedal_override',   # may be absent / None in a port
             'ect', 'dfco_routine', 'dfco_lit', 'dfco_mult', 'spark2_site', 'spark2_term', 'wheel_speeds',
+            'can_201_tx',
             'pedal_copy2', 'pedal_copy2_orig', 'pedal_in2', 'task_literals2',
             'coil_sched', 'coil_lit', 'coil_table')
 # Two-path throttle software (LFLM**, LFLP**, LFG***, LFF*ED, ... - 29 calibrations): the engine-side pedal is written by two
@@ -50,7 +53,7 @@ OPTIONAL = ('igncut_pedal', 'pedal_copy', 'crosscheck_lit', 'pedal_override',   
 HEX_KEYS = ('id_offset', 'rpm', 'speed', 'pedal_in', 'pedal_out', 'clutch', 'brake', 'dwell_flag', 'spark_term',
             'cruise_flag', 'fuel_cut_rpm', 'factory_short_dwell', 'dwell_site', 'spark_site', 'pedal_copy', 'crosscheck_lit',
             'pedal_override', 'ect', 'dfco_routine', 'dfco_lit', 'dfco_mult', 'spark2_site', 'spark2_term', 'wheel_speeds',
-            'pedal_copy2', 'pedal_in2', 'coil_sched', 'coil_lit', 'coil_table')
+            'can_201_tx', 'pedal_copy2', 'pedal_in2', 'coil_sched', 'coil_lit', 'coil_table')
 
 
 def to_json(A):
@@ -152,6 +155,79 @@ def find_wheel_speeds(rom):
         if fl >> 24 == 1 and (fl >> 8) & 0xFF == 8 and buf >> 16 == 0xFFFF and tail in (0, 0x01000000):
             hits.append(buf)
     return hits[0] if len(hits) == 1 else None
+
+
+def find_can_201_tx(rom):
+    """RAM buffer of CAN message 0x201 (engine RPM / speed / pedal to the cluster), from the CAN mailbox table: a row
+    [ID 0x201][transmit flag 00, mailbox, DLC 8][RAM buffer FFFFxxxx][0 / 01000000]. None unless exactly one TX row matches.
+    Bytes 0-1 are RPM as big-endian rpm*4; do not touch bytes 4-5 (speed)."""
+    hits = []
+    for a in range(0, len(rom) - 16, 4):
+        if struct.unpack_from('>I', rom, a)[0] != 0x201: continue
+        fl, buf, tail = struct.unpack_from('>III', rom, a + 4)
+        if fl >> 24 == 0 and (fl >> 8) & 0xFF == 8 and buf >> 16 == 0xFFFF and tail in (0, 0x01000000):
+            hits.append(buf)
+    return hits[0] if len(hits) == 1 else None
+
+
+def find_can_201_pack_continue(rom, tx_buf=None):
+    """(pool_literal_addr, factory_continuation) for the 0x201 TX packer's tail jmp @Rn, or None.
+
+    The packer copies intermediates into can_201_tx then jmp's to a small helper (with lds.l PR in the delay slot).
+    Patching that continuation literal to the dash-cue stub runs the stub after every pack, before the frame is sent.
+    Soft-fails unless the TX buffer, its unique packer literal, packer prologue and post-pack jmp are all unique."""
+    tx_buf = tx_buf if tx_buf is not None else find_can_201_tx(rom)
+    if not tx_buf:
+        return None
+    # ignore our dash-cue stub pools (and other high free-flash patch space) so re-find still sees one factory packer literal
+    skip = range(0xFC000, 0x100000)
+    lits = []
+    for a in range(0, len(rom) - 4, 4):
+        if struct.unpack_from('>I', rom, a)[0] != tx_buf:
+            continue
+        if a in skip:
+            continue
+        if a >= 8 and struct.unpack_from('>I', rom, a - 8)[0] == 0x201:
+            continue                                    # mailbox table row, not the packer pool
+        lits.append(a)
+    if len(lits) != 1:
+        return None
+    pool = lits[0]
+    refs = []
+    for a in range(max(0, pool - 1024), pool, 2):
+        w = struct.unpack_from('>H', rom, a)[0]
+        if w >> 12 != 0xD:
+            continue
+        lit = ((a & ~3) + 4 + (w & 0xFF) * 4)
+        if lit == pool:
+            refs.append(a)
+    if len(refs) != 1:
+        return None
+    ref = refs[0]
+    packer = None
+    for a in range(ref, max(0, ref - 128), -2):
+        if struct.unpack_from('>H', rom, a)[0] == 0x4F22:       # sts.l PR,@-r15
+            packer = a
+            break
+    if packer is None:
+        return None
+    for a in range(ref, min(len(rom) - 4, ref + 0x80), 2):
+        w = struct.unpack_from('>H', rom, a)[0]
+        if (w & 0xF0FF) != 0x402B:                              # jmp @Rn
+            continue
+        prev = struct.unpack_from('>H', rom, a - 2)[0]
+        rn = (w >> 8) & 0xF
+        if prev >> 12 != 0xD or ((prev >> 8) & 0xF) != rn:
+            continue
+        if struct.unpack_from('>H', rom, a + 2)[0] != 0x4F26:   # delay slot: lds.l @r15+,PR
+            continue
+        lit = ((a - 2) & ~3) + 4 + (prev & 0xFF) * 4
+        cont = struct.unpack_from('>I', rom, lit)[0]
+        # factory helper is in low flash; our dash-cue stub is at 0xFD400 — both are valid jmp targets
+        if cont == 0 or cont >= 0x100000:
+            continue
+        return lit, cont
+    return None
 
 
 def wheel_kmh(raw):

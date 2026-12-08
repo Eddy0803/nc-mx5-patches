@@ -12,6 +12,7 @@ ROTIDLE_AIR = (0xFC900, 0xFCB00)        # rotational idle: air bump + DSC/TCS ga
 GEARING = (0xFD000, 0xFD020)            # rev-match gearing: final drive, ratios 1st-6th, speed constant
 TC_TORQUE = (0xFD0F0, 0xFD200)          # traction control torque-limit prototype: TQEN, then code at 0xFD100
 CLUTCHSLIP = (0xFD200, 0xFD400)         # rev-match clutch-slip protection: tables, then code at 0xFD240
+REVMATCH_CANCUE = (0xFD400, 0xFD480)    # rev-match on/off dash RPM cue: post-pack stub for CAN 0x201 TX
 IGNCUT = (0xFE000, 0xFE180)             # ignition cut code (DWELL, CUTCHK, RETARD)
 IGNCUT_TBL = (0xFE180, 0xFE1B4)         # ignition cut tables, overheat protection and hysteresis
 IGNCUT_OH = (0xFE200, 0xFE300)          # ignition cut point routine (overheat cap + hysteresis)
@@ -46,6 +47,7 @@ TC_NEXT2 = 0xFE9FC                      # ... and its chain pointer
 TC_NEXT2_LEGACY = 0xFE3B8               # where TC_NEXT2 lived before it moved out of TC's Kd table slot
 REVMATCH_CODE = REVMATCH[0]
 REVMATCH_ENTRY = REVMATCH_ENTRY2[0]     # rev-match's second-task-list entry
+CANCUE_CODE = REVMATCH_CANCUE[0]        # post-pack stub entry (packer tail-jmp points here when dash cue is available)
 
 # Spark-advance hook: [TC's timing hook ->] the ignition cut's RETARD -> the factory spark term.
 TC_SPARK_CODE = TC_SPARK[0]

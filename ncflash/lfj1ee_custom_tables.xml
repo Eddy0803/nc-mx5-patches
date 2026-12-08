@@ -103,6 +103,7 @@
 <table level="4" type="1D" category="DBW - Downshift Rev Match" swapxy="true" name="Rev Match - On/Off Switch Enable, stopped + clutch down + 3 brake taps (custom patch)" address="fe364" elements="1" scaling="blip_enable"/>
 <table level="4" type="1D" category="DBW - Downshift Rev Match" swapxy="true" name="Rev Match - On/Off Switch State at Start-up, 1 = on (custom patch)" address="fe368" elements="1" scaling="blip_enable"/>
 <table level="4" type="1D" category="DBW - Downshift Rev Match" swapxy="true" name="Rev Match - On/Off Switch Tap Window (custom patch)" address="fe374" elements="1" scaling="sw_win"/>
+<table level="4" type="1D" category="DBW - Downshift Rev Match" swapxy="true" name="Rev Match - On/Off Switch Confirm via dash, 1 = tach cue / 0 = engine (custom patch)" address="fe328" elements="1" scaling="blip_enable"/>
 <table level="4" type="1D" category="DBW - Downshift Rev Match" swapxy="true" name="Rev Match - On/Off Switch Confirm RPM, switched on (custom patch)" address="fe36c" elements="1" scaling="sw_rpm"/>
 <table level="4" type="1D" category="DBW - Downshift Rev Match" swapxy="true" name="Rev Match - On/Off Switch Confirm RPM, switched off (custom patch)" address="fe370" elements="1" scaling="sw_rpm"/>
 <table level="4" type="1D" category="DBW - Downshift Rev Match" swapxy="true" name="Rev Match - On/Off Switch Confirm Time, 0 = none (custom patch)" address="fe376" elements="1" scaling="sw_fbt"/>

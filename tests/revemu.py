@@ -12,9 +12,10 @@ R = lambda a, n: bytes(ram[a - 0xFFFF0000:a - 0xFFFF0000 + n])
 def tables(en=1.0, maxpct=30.0, pmax=3.0, vmin=15.0, brk=None, maxt=270, gain=0.03, dgain=0.3, ofs=0.0, maxrpm=6000.0,
            K=(113.8, 68.5, 48.3, 36.3, 29.5, 0.0), upen=0.0, upofs=0.0,   # tests use the 5-speed gearing
            asen=0.0, asrpm=850.0, asgain=0.03, asmax=10.0, asvmax=20.0,
-           tgen=0.0, tdef=1.0, tfon=2000.0, tfoff=1500.0, twin=364, tfbt=545, cdly=27, mindec=0.0, fd=1.0, kc=1.0):
+           tgen=0.0, tdef=1.0, tfon=2000.0, tfoff=1500.0, twin=364, tfbt=545, cdly=27, mindec=0.0, fd=1.0, kc=1.0,
+           fdash=0.0):
     for a, v in ((0xFE300, en), (0xFE304, maxpct), (0xFE308, pmax), (0xFE30C, vmin), (0xFE318, gain), (0xFE31C, dgain),
-                 (0xFE320, ofs), (0xFE324, maxrpm), (0xFE340, upen), (0xFE344, upofs),
+                 (0xFE320, ofs), (0xFE324, maxrpm), (0xFE328, fdash), (0xFE340, upen), (0xFE344, upofs),
                  (0xFE350, asen), (0xFE354, asrpm), (0xFE358, asgain), (0xFE35C, asmax), (0xFE360, asvmax),
                  (0xFE364, tgen), (0xFE368, tdef), (0xFE36C, tfon), (0xFE370, tfoff), (0xFE37C, mindec)):
         rom[a:a + 4] = f2b(v)
@@ -349,6 +350,47 @@ for on, tgt in ((True, 2000.0), (False, 1500.0)):
     check(f'confirmation {"ON" if on else "OFF"} sim: holds {tgt:.0f} +-150 from 1 s, overshoot < 250, back to idle after',
           min(held) > tgt - 150 and max(held) < tgt + 150 and over < 250 and max(after) < 950)
 sw_reset()
+
+# ---------------- dash-only on/off confirmation (ConfirmDash=1; CAN 0x201 post-pack cue) ----------------
+CUE = lambda: struct.unpack('>H', R(0xFFFFAC66, 2))[0]
+TX = A.get('can_201_tx')
+RV = load('build_revmatch')
+def run_postpack():
+    """Call the post-pack stub with a planted rts continuation (factory cont is not emulated)."""
+    assert TX and RV.cancue_hooked(rom), 'dash cue packer hook missing'
+    _, cont_at = RV.assemble_cancue(A, 0)
+    factory = struct.unpack_from('>I', rom, cont_at)[0]
+    stub = 0xFD470
+    rom[stub:stub + 4] = struct.pack('>HH', 0x000B, 0x0009)          # rts ; nop
+    rom[cont_at:cont_at + 4] = struct.pack('>I', stub)
+    c = CPU(rom, ram); c.call(RV.CANCUE_POST)
+    rom[cont_at:cont_at + 4] = struct.pack('>I', factory)
+    return c
+if TX:
+    tables(tgen=1.0, fdash=1.0); sw_reset(); S(TX, struct.pack('>HHHH', 0x1111, 0x2222, 0x3333, 0x4444))
+    S(A['rpm'], f2b(850.0)); engine_before = R(A['rpm'], 4)
+    o = taps(3)
+    check('dash confirm: 3 taps -> OFF, timer running, pedal stays idle (no throttle hold)',
+          SW() == 0xA55A and FBT() > 0 and o[0] == 0.0 and o[1] == 0, f'{hex(SW())} {FBT()} {o}')
+    check('dash confirm: cue raw = ConfirmRPM off * 4 (1500 -> 6000)', CUE() == 1500 * 4, str(CUE()))
+    check('dash confirm: engine RPM RAM untouched (cue is CAN-only)', R(A['rpm'], 4) == engine_before, R(A['rpm'], 4).hex())
+    run_postpack()
+    tx = R(TX, 8)
+    check('dash confirm: post-pack writes rpm*4 into 0x201 TX bytes 0-1 and 2-3',
+          tx[:2] == struct.pack('>H', 6000) and tx[2:4] == struct.pack('>H', 6000), tx.hex())
+    check('dash confirm: post-pack leaves speed bytes 4-5 alone', tx[4:6] == struct.pack('>H', 0x3333), tx.hex())
+    inputs(0, 0, 0.0, 850.0, 0.0); o = tick()
+    check('dash confirm: clutch up clears cue and stops confirmation', FBT() == 0 and CUE() == 0 and o[0] == 0.0,
+          f'{FBT()} {CUE()} {o}')
+    tables(tgen=1.0, fdash=1.0); sw_reset(0xA55A); taps(3)
+    check('dash confirm ON: cue raw = 2000*4', CUE() == 2000 * 4, str(CUE()))
+    run_postpack()
+    check('dash confirm ON: TX shows 8000 raw', R(TX, 2) == struct.pack('>H', 8000), R(TX, 4).hex())
+    tables(tgen=1.0, fdash=0.0); sw_reset(); o = taps(3)
+    check('dash confirm table 0: falls back to engine hold (pedal opens)', o[0] > 0 and CUE() == 0, f'{o} cue={CUE()}')
+else:
+    check('dash confirm: skipped (no can_201_tx on this calibration)', True)
+sw_reset(); tables()
 
 # ---------------- clutch hold delay ----------------
 NODELAY = False

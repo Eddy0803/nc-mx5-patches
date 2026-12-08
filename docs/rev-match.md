@@ -44,13 +44,13 @@ The clutch switch closes near the top of the pedal travel, so without a delay th
 Turn downshift rev-match on or off from the driver's seat, without remapping:
 1. **Stop the car** (below 3 km/h) and **hold the clutch down**.
 2. **Tap the brake 3 times within 2 s** (Tap Window).
-3. **The engine confirms it:**
-   - switched **on**: it holds about **2000 rpm for 3 s**;
-   - switched **off**: it holds about **1500 rpm for 3 s**.
+3. **Confirmation** (Confirm Time, default ~3 s), using the Confirm RPM tables (~2000 on / ~1500 off):
+   - **Confirm via dash = 0 (default):** the **engine** holds that RPM with the rev-match controller (same as before). Real RPM may sit about 50–150 under the set value.
+   - **Confirm via dash = 1:** the **tach shows** that RPM on the cluster (HS-CAN `0x201`) with **no throttle**. OBD / engine RPM stay near idle. Needs the calibration’s `0x201` TX buffer; if it isn’t found, confirmation stays engine-rev only.
 
 How it behaves:
 - **Clutch down the whole time.** The confirmation stops at once if you let the clutch up or the car moves. Pressing the accelerator still works as normal: your foot always wins.
-- **It's held with the rev-match controller,** so the real RPM may sit about 50–150 rpm under the set value. If you want it exact, raise the Confirm RPM tables by that much. The code limits them to 4000 rpm and the time to 1100 calls (about 6 s).
+- Confirm RPM is capped at 4000 and Confirm Time at 1100 calls (about 6 s). Leave Confirm via dash at **0 until you’ve car-validated** the tach cue (tach moves, OBD near idle, no DSC/network DTCs), then set it to 1.
 - **It only switches downshift rev-match.** Upshift hold and anti-stall keep following their own Enable tables. The main Enable (`FE300`) stays the master switch: at 0, downshift rev-match is off whatever the switch says.
 - **Every time the ECU powers up, the switch starts at On/Off Switch State at Start-up** (1 = on).
 - Holding the brake down counts as one tap. Taps while the car is moving, or with the clutch up, don't count.
@@ -115,6 +115,7 @@ Rev-match opens the throttle without your foot on the pedal, so every way it can
 | `FE364` | On/off switch enable (stopped + clutch down + 3 brake taps) | 0 |
 | `FE368` | On/off switch state at start-up (1 = on) | 1 |
 | `FE374` | On/off switch tap window, calls of ~5.5 ms | 364 (2 s) |
+| `FE328` | Confirm via dash (1 = tach cue, 0 = engine hold) | 0 |
 | `FE36C` | Confirm RPM when switched on (limit 4000) | 2000 |
 | `FE370` | Confirm RPM when switched off (limit 4000) | 1500 |
 | `FE376` | Confirm time, calls of ~5.5 ms (limit 1100, 0 = no confirmation) | 545 (3 s) |
@@ -175,7 +176,10 @@ Somewhere safe, with a datalog running (RPM, speed, pedal, throttle):
 2. **Upshift** (if enabled): lift off, clutch in without braking. The revs should settle at the next gear's RPM instead of dropping to idle.
 3. **Release:** let the clutch up, or release the brake during a downshift. It should stop at once.
 4. **Anti-stall** (if enabled): pull away gently. If the revs dip below the anti-stall RPM, the throttle should open slightly.
-5. **On/off switch** (if enabled), stopped in neutral: hold the clutch down and tap the brake 3 times. The revs should go to about 1500 for 3 s (now off). Do a downshift: no blip. Stop and tap 3 times again: about 2000 for 3 s (back on). Let the clutch up during a confirmation: it should stop at once.
+5. **On/off switch** (if enabled), stopped in neutral: hold the clutch down and tap the brake 3 times.
+   - Confirm via dash = 0: the engine holds about 1500 for 3 s (now off). Tap again: about 2000 (back on).
+   - Confirm via dash = 1: the **tach** shows those RPMs with the engine near idle (check OBD). No DSC/network DTCs.
+   Do a downshift while switched off: no blip. Let the clutch up during a confirmation: it should stop at once.
 
 ## Behaviour to know
 - **Braking to a stop:** it holds the revs whenever the clutch and brake are down above Min Speed, including when you're just braking to a stop without changing gear. Keep Min Speed around 15 km/h for road use.
@@ -191,7 +195,8 @@ Somewhere safe, with a datalog running (RPM, speed, pedal, throttle):
   - If the pedal stage's factory override byte is ever set, both entries hand straight back to the untouched factory copies.
   - **This layout isn't proven on a car yet.** It passes all the rev-match emulator tests through both entries.
 - **Plausibility check:** literal `0xB61F0` points to a flag that's 1 only while rev-match is active.
-- **RAM:** `FFFFAC10`–`AC17` (hold timer, flag, gear, previous RPM) and `FFFFAC50`–`AC59` (on/off switch, taps, tap window, confirmation time, clutch hold delay counter). `AC50` holds the on/off switch: `5AA5` = on, `A55A` = off. Any other value means not set yet, so the start-up state is used.
+- **Dash on/off confirmation (optional):** when Confirm via dash is 1 and the CAN `0x201` TX buffer is known, a post-pack stub at `0xFD440` (helper at `0xFD400`) writes confirm `rpm×4` into TX bytes 0–1 and 2–3 after the factory packer; speed bytes 4–5 and engine RPM `FFFF6D5C` are left alone. Soft-fail: without TX/packer discovery, confirmation stays engine-rev only.
+- **RAM:** `FFFFAC10`–`AC17` (hold timer, flag, gear, previous RPM) and `FFFFAC5C`–`AC6F` (on/off switch, taps, tap window, confirmation time, clutch hold delay, dash cue raw at `AC66`, deceleration estimate). `AC5C` holds the on/off switch: `5AA5` = on, `A55A` = off. Any other value means not set yet, so the start-up state is used.
   - Both areas are zero and unused by stock and romdrop code in RAM dumps.
   - Up to 0.9.23 the switch and delay used `AC18`–`AC21`. romdrop's own log definitions show it uses those bytes (VOLEFF, VOLFLOW, flat-shift and launch status), so on a romdrop ROM they would have clashed. They were moved in 0.9.24, and the emulator test now checks the patch never writes to romdrop's bytes.
 

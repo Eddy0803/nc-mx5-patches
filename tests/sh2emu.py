@@ -43,6 +43,7 @@ class CPU:
         elif op & 0xF00F == 0x600D: self.setr(n, self.r[m] & 0xFFFF)
         elif op & 0xF00F == 0x2000: self.wmem(self.r[n], bytes([self.r[m] & 0xFF]))
         elif op & 0xF00F == 0x2001: self.wmem(self.r[n], struct.pack('>H', self.r[m] & 0xFFFF))
+        elif op & 0xF00F == 0x2002: self.wmem(self.r[n], struct.pack('>I', self.r[m] & 0xFFFFFFFF))  # mov.l Rm,@Rn
         elif op & 0xF00F == 0x2009: self.setr(n, self.r[n] & self.r[m])
         elif op & 0xF00F == 0x2008: self.T = int((self.r[n] & self.r[m]) == 0)
         elif op & 0xF00F == 0x3000: self.T = int(self.r[n] == self.r[m])
@@ -86,7 +87,11 @@ class CPU:
             return pc + 4 + self.sx8(d) * 2 if take else nx
         elif hi == 0xA:
             dd = op & 0xFFF; dd = dd - 4096 if dd & 0x800 else dd; self.step(pc + 2, True); return pc + 4 + dd * 2
-        elif op == 0x000B: t = self.PR; self.step(pc + 2, True); return t
+        elif op == 0x000B: t = self.PR; self.step(pc + 2, True); return t              # rts
+        elif op & 0xF0FF == 0x002A: self.setr(n, self.PR)                               # sts PR,Rn
+        elif op & 0xF0FF == 0x402A: self.PR = self.r[n]                                 # lds Rn,PR
+        elif op & 0xF0FF == 0x400B:                                                     # jsr @Rn
+            self.PR = pc + 4; t = self.r[n]; self.step(pc + 2, True); return t
         elif op & 0xF0FF == 0x402B: t = self.r[n]; self.step(pc + 2, True); return t   # jmp @Rn
         else: raise NotImplementedError(f'{op:04X} @ {pc:05X}')
         return nx

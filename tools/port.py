@@ -416,6 +416,10 @@ def port(ref, tgt, cal, args, log):
     A['wheel_speeds'] = AD.find_wheel_speeds(tgt)          # CAN 0x4B0 buffer, shown live in NC Patcher (optional)
     if A['wheel_speeds'] is None:
         W.append('the CAN wheel-speed message (0x4B0) buffer was not found: NC Patcher cannot show the four wheel speeds live.')
+    A['can_201_tx'] = AD.find_can_201_tx(tgt)              # CAN 0x201 TX buffer for dash on/off confirmation (optional)
+    if A['can_201_tx'] is None:
+        W.append('the CAN 0x201 TX buffer was not found: rev-match on/off confirmation stays engine-rev only '
+                 '(Confirm via dash is unavailable).')
     # coolant temperature (overheat protection in the ignition cut, and overrun): optional
     v = V['ect']
     if v['value'] is not None and v['agree'] >= MIN_AGREE and v['agree'] >= MIN_SHARE * v['mapped']:
