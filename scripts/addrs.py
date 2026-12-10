@@ -223,7 +223,7 @@ def find_can_201_pack_continue(rom, tx_buf=None):
             continue
         lit = ((a - 2) & ~3) + 4 + (prev & 0xFF) * 4
         cont = struct.unpack_from('>I', rom, lit)[0]
-        # factory helper is in low flash; our dash-cue stub is at 0xFD400 — both are valid jmp targets
+        # factory helper is in low flash; our dash-cue stub is in patch flash (layout.REVMATCH_CANCUE) — both are valid jmp targets
         if cont == 0 or cont >= 0x100000:
             continue
         return lit, cont

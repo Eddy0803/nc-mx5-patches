@@ -360,11 +360,13 @@ def run_postpack():
     assert TX and RV.cancue_hooked(rom), 'dash cue packer hook missing'
     _, cont_at = RV.assemble_cancue(A, 0)
     factory = struct.unpack_from('>I', rom, cont_at)[0]
-    stub = 0xFD470
+    stub = RV.CANCUE_END - 4                                         # erased flash after the post-pack stub
+    assert rom[stub:stub + 4] == b'\xff' * 4
     rom[stub:stub + 4] = struct.pack('>HH', 0x000B, 0x0009)          # rts ; nop
     rom[cont_at:cont_at + 4] = struct.pack('>I', stub)
     c = CPU(rom, ram); c.call(RV.CANCUE_POST)
     rom[cont_at:cont_at + 4] = struct.pack('>I', factory)
+    rom[stub:stub + 4] = b'\xff' * 4
     return c
 if TX:
     tables(tgen=1.0, fdash=1.0); sw_reset(); S(TX, struct.pack('>HHHH', 0x1111, 0x2222, 0x3333, 0x4444))
@@ -376,9 +378,9 @@ if TX:
     check('dash confirm: engine RPM RAM untouched (cue is CAN-only)', R(A['rpm'], 4) == engine_before, R(A['rpm'], 4).hex())
     run_postpack()
     tx = R(TX, 8)
-    check('dash confirm: post-pack writes rpm*4 into 0x201 TX bytes 0-1 and 2-3',
-          tx[:2] == struct.pack('>H', 6000) and tx[2:4] == struct.pack('>H', 6000), tx.hex())
-    check('dash confirm: post-pack leaves speed bytes 4-5 alone', tx[4:6] == struct.pack('>H', 0x3333), tx.hex())
+    check('dash confirm: post-pack writes rpm*4 into 0x201 TX bytes 0-1 (tach)', tx[:2] == struct.pack('>H', 6000), tx.hex())
+    check('dash confirm: post-pack leaves bytes 2-7 alone (2-3 are not RPM, 4-5 speed)',
+          tx[2:] == struct.pack('>HHH', 0x2222, 0x3333, 0x4444), tx.hex())
     inputs(0, 0, 0.0, 850.0, 0.0); o = tick()
     check('dash confirm: clutch up clears cue and stops confirmation', FBT() == 0 and CUE() == 0 and o[0] == 0.0,
           f'{FBT()} {CUE()} {o}')

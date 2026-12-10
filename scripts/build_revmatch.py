@@ -22,7 +22,7 @@ On/off switch for downshift rev-match (no remap needed), when SwEnable (TGEN) > 
   car stopped (< 3 km/h), clutch down, tap the brake 3 times within TapWindow calls -> downshift rev-match toggles.
   Confirmation for FbTime calls (capped at 1100), targets FbOnRPM / FbOffRPM (capped at 4000):
     ConfirmDash (FDASH) 0 = engine (default): hold with the rev-match controller (same as before).
-    ConfirmDash 1 + CAN 0x201 TX known: dash only — no throttle; post-pack stub writes rpm*4 into 0x201 TX bytes 0-3
+    ConfirmDash 1 + CAN 0x201 TX known: dash only — no throttle; post-pack stub writes rpm*4 into 0x201 TX bytes 0-1
       (tach cue). Soft-fails to the engine path if the TX buffer / packer continuation is not found.
   It stops at once if the clutch comes up or the car moves. The switch starts each ECU power-up at SwDefault (1 = on).
   Upshift hold and anti-stall are not affected. Enable (EN) stays the master switch.
@@ -221,7 +221,7 @@ def _assemble(A=None):
     a.L('FBS'); W(0x8123)
     a.L('FBCHK')                                      # confirmation running?
     W(0x8523); W(0x600D); W(0x2008); a.br('bf', 'FBRUN')   # timer != 0 -> run
-    a.lit('movl', 1, 'P_CUE'); W(0xE000); W(0x2101)   # timer done: clear dash cue raw
+    W(0x8125)                                         # timer done: dash cue (AC66) = 0 (r0 is 0)
     a.br('bra', 'SWEND'); W(0x0009)
     a.L('FBRUN')
     W(0x70FF); W(0x8123)                              # time--
@@ -232,7 +232,7 @@ def _assemble(A=None):
     W(0xF015); a.br('bf', 'FBG'); W(0xF01C)           # cap
     a.L('FBG')
     # dash vs engine: helper at CANCUE sets AC66 and returns r0=1 (dash) / 0 (engine).
-    # Keep task PR in r3 across jsr (helper only uses r0/r1); this routine later jmp's to clutch-slip which rts.
+    # Keep task PR in r3 across jsr (helper uses r0/r1 and fr1/fr2); this routine later jmp's to clutch-slip which rts.
     W(0x032A)                                         # sts PR,r3
     a.lit('movl', 1, 'P_FBH'); W(0x410B); W(0x0009)  # jsr @r1 (confirm helper)
     W(0x432A)                                         # lds r3,PR
@@ -242,7 +242,7 @@ def _assemble(A=None):
     a.L('FBENG')
     a.br('bra', 'TOK'); a.lit('movl', 2, 'P_STATE')  # engine hold; delay: r2=state
     a.L('GRST'); W(0xE000); W(0x8022); W(0x8122); W(0x8123)   # not stopped with the clutch down: reset
-    a.lit('movl', 1, 'P_CUE'); W(0x2101)             # clear dash cue (r0 is 0)
+    W(0x8125)                                         # and the dash cue (AC66 = switch block + 0xA)
     a.L('SWEND'); a.lit('movl', 2, 'P_STATE')        # r2 = main state block (AC10) again
     a.lit('movl', 1, 'P_CLUTCH'); W(0x6010); W(0x8801); a.br('bt', 'CDOWN')
     # ---- clutch up: clutch-hold delay counter = 0, reload hold timer, detect gear
@@ -341,7 +341,9 @@ def _assemble(A=None):
     W(0xE004); W(0xF247)                              # prev rpm = rpm  (fmov.s fr4,@(r0,r2))
     a.lit('movl', 1, 'P_CSP'); W(0x412B); W(0x0009)   # jmp @r1: clutch-slip protection stores fr3 as the pedal and returns
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
-    a.pool([('P_STATE', P(RAM_STATE)), ('P_APPIN', P(A['pedal_in'])), ('P_RPM', P(A['rpm'])), ('P_VSS', P(A['speed'])),
+    # the pedal-override literals are loaded by the first instructions, so they go first (in mov.l reach of them)
+    a.pool(([('P_OVR', P(ovr)), ('P_FACT', P(A['pedal_copy']))] if ovr else []) +
+           [('P_STATE', P(RAM_STATE)), ('P_APPIN', P(A['pedal_in'])), ('P_RPM', P(A['rpm'])), ('P_VSS', P(A['speed'])),
             ('P_CLUTCH', P(A['clutch'])), ('P_MAXT', P(TBL['MAXT'])), ('P_CAPT', P(CAP_T)), ('C_10', F(10.0)),
             ('C_TOL', F(GEAR_TOL)), ('P_GR', P(GTBL['GR'])), ('P_FD', P(GTBL['FD'])), ('P_KC', P(GTBL['KC'])), ('P_EN', P(TBL['EN'])), ('P_BRKTBL', P(TBL['BRK'])),
             ('P_HIMASK', P(0xFFFF0000)), ('P_PMAX', P(TBL['PMAX'])), ('P_VMIN', P(TBL['VMIN'])), ('P_OFS', P(TBL['OFS'])),
@@ -353,10 +355,10 @@ def _assemble(A=None):
             ('C_ASCAP', F(CAP_AS)), ('P_SWON', P(SW_ON)), ('P_SWOFF', P(SW_OFF)), ('P_TDEF', P(TBL['TDEF'])),
             ('P_TGEN', P(TBL['TGEN'])), ('C_SWV', F(SW_VMAX)), ('P_TWIN', P(TBL['TWIN'])), ('P_TFBT', P(TBL['TFBT'])),
             ('P_CAPFB', P(CAP_FB_T)), ('P_TFON', P(TBL['TFON'])), ('P_TFOFF', P(TBL['TFOFF'])),
-            ('C_FBCAP', F(CAP_FB_RPM)), ('P_CUE', P(RAM_CUE)), ('P_FBH', P(CANCUE_CODE)),
+            ('C_FBCAP', F(CAP_FB_RPM)), ('P_FBH', P(CANCUE_CODE)),
             ('P_CDLY', P(TBL['CDLY'])), ('P_SW', P(RAM_SW)),
             ('P_DECV', P(RAM_DECV)), ('P_DECEL', P(RAM_DECEL)), ('P_MINDEC', P(TBL['MINDEC'])),
-            ('C_DRATE', F(DECEL_RATE)), ('C_DALPHA', F(DECEL_ALPHA))] +([('P_OVR', P(ovr)), ('P_FACT', P(A['pedal_copy']))] if ovr else []))
+            ('C_DRATE', F(DECEL_RATE)), ('C_DALPHA', F(DECEL_ALPHA))])
     code = a.assemble()
     assert CODE + len(code) <= CODE_END, hex(CODE + len(code))
     return code, dict(a.labels)
@@ -376,7 +378,7 @@ def assemble_fb_helper(A):
     a = Asm(CANCUE_CODE); W = a.w; P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     tx = A['can_201_tx'] if dashcue_available(A) else 0
     a.lit('movl', 1, 'P_FDASH'); W(0xF118); W(0xF28D); W(0xF125); a.br('bf', 'ENG')  # FDASH > 0?
-    a.lit('movl', 1, 'P_TX'); W(0x6112); W(0x2318); a.br('bt', 'ENG')               # TX == 0 -> engine
+    a.lit('movl', 1, 'P_TX'); W(0x6112); W(0x2118); a.br('bt', 'ENG')               # TX == 0 -> engine
     a.lit('mova', 0, 'C_FOUR'); W(0xF108); W(0xF012)                                # fr0 *= 4
     W(0xF03D); W(0x005A)                                                            # ftrc ; sts -> r0
     a.lit('movl', 1, 'P_CUE'); W(0x2101)                                           # AC66 = raw
@@ -391,15 +393,15 @@ def assemble_fb_helper(A):
 
 
 def assemble_cancue(A, cont):
-    """Post-pack stub at CANCUE_POST: if AC66 != 0, copy rpm*4 to TX bytes 0-1 and 2-3, then jmp factory cont.
+    """Post-pack stub at CANCUE_POST: if AC66 != 0, write rpm*4 to TX bytes 0-1 (the tach), then jmp factory cont.
+    Bytes 2-3 are another value (0x7D00 with the engine off, not RPM) and 4-5 are vehicle speed: both left alone.
     Returns (full_region_bytes_from_CANCUE_CODE, P_CONT pool address)."""
     helper = assemble_fb_helper(A)
     a = Asm(CANCUE_POST); W = a.w; P = lambda v: struct.pack('>I', v)
     a.lit('movl', 1, 'P_CUE'); W(0x6111); W(0x600D)          # r1 = cue raw (u16)
     W(0x2118); a.br('bt', 'FWD')                              # tst r1,r1 ; cue == 0 -> forward only
     a.lit('movl', 2, 'P_TX')                                  # r2 = 0x201 TX buffer
-    W(0x2211)                                                 # mov.w r1, @r2               bytes 0-1
-    W(0x6013); W(0x8121)                                      # mov r1,r0 ; mov.w r0,@(2,r2) bytes 2-3
+    W(0x2211)                                                 # mov.w r1,@r2  bytes 0-1 (tach)
     a.L('FWD')
     a.lit('movl', 0, 'P_CONT'); W(0x402B); W(0x0009)          # jmp @r0
     a.pool([('P_CUE', P(RAM_CUE)), ('P_TX', P(A.get('can_201_tx') or 0)), ('P_CONT', P(cont))])
@@ -409,6 +411,11 @@ def assemble_cancue(A, cont):
     region[0:len(helper)] = helper
     region[CANCUE_POST - CANCUE_CODE:CANCUE_POST - CANCUE_CODE + len(post)] = post
     return bytes(region), a.labels['P_CONT']
+
+
+def factory_cont_ok(v):
+    """a plausible factory continuation: in the factory code, below every patch area (not 0, not one of ours)"""
+    return 0 < v < 0xFC000
 
 
 def cancue_hooked(rom):
@@ -428,11 +435,15 @@ def install_cancue_hook(rom, A):
         if cont == CANCUE_POST:
             _, cont_at = assemble_cancue(A, 0)
             cont = struct.unpack_from('>I', rom, cont_at)[0]
-            if not cont or cont in (CANCUE_CODE, CANCUE_POST) or cont >= 0x10000:
-                found = None; lit = None; cont = 0
+            # already hooked: never leave the packer pointing at an erased stub - refuse instead
+            assert factory_cont_ok(cont), \
+                f'CAN 0x201 packer is hooked but the saved factory address 0x{cont:X} is not valid - refusing'
+        elif not factory_cont_ok(cont):
+            found = None; lit = None; cont = 0
     region, _ = assemble_cancue(A, cont if found else 0)
     # if we can't hook the packer, still write the helper so jsr P_FBH is safe; leave post-pack as FF
     if not found:
+        assert not cancue_hooked(rom), 'CAN 0x201 packer points at the dash-cue stub but it cannot be refreshed - refusing'
         helper = assemble_fb_helper(A)
         rom[CANCUE_CODE:CANCUE_END] = b'\xFF' * (CANCUE_END - CANCUE_CODE)
         rom[CANCUE_CODE:CANCUE_CODE + len(helper)] = helper
@@ -443,21 +454,21 @@ def install_cancue_hook(rom, A):
 
 
 def remove_cancue_hook(rom, A=None):
-    """Restore the factory packer continuation and clear the CANCUE region. Safe if never hooked."""
+    """Restore the factory packer continuation and clear the CANCUE region. Safe if never hooked. The region is only
+    cleared once the packer no longer points into it. -> True if the region was cleared."""
     tx = (A or {}).get('can_201_tx') if A else None
     found = AD.find_can_201_pack_continue(rom, tx)
     if found and found[1] == CANCUE_POST:
         A = dict(A or {})
         if not A.get('can_201_tx'):
             A['can_201_tx'] = tx or AD.find_can_201_tx(rom) or 0
-        try:
-            _, cont_at = assemble_cancue(A, 0)
-            factory = struct.unpack_from('>I', rom, cont_at)[0]
-            if factory and factory not in (CANCUE_CODE, CANCUE_POST) and factory < 0x10000:
-                rom[found[0]:found[0] + 4] = struct.pack('>I', factory)
-        except Exception:
-            pass
+        _, cont_at = assemble_cancue(A, 0)
+        factory = struct.unpack_from('>I', rom, cont_at)[0]
+        if not factory_cont_ok(factory):
+            return False                                # can't restore it: leave the stub in place
+        rom[found[0]:found[0] + 4] = struct.pack('>I', factory)
     rom[CANCUE_CODE:CANCUE_END] = b'\xFF' * (CANCUE_END - CANCUE_CODE)
+    return True
 
 
 def assemble_clutchslip(A=None):
