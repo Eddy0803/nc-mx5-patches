@@ -41,7 +41,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '0.9.69 beta'
+VERSION = '1.0 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -265,6 +265,38 @@ def autowrap(label, container, margin=16):
     container.bind('<Configure>', lambda e: label.config(wraplength=max(px(200), e.width - px(margin))), add='+')
 
 
+class Section(ttk.Frame):
+    """one patch's folder on the patch tab: a header (open/shut arrow, title, the patch's Install / keep box) and a body
+    with its settings (.content) and, below them, the sections of patches that depend on it (.sub). Open/shut is
+    remembered (settings.json, 'sections')."""
+    def __init__(self, parent, key, title, var=None, check_text='Install / keep this patch', check_state='normal'):
+        super().__init__(parent, relief='groove', borderwidth=1)
+        self.key = key
+        hdr = ttk.Frame(self); hdr.pack(fill='x', padx=px(4), pady=px(2))
+        self.arrow = ttk.Label(hdr, text='\u25b8', width=2, cursor='hand2')
+        self.arrow.pack(side='left')
+        self.title = ttk.Label(hdr, text=title, cursor='hand2'); self.title.pack(side='left')
+        for w in (self.arrow, self.title, hdr): w.bind('<Button-1>', lambda e: self.toggle())
+        self.chk = None
+        if var is not None:
+            self.chk = ttk.Checkbutton(hdr, text=check_text, variable=var, state=check_state)
+            self.chk.pack(side='right', padx=px(4))
+        self.body = ttk.Frame(self)
+        self.content = ttk.Frame(self.body); self.content.pack(fill='x')
+        self.sub = ttk.Frame(self.body); self.sub.pack(fill='x', padx=(px(18), px(2)), pady=(0, px(4)))
+        self.is_open = bool((core.settings().get('sections') or {}).get(key, False))
+        self._show()
+
+    def _show(self):
+        self.arrow.config(text='\u25be' if self.is_open else '\u25b8')
+        if self.is_open: self.body.pack(fill='x', padx=px(6), pady=(0, px(4)))
+        else: self.body.pack_forget()
+
+    def toggle(self):
+        self.is_open = not self.is_open; self._show()
+        s = core.settings(); s.setdefault('sections', {})[self.key] = self.is_open; core.save_settings(s)
+
+
 def labelled(parent, row, text, var, width=10, tip=''):
     ttk.Label(parent, text=text).grid(row=row, column=0, sticky='w', **PAD)
     e = ttk.Entry(parent, textvariable=var, width=width); e.grid(row=row, column=1, sticky='w', **PAD)
@@ -404,11 +436,16 @@ class App(tk.Tk):
                                       'overrun "sport mode" and for rotational idle (DSC/TCS off).', style='Hint.TLabel', wraplength=px(860))
         addr_hint.grid(row=3, column=0, columnspan=7, sticky='w', **PAD); autowrap(addr_hint, a)
         for k in ('tcs', 'tcsm', 'tcsv'): self.addr[k].trace_add('write', lambda *_: self.tcs_changed())
-        body = ttk.Frame(t); body.pack(fill='x', padx=px(4))
+        # one open/shut section per patch; a patch that needs another sits inside that one's section (self.sections)
+        self.sections = {}
+        def section(key, title, var, parent=None, **kw):
+            sec = Section(parent if parent is not None else t, key, title, var, **kw)
+            sec.pack(fill='x', padx=px(8), pady=(0, px(4))); self.sections[key] = sec; return sec
+        self.make_section = section
         # ignition cut
         self.ig_on = tk.BooleanVar(value=True)
-        f = ttk.LabelFrame(body, text='Ignition-cut rev limiter, launch control, flat-foot shift'); f.pack(side='left', fill='both', expand=True, padx=px(4))
-        ttk.Checkbutton(f, text='Install / keep this patch', variable=self.ig_on).grid(row=0, column=0, columnspan=3, sticky='w', **PAD)
+        sig = section('igncut', 'Ignition-cut rev limiter, launch control, flat-foot shift', self.ig_on)
+        self.ig_chk = sig.chk; f = sig.content
         self.ig_vars = {k: tk.StringVar() for k in ('LAUNCH', 'FS', 'RET', 'OFS', 'FSAPP', 'VSPLIT', 'HYST')}
         labelled(f, 1, 'Launch control RPM', self.ig_vars['LAUNCH'], tip='0 = off')
         labelled(f, 2, 'Flat-shift RPM', self.ig_vars['FS'], tip='0 = off')
@@ -419,11 +456,11 @@ class App(tk.Tk):
         labelled(f, 7, 'Hysteresis: keep cutting until', self.ig_vars['HYST'], tip='rpm below the cut point (0-500, 0 = off)')
         ttk.Label(f, text='Hard spark drops skip COP coils (same hook as rotational idle / TC); timing retard unchanged. '
                           'Rev limit = your RPM Fuel Cut table (change it in NC Flash).',
-                  style='Hint.TLabel', wraplength=px(350)).grid(row=8, column=0, columnspan=3, sticky='w', **PAD)
+                  style='Hint.TLabel', wraplength=px(800)).grid(row=8, column=0, columnspan=3, sticky='w', **PAD)
         # rev-match
         self.rv_on = tk.BooleanVar(value=True)
-        g = ttk.LabelFrame(body, text='Downshift rev-match, upshift hold, anti-stall'); g.pack(side='left', fill='both', expand=True, padx=px(4))
-        self.rv_chk = ttk.Checkbutton(g, text='Install / keep this patch', variable=self.rv_on); self.rv_chk.grid(row=0, column=0, columnspan=2, sticky='w', **PAD)
+        srv = section('revmatch', 'Downshift rev-match, upshift hold, anti-stall', self.rv_on)
+        self.rv_chk = srv.chk; g = srv.content
         self.rv_en, self.rv_up, self.rv_as, self.rv_sw = tk.BooleanVar(), tk.BooleanVar(), tk.BooleanVar(), tk.BooleanVar()
         ttk.Checkbutton(g, text='Rev-match on downshifts (clutch + brake)', variable=self.rv_en).grid(row=1, column=0, columnspan=2, sticky='w', **PAD)
         ttk.Checkbutton(g, text='Upshift hold (clutch, no brake)', variable=self.rv_up).grid(row=2, column=0, columnspan=2, sticky='w', **PAD)
@@ -465,8 +502,8 @@ class App(tk.Tk):
         # overrun crackle
         self.ov_on, self.ov_en = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.ov_str, self.ov_dur = tk.DoubleVar(value=core.OV.DEFAULTS['STR']), tk.StringVar(value=f"{core.OV.DEFAULTS['DUR']:g}")
-        o = ttk.LabelFrame(t, text='Overrun crackle (timed)'); o.pack(fill='x', padx=px(8), pady=(px(6), 0))
-        self.ov_chk = ttk.Checkbutton(o, text='Install / keep this patch', variable=self.ov_on); self.ov_chk.grid(row=0, column=0, sticky='w', **PAD)
+        sov = section('overrun', 'Overrun crackle (timed)', self.ov_on)
+        self.ov_chk = sov.chk; o = sov.content
         ttk.Checkbutton(o, text='Crackle on', variable=self.ov_en).grid(row=0, column=1, sticky='w', **PAD)
         ttk.Label(o, text='Duration after lift-off').grid(row=0, column=2, sticky='e', **PAD)
         ttk.Entry(o, textvariable=self.ov_dur, width=6).grid(row=0, column=3, sticky='w', pady=px(4))
@@ -506,10 +543,8 @@ class App(tk.Tk):
         # rotational idle (DSC/TCS off = on; COP rotating cuts + air bump)
         self.ri_on, self.ri_en = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.ri_vars = {k: tk.StringVar() for k in ('TARGET', 'AIRPED', 'PERIOD', 'NCUT', 'MAXT')}
-        ri = ttk.LabelFrame(t, text='Rotational idle (DSC/TCS off: lumpy / "big cam" idle)')
-        ri.pack(fill='x', padx=px(8), pady=(px(6), 0))
-        self.ri_chk = ttk.Checkbutton(ri, text='Install / keep this patch', variable=self.ri_on)
-        self.ri_chk.grid(row=0, column=0, sticky='w', **PAD)
+        sri = section('rotidle', 'Rotational idle (DSC/TCS off: lumpy / "big cam" idle)', self.ri_on)
+        self.ri_chk = sri.chk; ri = sri.content
         ttk.Checkbutton(ri, text='Rotational idle on', variable=self.ri_en).grid(row=0, column=1, sticky='w', **PAD)
         for col, (k, label, tip) in enumerate((('TARGET', 'Target RPM', '(~1250)'),
                                                ('AIRPED', 'Air', '% (cap 12)'),
@@ -533,14 +568,13 @@ class App(tk.Tk):
         self.tc_on, self.tc_en, self.tc_rm = tk.BooleanVar(value=False), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.tc_tq = tk.BooleanVar(value=False)              # prototype: throttle stage through the ECU torque limit
         self.tc_vars = {k: tk.StringVar() for k in ('SLIPKMH', 'SLIPPCT', 'PMIN')}
-        c = ttk.LabelFrame(t, text='Traction control (wheel slip: timing, sparks, throttle)' if core.TC_ON else
-                           'Traction control (withdrawn until it has been tested on a car)')
-        c.pack(fill='x', padx=px(8), pady=(px(6), px(6)))
         if core.TC_ON:
-            self.tc_chk = ttk.Checkbutton(c, text='Install / keep this patch', variable=self.tc_on)
+            stc = section('tc', 'Traction control (wheel slip: timing, sparks, throttle) - needs the ignition cut', self.tc_on,
+                          parent=sig.sub)
         else:
-            self.tc_chk = ttk.Checkbutton(c, text='Remove traction control from this file', variable=self.tc_rm, state='disabled')
-        self.tc_chk.grid(row=0, column=0, sticky='w', **PAD)
+            stc = section('tc', 'Traction control (withdrawn until it has been tested on a car)', self.tc_rm, parent=sig.sub,
+                          check_text='Remove traction control from this file', check_state='disabled')
+        self.tc_chk = stc.chk; c = stc.content
         if core.TC_ON:
             ttk.Checkbutton(c, text='Traction control on', variable=self.tc_en).grid(row=0, column=1, sticky='w', **PAD)
             self.tc_tq_chk = ttk.Checkbutton(c, text='Throttle via the ECU torque limit (prototype, LFJ1EE)', variable=self.tc_tq)
@@ -570,8 +604,8 @@ class App(tk.Tk):
         self.tc_note.config(text=self.tc_note_default)
         # OBD live data (extra mode $01 PIDs for datalogging while driving)
         self.ob_on = tk.BooleanVar(value=False)
-        b = ttk.LabelFrame(t, text='OBD live data (for datalogging while driving)'); b.pack(fill='x', padx=px(8), pady=(0, px(6)))
-        self.ob_chk = ttk.Checkbutton(b, text='Install / keep this patch', variable=self.ob_on); self.ob_chk.grid(row=0, column=0, sticky='w', **PAD)
+        sob = section('obd', 'OBD live data (for datalogging while driving)', self.ob_on)
+        self.ob_chk = sob.chk; b = sob.content
         self.ob_note = ttk.Label(b, text='', style='Hint.TLabel', wraplength=px(800))
         self.ob_note.grid(row=1, column=0, sticky='w', padx=px(6), pady=(0, px(6))); autowrap(self.ob_note, b)
         self.ob_note_default = ('The ECU also answers extra OBD-II PIDs (E1-E8, F1-FF): the four wheel speeds, the clutch and brake '
