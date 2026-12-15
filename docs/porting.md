@@ -1,6 +1,6 @@
 # Using these patches on a different ECU code
 
-**You probably don't need to port.** 85 manual calibrations are already ported and built into NC Patcher and `patches/<cal>/`: see [calibrations.md](calibrations.md). This page is for anything else.
+**You probably don't need to port.** 86 manual calibrations are already ported and built into NC Patcher and `patches/<cal>/`: see [calibrations.md](calibrations.md). This page is for anything else.
 
 The patches are built for **`LFJ1EE`**. Other NC calibrations run closely related Mazda software, but every routine, RAM variable and table sits at a different address. So a patch has to be **ported** before it can be used on another calibration. Never force an LFJ1EE patch onto another ROM; the scripts refuse to anyway.
 
