@@ -239,7 +239,7 @@ o = run(200, 50, 50, 57.5, 57.5); check('rears 7.5 km/h faster at 50 (allowed 3 
 reset(); o = run(200, 46, 54, 47, 55); check('cornering: outer wheels 8 km/h faster than inner, each side gripping: none', max(lvls(o)) == 0)
 # a sustained slip above allowed winds the PID up to full intervention (closed loop holds slip near target - see sim below).
 # the actuators at full level are unchanged from v3: 1-in-2 spark cuts (never a full cut), capped timing pull and throttle.
-reset(); o = run(170, 50, 50, 80, 80); L = o[-1][1]; f = cuts(o); pull = 10.0 - spark()
+reset(); o = run(170, 50, 50, 80, 80); L = o[-1][1]; f = cuts(o); pull = spark() - 10.0
 check('big slip (rears 30 faster): full level, cut exactly 1 call in 2, never a full cut',
       L == 255 and abs(sum(f[20:]) / len(f[20:]) - 0.5) < 0.02 and no_two(f), f'ratio {sum(f[20:]) / len(f[20:]):.2f}')
 check('  ... at full level: timing pull 6 deg, throttle -25%', abs(pull - 6.0) < 1e-3 and abs(o[-1][2] - 60.0) < 1e-3,
@@ -272,7 +272,7 @@ check('one front sensor reading 10 km/h low: bounded, never two cuts in a row', 
 for name, kw, tb in [('clutch down', dict(clutch=1), {}), ('brake pressed', dict(brake=1), {}), ('pedal 15% (< 20)', dict(pedal=15.0), {}),
                      ('rpm 1800 (< 2000)', dict(rpm=1800.0), {}), ('Enable 0', {}, dict(en=0.0))]:
     tables(**tb); reset(); run(20, 50, 50, 80, 80) if not tb else None; o = run(30, 50, 50, 80, 80, **kw)
-    check(f'spinning but {name}: nothing (level 0 at once)', sum(cuts(o)) == 0 and max(lvls(o)) == 0 and abs(10.0 - spark()) < 1e-6)
+    check(f'spinning but {name}: nothing (level 0 at once)', sum(cuts(o)) == 0 and max(lvls(o)) == 0 and abs(spark() - 10.0) < 1e-6)
 tables()
 reset(); o = run(30, 3, 3, 15, 15); check('launch: fronts below 5 km/h: nothing', max(lvls(o)) == 0)
 reset(); run(10, 50, 50, 50, 50, clutch=1); o = run(40, 50, 50, 80, 80); l = lvls(o)
@@ -285,17 +285,17 @@ for name, tb in [('Timing Pull NaN', dict(tret=float('nan'))), ('Throttle NaN', 
                  ('Throttle Start NaN', dict(thst=float('nan'))),
                  ('Kp NaN', dict(kp=float('nan'))), ('Ki NaN', dict(ki=float('nan'))), ('Kd NaN', dict(kd=float('nan')))]:
     tables(**tb); reset(); o = run(60, 50, 50, 80, 80); f = cuts(o); s = spark()
-    check(f'{name}: still bounded (no NaN timing or pedal, never two cuts in a row)', s == s and 4.0 <= s <= 10.0 and all(x[2] == x[2] and 40.0 <= x[2] <= 80.0 for x in o)
+    check(f'{name}: still bounded (no NaN timing or pedal, never two cuts in a row)', s == s and 10.0 <= s <= 16.0 and all(x[2] == x[2] and 40.0 <= x[2] <= 80.0 for x in o)
           and no_two(f), f'timing {s:.2f}, pedal {o[-1][2]:.2f}')
 tables(tret=50.0, thr=90.0); reset(); o = run(60, 50, 50, 80, 80)
-check('Timing Pull 50 / Throttle 90 in the tables: capped at 10 deg / 50%', abs(10.0 - spark() - 10.0) < 1e-3 and abs(o[-1][2] - 40.0) < 1e-3)
+check('Timing Pull 50 / Throttle 90 in the tables: capped at 10 deg / 50%', abs(spark() - 10.0 - 10.0) < 1e-3 and abs(o[-1][2] - 40.0) < 1e-3)
 tables(ki=0.0); reset(); hi = max(lvls(run(40, 50, 50, 80, 80))); l = lvls(run(60, 50, 50, 50, 50))
 check('Ki 0 (pure PD): still intervenes on slip and releases to 0 when grip returns', hi > 0 and l[-1] == 0, f'peak {hi}, end {l[-1]}')
 # staged intervention: timing first, then throttle, then spark cuts. A steady slip with Ki = Kd = 0 gives a steady level
 # (Kp 1: level = slip / allowed - 1; allowed at 50 km/h = 3 + 10 % = 8 km/h)
 def steady(slip):
     reset(); o = run(80, 50, 50, 50 + slip, 50 + slip); L = o[-1][1]
-    return L * 100 / 255, 10.0 - spark(), o[-1][2], sum(cuts(o[20:])) / len(o[20:])
+    return L * 100 / 255, spark() - 10.0, o[-1][2], sum(cuts(o[20:])) / len(o[20:])
 tables(ki=0.0, kd=0.0)
 exp = lambda pct: (6.0 * min(1.0, pct / 30.0), 80.0 * (1 - 0.25 * max(0.0, min(1.0, (pct - 30.0) / 35.0))))
 st = [(s, *steady(s)) for s in (9.2, 11.6, 14.8)]
@@ -368,7 +368,7 @@ if TC.tq_sites(A) and all(struct.unpack_from('>I', rom, s)[0] == WRAP for s in T
     rom[TC.TQ_TBL:TC.TQ_TBL + 4] = f2b(1.0)
     def steady_tq(slip, actual=150.0, calls=80):
         reset(); S(TC.TQ_ACTUAL, f2b(actual)); o = run(calls, 50, 50, 50 + slip, 50 + slip); L = o[-1][1]
-        return L * 100 / 255, 10.0 - spark(), o[-1][2], R(ARM, 1)[0], b2f(R(BASE, 4)), b2f(R(FAC, 4))
+        return L * 100 / 255, spark() - 10.0, o[-1][2], R(ARM, 1)[0], b2f(R(BASE, 4)), b2f(R(FAC, 4))
     p, pull, ped, arm, base, fac = steady_tq(11.6)
     want = 1 - 0.25 * max(0.0, min(1.0, (p - 30.0) / 35.0))
     check('  prototype on, ~45 %: full timing pull, pedal untouched, limit armed with base 150 and the throttle factor',

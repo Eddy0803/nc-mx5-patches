@@ -3,8 +3,8 @@
 usage:  python tests/run_all.py <stock or tuned .bin> [more .bin ...]
 
 Each ROM is patched in memory exactly as NC Patcher would (ignition cut, rev-match, overrun, traction control,
-rotational idle and OBD live data, each where the calibration supports it), then every emulator for an installed
-patch runs on it. The ROM files are never changed. Exit code 1 if anything fails.
+and OBD live data, each where the calibration supports it), then every emulator for an installed patch runs on it: once
+with the ignition cut that shortens the coil dwell (what NC Patcher builds), once with the old COP coil hook. The ROM files are never changed. Exit code 1 if anything fails.
 """
 import os, sys
 
@@ -28,16 +28,22 @@ def run(path):
                 tc={'EN': 1.0} if core.tc_available(A) else None,
                 rotidle={'EN': 1.0} if core.RI.coil_addrs(A)[1] else None,
                 obd=core.obdpid_available(rom, A))
+    cuts = ['dwell'] + (['coil'] if core.RI.coil_addrs(A)[1] else [])
+    return all([run_cut(name, cal, rom, A, dict(want), cut) for cut in cuts])
+
+
+def run_cut(name, cal, rom, A, want, cut):
     r = bytearray(rom)
     try:
-        core.patch(r, A, **want)
+        core.patch(r, A, cut=cut, **want)
+        if cut == 'dwell': A = core.dwell_addrs(A); want['rotidle'] = None
     except Exception as e:
         print(f'{name} ({cal}): could not patch: {type(e).__name__}: {e}'); return False
     want['obdpid'] = want.pop('obd')
     which = [t for key, t in TESTS if want.get(key) is not None and want[key] is not False]
     ok = True
     for t, (line, fails) in core.emulate(bytes(r), A, which).items():
-        print(f'{name} ({cal}) {t:16} {line}')
+        print(f'{name} ({cal}, {cut}) {t:16} {line}')
         for f in fails: print('    ' + f)
         ok &= line == 'ALL PASS' and not fails
     return ok

@@ -17,7 +17,7 @@ PATCH = {
     'Overheat Rev Limit - Full Temp, Limited RPM at and above this (custom patch)': 'Coolant temperature where the rev limit reaches the Limited RPM.',
     'Overheat Rev Limit - Limited RPM, min 3000 (custom patch)': 'Rev limit at and above the full temperature. Never below 3000 rpm.',
     # rev-match, upshift hold, anti-stall
-    'Rev Match - Enable (custom patch)': 'Turns downshift rev-match on (1) or off (0). Clutch + brake: the throttle blips to the next gear down\'s revs.',
+    'Rev Match - Enable (custom patch)': 'Turns downshift rev-match on (1) or off (0). Clutch + brake: the throttle blips to the next gear down\'s revs (never from 2nd to 1st).',
     'Rev Match - Blip only above deceleration, km/h/s (custom patch)': 'How hard you must be braking (deceleration of the road speed) before a downshift blip, so it fires on sporty driving but not gentle town braking. 0 = blip on every braked downshift; higher needs firmer braking. Approximate - tune on the car.',
     'Rev Match - Max Output Pedal % (custom patch)': 'Most throttle rev-match or upshift hold may open (pedal %). The code never goes above 40%.',
     'Rev Match - Max Real Pedal % to Allow (custom patch)': 'Rev-match only acts with your foot (almost) off the pedal: real pedal at or below this.',
@@ -79,17 +79,6 @@ PATCH = {
     'Overrun - Sport Mode Only: TCS off, or DSC pressed twice quickly (custom patch)': '1 = crackle only with TCS off, or after pressing DSC off then on quickly (sport mode).',
     'Overrun - Sport Mode Toggle Window, s (custom patch)': 'How quickly DSC must be pressed off then on again to toggle sport mode.',
     'Overrun - TCS Off RAM Address [hex] (custom patch)': 'Where the ECU keeps the TCS on/off state (found by NC Patcher\'s TCS check in tab 1).',
-    # rotational idle (DSC/TCS off = on; press again = off)
-    'Rotational Idle - Enable (custom patch)': 'Turns the lumpy / big-cam idle on (1) or off (0). With DSC/TCS off (press once; TCS OFF light on), skips individual COP coil charges on a rotating pattern and bumps air; press again so DSC/TCS is on to stop. Needs the TCS byte (same as overrun). Not yet tested on a car.',
-    'Rotational Idle - Period, cut every N firing events (custom patch)': 'Length of the cut cycle in coil-charge calls (one per cylinder firing). Must be odd (3-15) so cuts rotate through all four cylinders; even values are bumped up. Smaller = lumpier. Default 5.',
-    'Rotational Idle - Cylinders per cut (custom patch)': 'How many firings in each period are skipped (1 or 2). Two is much rougher.',
-    'Rotational Idle - Target RPM (custom patch)': 'Hold near this rpm while DSC/TCS is off. Cuts only when at or above it; below it, air alone lifts the idle. Default 1250.',
-    'Rotational Idle - Max RPM (custom patch)': 'No rotational idle above this rpm (safety ceiling).',
-    'Rotational Idle - Max Pedal (custom patch)': 'Only with the pedal at or below this %. Any real throttle input stops it.',
-    'Rotational Idle - Max Speed (custom patch)': 'Only at or below this road speed (parked / crawling).',
-    'Rotational Idle - Min Coolant Temp (custom patch)': 'No rotational idle until the engine is at least this warm.',
-    'Rotational Idle - Air Pedal (custom patch)': 'Engine-side pedal % while DSC/TCS is off (more air than a stock idle at Target RPM). Hard-capped at 12% in code. Default 8.',
-    'Rotational Idle - Max Time, s (custom patch)': 'Stops air+cuts after this many seconds engaged with DSC/TCS off (catalyst safety). Lockout clears when you turn DSC/TCS back on (or another gate fails). Hard-capped at 30 s.',
 }
 
 

@@ -41,7 +41,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '1.0 beta'
+VERSION = '1.1 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -92,7 +92,7 @@ HARD LIMITS (IN THE CODE)
   The clutch switch closes near the top of the pedal travel. Under {round(RV.CD_REC_MIN * RV.CALL_MS, -1):.0f} ms is effectively no delay, so the throttle can open while the clutch still bites and the car jolts. Over {round(RV.CD_REC_MAX * RV.CALL_MS, -1):.0f} ms, on a quick shift the blip could start just as the clutch comes back up (a jolt at the other end), and the revs would be late. The code stops at {round(RV.CD_MAX * RV.CALL_MS, -1):.0f} ms, so a wrong or corrupted value can't delay it far beyond a normal shift.
 - On/off switch confirmation: at most {RV.CAP_FB_RPM:.0f} rpm for {RV.CAP_FB_T} calls (about {RV.CAP_FB_T * ms:.0f} s).
   It revs a stationary engine with no load, so it's kept mild and short.
-- Gears: it only targets gears that exist in the RPM-per-km/h table (1st-6th, 0 = no gear), recognised within +-{RV.GEAR_TOL * 100:.0f}% above 10 km/h. Otherwise it stays off rather than guess.
+- Gears: it only targets gears that exist in the RPM-per-km/h table (1st-6th, 0 = no gear), recognised within +-{RV.GEAR_TOL * 100:.0f}% above 10 km/h. Otherwise it stays off rather than guess. It never blips from 2nd to 1st.
 - Anti-stall only works with the engine running (above {RV.AS_RUNNING:.0f} rpm), never while cranking or after a stall.
 - The ECU's throttle plausibility check is relaxed only while rev-match is actually adding throttle, the same way the factory does it for cruise control.
 
@@ -107,7 +107,7 @@ SETTINGS AND THEIR DEFAULTS
 - Min Speed {d['VMIN']:.0f} km/h: so it doesn't rev the engine while you brake to a stop with the clutch in.
 - Max Hold Time {d['MAXT']} calls, about {d['MAXT'] * ms:.1f} s (limit {RV.CAP_T * ms:.1f} s): a normal downshift with time to spare.
 - Clutch Hold Delay {round(d['CDLY'] * RV.CALL_MS, -1):.0f} ms (slider {round(RV.CD_REC_MIN * RV.CALL_MS, -1):.0f}-{round(RV.CD_REC_MAX * RV.CALL_MS, -1):.0f}, NC Flash {round(RV.CD_MIN * RV.CALL_MS, -1):.0f}-{round(RV.CD_MAX * RV.CALL_MS, -1):.0f}): past the biting point on a normal press, with the revs still up before you release. Raise it if the car jolts as you press the clutch; lower it if the revs are late on quick downshifts.
-- Max Target RPM {d['MAXRPM']:.0f}: stops it chasing very high revs, e.g. 2nd to 1st at speed. Keep it below your rev limit.
+- Max Target RPM {d['MAXRPM']:.0f}: stops it chasing very high revs, e.g. a downshift at too high a speed. Keep it below your rev limit.
 - Anti-stall: up to {d['ASMAX']:.0f}% pedal (limit {RV.CAP_AS:.0f}), below {d['ASRPM']:.0f} rpm (keep it under your idle), up to {d['ASVMAX']:.0f} km/h.
 
 More detail: docs/rev-match.md, "Safety limits, and why they're set where they are"."""
@@ -324,6 +324,7 @@ class App(tk.Tk):
         self.lock = threading.Lock()
         self.pt = None; self.ecu = None; self.ecu_cal = None
         self.snaps = {}
+        self._build_bottom_bar()
         nb = ttk.Notebook(self); nb.pack(fill='both', expand=True, padx=px(6), pady=px(6))
         self.nb = nb
         # top right, in the free space beside the tabs: report a problem / request a feature
@@ -433,7 +434,7 @@ class App(tk.Tk):
                                       'this calibration. The patches are built with what is here, and the emulator tests use the same '
                                       'values. Change them only for your own car\'s confirmed addresses (hex, FFFF0000-FFFFBFFF); '
                                       'they are remembered for this calibration. The TCS byte is optional: it is needed for the '
-                                      'overrun "sport mode" and for rotational idle (DSC/TCS off).', style='Hint.TLabel', wraplength=px(860))
+                                      'overrun "sport mode".', style='Hint.TLabel', wraplength=px(860))
         addr_hint.grid(row=3, column=0, columnspan=7, sticky='w', **PAD); autowrap(addr_hint, a)
         for k in ('tcs', 'tcsm', 'tcsv'): self.addr[k].trace_add('write', lambda *_: self.tcs_changed())
         # one open/shut section per patch; a patch that needs another sits inside that one's section (self.sections)
@@ -454,9 +455,18 @@ class App(tk.Tk):
         labelled(f, 5, 'Flat shift needs pedal above', self.ig_vars['FSAPP'], tip='%')
         labelled(f, 6, 'Launch / flat-shift split speed', self.ig_vars['VSPLIT'], tip='km/h')
         labelled(f, 7, 'Hysteresis: keep cutting until', self.ig_vars['HYST'], tip='rpm below the cut point (0-500, 0 = off)')
-        ttk.Label(f, text='Hard spark drops skip COP coils (same hook as rotational idle / TC); timing retard unchanged. '
+        ttk.Label(f, text='Cuts spark by shortening the coil dwell (car-tested); timing retard unchanged. '
                           'Rev limit = your RPM Fuel Cut table (change it in NC Flash).',
                   style='Hint.TLabel', wraplength=px(800)).grid(row=8, column=0, columnspan=3, sticky='w', **PAD)
+        cm = ttk.Frame(f); cm.grid(row=9, column=0, columnspan=3, sticky='w', **PAD)
+        ttk.Label(cm, text='Cut method').pack(side='left', padx=(0, px(8)))
+        m0 = core.settings().get('cut_method', 'dwell')
+        self.cut_method = tk.StringVar(value=m0 if m0 in ('dwell', 'coil') else 'dwell')
+        self.cut_rb = {}
+        for k, txt in (('dwell', 'Dwell (car-tested)'),
+                       ('coil', 'Coil hook (old: does not cut on LFJ1EE)')):
+            self.cut_rb[k] = ttk.Radiobutton(cm, text=txt, value=k, variable=self.cut_method)
+            self.cut_rb[k].pack(side='left', padx=(0, px(10)))
         # rev-match
         self.rv_on = tk.BooleanVar(value=True)
         srv = section('revmatch', 'Downshift rev-match, upshift hold, anti-stall', self.rv_on)
@@ -562,6 +572,7 @@ class App(tk.Tk):
                                 'Target ~1250 with extra air; spark cuts rotate across COP cylinders (not the shared dwell). '
                                 'Period must be odd so cuts walk all four cylinders. Not yet tested on a car.')
         self.ri_note.config(text=self.ri_note_default)
+        if not core.RI_ON: sri.pack_forget()                 # withdrawn: no section, and every save takes it out
         # traction control (scaled: timing, dropped sparks, throttle; through the ignition cut)
         # Withdrawn from the public app until tested on a car (core.TC_ON): then this box only offers to remove it from a
         # file that already has it.
@@ -614,6 +625,7 @@ class App(tk.Tk):
                                 'card - they work with the engine running. Only adds answers; it never changes how the engine runs.')
         self.ob_note.config(text=self.ob_note_default)
         self.rom = None; self.rom_path = None; self.A = None; self.tcs_file = None
+        self.current_file = None                              # the file last opened or saved, for every tab
         self.saved_paths = []          # every file opened or saved this session (their names are removed from reports)
         self.set_defaults()
 
@@ -650,7 +662,7 @@ class App(tk.Tk):
             tcv['EN'] = cur['EN']
         ri = dict(core.RI.DEFAULTS)
         ri.update({k: v for k, v in ((st or {}).get('ri') or {}).items() if v == v})
-        self.ri_on.set(bool((st or {}).get('rotidle'))); self.ri_en.set(ri.get('EN', 0) > 0)
+        self.ri_on.set(core.RI_ON and bool((st or {}).get('rotidle'))); self.ri_en.set(ri.get('EN', 0) > 0)
         for k, v in self.ri_vars.items(): v.set(f'{ri[k]:g}')
         self.tc_on.set(core.TC_ON and bool((st or {}).get('tc'))); self.tc_en.set(tcv['EN'] > 0); self.tc_rm.set(False)
         tq = cur.get('TQEN'); self.tc_tq.set(bool(tq == tq and tq is not None and tq > 0))
@@ -818,6 +830,7 @@ class App(tk.Tk):
             self.drop1.show(str(e), ok=False); return
         cal, A = core.guess_cal(rom)
         self.rom, self.rom_path, self.A = rom, path, A
+        self.current_file = path
         name = os.path.basename(path)
         gb = core.AD.gearbox(rom)
         if gb and not gb['manual']:
@@ -839,6 +852,16 @@ class App(tk.Tk):
         self.info1.config(text=('Already installed: ' + ', '.join(inst) + ' - current settings loaded below.') if inst
                           else 'No patches installed yet (a stock or tuned ROM).')
         self.set_defaults(st)
+        bad = core.old_timing(rom, st); coil = core.igncut_method(rom, A) == 'coil'
+        if bad or coil:
+            messagebox.showwarning(APP, 'This file was patched with an older version that has a fault:\n\n'
+                                   + (f'- Wrong spark timing: {", ".join(bad)}. The spark is advanced where it should be retarded, '
+                                      'which can make the engine knock.\n' if bad else '')
+                                   + ('- The ignition cut uses the coil hook, which does not cut on LFJ1EE: rev limiter, launch control '
+                                      'and flat shift may not hold the revs.\n' if coil else '')
+                                   + '\nTo fix it: keep the same patches ticked, press "Save patched file...", and flash the new file. '
+                                     'Your settings are kept.')
+        if core.igncut_method(rom, A) == 'dwell': self.cut_method.set('dwell')    # an old coil-hook cut keeps the default: it never cut
         rv_ok = core.rev_available(A)
         self.rv_chk.config(state='normal' if rv_ok else 'disabled')
         if not rv_ok: self.rv_on.set(False)
@@ -937,10 +960,13 @@ class App(tk.Tk):
                 tc['EN'] = 1.0 if self.tc_en.get() else 0.0
                 if core.TC.tq_sites(A): tc['TQEN'] = 1.0 if self.tc_tq.get() else 0.0
             ob = True if self.ob_on.get() else None
-            if ig is None and rv is None and ov is None and ri is None and tc is None and ob is None:
+            if all(x is None for x in (ig, rv, ov, ri, tc, ob)) and not core.RI.installed(self.rom):
                 messagebox.showinfo(APP, 'Tick at least one patch.'); return
             rom = bytearray(self.rom)
-            notes = core.patch(rom, A, ig, rv, ov, tc, rotidle=ri, obd=ob)
+            method = self.cut_method.get()
+            s = core.settings(); s['cut_method'] = method; core.save_settings(s)
+            notes = core.patch(rom, A, ig, rv, ov, tc, rotidle=ri, obd=ob, cut='dwell' if method == 'dwell' else 'coil')
+            if method == 'dwell' and A.get('coil_lit'): A = core.dwell_addrs(A)        # the emulators test that build
         except Exception as e:
             messagebox.showerror(APP, f'Could not patch this file:\n\n{e}'); return
         st = core.state(rom, A)
@@ -952,8 +978,17 @@ class App(tk.Tk):
                                + (f', TCS 0x{tcs["TCSA"]:08X} (mask {tcs["TCSM"]:02X}, off {tcs["TCSV"]:02X})' if tcs else '') + '.')
         self.log_to(self.log1, 'Patched in memory: ' + '; '.join(notes) + '. Running the emulator tests...')
         self.btn_save.config(state='disabled', text='Testing...')          # the emulators take a few seconds: keep the window live
+        self.progress(0.02, 'Saving patched file: running the emulator tests')
+        core.EMU_PROGRESS = lambda i, n, t: self.ui(self.progress, 0.05 + 0.9 * i / max(n, 1),
+                                                     f'Saving patched file: test {i + 1} of {n} ({t})' if t else
+                                                     'Saving patched file: final checks')
         def done(res, err):
+            core.EMU_PROGRESS = None
             self.btn_save.config(state='normal', text='Save patched file...')
+            if err or not all(v[0] == 'ALL PASS' for v in (res or {}).values()):
+                self.progress(None, 'Not saved: the emulator tests failed' if not err else 'Not saved')
+            else:
+                self.progress(0.95, 'Tests passed: choose where to save')
             if err: messagebox.showerror(APP, f'The emulator tests could not run - the file was NOT saved:\n\n{err}'); return
             self._finish_save(rom, A, tcs, res)
         self.work(core.emulate, bytes(rom), A, tests, done=done)
@@ -963,13 +998,17 @@ class App(tk.Tk):
         if not all(v[0] == 'ALL PASS' for v in res.values()):
             messagebox.showerror(APP, 'The emulator tests failed - the file was NOT saved.'); return
         stem, ext = os.path.splitext(self.rom_path)
-        p = filedialog.asksaveasfilename(title='Save patched ECU file', initialfile=os.path.basename(stem) + ' - patched' + (ext or '.bin'),
+        p = filedialog.asksaveasfilename(title='Save patched ECU file (the open file\'s name saves over it)',
+                                         initialfile=os.path.basename(self.rom_path),
                                          initialdir=os.path.dirname(self.rom_path), defaultextension='.bin', filetypes=[('ECU files', '*.bin')])
-        if not p: return
-        if os.path.abspath(p) == os.path.abspath(self.rom_path):
-            messagebox.showerror(APP, 'Choose a new file name - the original is never overwritten.'); return
-        open(p, 'wb').write(rom); self.saved_paths.append(p)
-        self.log_to(self.log1, f'Saved {p}')
+        if not p: self.progress(None, 'Not saved'); return
+        over = os.path.abspath(p) == os.path.abspath(self.rom_path)
+        if over and os.path.exists(p):                                   # saving over the open file: keep the old one as .bak
+            import shutil; shutil.copyfile(p, p + '.bak')
+            self.log_to(self.log1, f'Old version kept as {p}.bak')
+        open(p, 'wb').write(rom); self.saved_paths.append(p); self.current_file = p
+        self.log_to(self.log1, f'Saved {p}'); self.progress(1.0, f'Saved {os.path.basename(p)}')
+        self.load_rom(p)        # the patched file is now the open one: a table edit saved later keeps the patches
         self.remember_entered(A, tcs)
         messagebox.showinfo(APP, f'Saved:\n{p}\n\nNext:\n1. Click "Show the new tables in NC Flash" (once).\n'
                                  '2. Open the file in NC Flash, check the settings, and do a FULL flash the first time.\n'
@@ -1007,12 +1046,8 @@ class App(tk.Tk):
         self.guide_next = ttk.Button(gd, text='Go to tab 2', style='Accent.TButton', command=self.guide_go)
         self.guide_skip = ttk.Button(gd, text='Skip - no interface', command=self.guide_skip_check)
         f = ttk.Frame(t); f.pack(fill='x', padx=px(8))
-        self.devs = []
-        self.dev_var = tk.StringVar()
-        self.dev_box = ttk.Combobox(f, textvariable=self.dev_var, state='readonly', width=62); self.dev_box.grid(row=0, column=0, **PAD)
-        ttk.Button(f, text='Refresh', command=self.refresh_devices).grid(row=0, column=1, **PAD)
-        self.btn_conn = ttk.Button(f, text='Connect', command=self.connect, style='Accent.TButton'); self.btn_conn.grid(row=0, column=2, **PAD)
-        self.conn_lbl = ttk.Label(f, text='Not connected'); self.conn_lbl.grid(row=1, column=0, columnspan=3, sticky='w', **PAD)
+        self.conn_lbl = ttk.Label(f, text='Not connected - connect with the bar at the bottom of the window.',
+                                  wraplength=px(860)); self.conn_lbl.grid(row=1, column=0, columnspan=3, sticky='w', **PAD)
         # pedal check
         g = ttk.LabelFrame(t, text='Pedal check: confirms which RAM bytes are the brake and clutch switches'); g.pack(fill='x', padx=px(8), pady=px(6))
         ttk.Label(g, text='Ignition on, engine off. Press each button and do what it says; each capture takes a few seconds.',
@@ -1028,7 +1063,7 @@ class App(tk.Tk):
         self.btn_confirm.grid(row=2, column=3, columnspan=2, sticky='e', **PAD)
         self.found_lbl = ttk.Label(g, text='', wraplength=px(840)); self.found_lbl.grid(row=3, column=0, columnspan=5, sticky='w', **PAD)
         # TCS button (optional): overrun sport mode + rotational idle
-        k = ttk.LabelFrame(t, text='Optional - TCS button, for overrun "sport mode" and rotational idle'); k.pack(fill='x', padx=px(8), pady=px(6))
+        k = ttk.LabelFrame(t, text='Optional - TCS button, for overrun "sport mode"'); k.pack(fill='x', padx=px(8), pady=px(6))
         tcs_help = ttk.Label(k, text='Ignition ON, engine OFF, parked. Capture with TCS on (normal), then press '
                                      'the DSC button ONCE (TCS OFF light on) and capture again. Keep switching back and forth: '
                                      'at least 3 captures of each, alternating. More captures make it surer.', wraplength=px(840))
@@ -1112,6 +1147,63 @@ class App(tk.Tk):
         s = core.settings(); s['guide_done'] = True; core.save_settings(s)
         self.guide('start'); self.nb.select(self.t1)
 
+    # ------------------------------------------------------------------ bottom bar: connection + progress
+    def _build_bottom_bar(self):
+        bar = tk.Frame(self, bg=T.SURFACE, highlightbackground=T.BORDER, highlightthickness=1)
+        bar.pack(side='bottom', fill='x')
+        self.bottom = bar
+        right = tk.Frame(bar, bg=T.SURFACE); right.pack(side='right', padx=px(8), pady=px(5))
+        self.prog = ttk.Progressbar(right, maximum=1.0, length=px(200), mode='determinate')
+        self.prog.pack(side='right')
+        self.prog_lbl = tk.Label(right, text='', bg=T.SURFACE, fg=T.MUTED, font=T.FONT, anchor='e', width=34)
+        self.prog_lbl.pack(side='right', padx=(0, px(8)))
+        left = tk.Frame(bar, bg=T.SURFACE); left.pack(side='left', padx=px(8), pady=px(5))
+        self.conn_dot = tk.Label(left, text='\u25cf', bg=T.SURFACE, fg=T.MUTED, font=('Segoe UI', 12))
+        self.conn_dot.pack(side='left')
+        self.conn_state = tk.Label(left, text='Not connected', bg=T.SURFACE, fg=T.TEXT2, font=('Segoe UI Semibold', 10))
+        self.conn_state.pack(side='left', padx=(px(4), px(12)))
+        self.devs = []
+        self.dev_var = tk.StringVar()
+        self.dev_box = ttk.Combobox(left, textvariable=self.dev_var, state='readonly', width=24)
+        self.dev_box.pack(side='left')
+        self.btn_refresh = ttk.Button(left, text='Refresh', command=self.refresh_devices)
+        self.btn_refresh.pack(side='left', padx=(px(6), 0))
+        self.btn_conn = ttk.Button(left, text='Connect', command=self._bar_connect, style='Accent.TButton')
+        self.btn_conn.pack(side='left', padx=(px(6), 0))
+        self.btn_disc = ttk.Button(left, text='Disconnect', command=self._bar_disconnect)
+        self.btn_disc.pack(side='left', padx=(px(6), 0)); self.btn_disc.state(['disabled'])
+        self.conn_dev = None
+
+    def _bar_connect(self):
+        if not self.pt: self.connect()
+
+    def _bar_disconnect(self):
+        if self.pt: self.connect()                                       # connect() toggles: connected -> disconnect
+
+    def _conn_state(self, state, text=None, cal=None, note=None):
+        """the bottom bar: state None (not connected) / 'busy' / 'on' / 'err'"""
+        if state == 'on':
+            text = f'Connected: {self.conn_dev or "adapter"}' + (f'  \u00b7  {cal}' if cal else '') + (f'  ({note})' if note else '')
+        colour = {'on': T.OK, 'busy': T.EDITED, 'err': T.ERR}.get(state, T.MUTED)
+        self.conn_dot.config(fg=colour)
+        self.conn_state.config(text=text or 'Not connected', fg=T.TEXT if state == 'on' else T.TEXT2)
+        on = state == 'on'
+        self.btn_conn.state(['disabled'] if on or state == 'busy' else ['!disabled'])
+        self.btn_disc.state(['!disabled'] if on else ['disabled'])
+        self.dev_box.config(state='disabled' if state == 'busy' else 'readonly')
+        if on:
+            self.dev_box.pack_forget(); self.btn_refresh.pack_forget()
+        elif not self.dev_box.winfo_ismapped():
+            self.dev_box.pack(side='left', before=self.btn_conn); self.btn_refresh.pack(side='left', padx=(px(6), 0), before=self.btn_conn)
+        self.btn_refresh.state(['disabled'] if state == 'busy' else ['!disabled'])
+
+    def progress(self, frac, text=''):
+        """the bottom progress bar (UI thread; from a worker use self.ui(self.progress, f, text)). frac None = idle"""
+        self.prog.configure(value=0 if frac is None else max(0.0, min(1.0, frac)))
+        text = text or ''
+        if len(text) > 34: text = text[:33] + '\u2026'
+        self.prog_lbl.config(text=text, fg=T.TEXT2 if frac is not None else T.MUTED)
+
     def refresh_devices(self):
         try:
             self.devs = j2534.list_devices()
@@ -1131,6 +1223,7 @@ class App(tk.Tk):
                 except Exception: pass
             self.pt = self.ecu = None
             self.conn_lbl.config(text='Not connected'); self.btn_conn.config(text='Connect'); self._enable3(False)
+            self._conn_state(None)
             self.guide('connect'); return
         i = self.dev_box.current()
         if i < 0 or not self.devs: return
@@ -1138,6 +1231,7 @@ class App(tk.Tk):
         if not d['usable']:
             messagebox.showerror(APP, f'{d["name"]} has a {d["bits"]}-bit driver; this app is {j2534.APP_BITS}-bit.'); return
         self.conn_lbl.config(text=f'Connecting to {d["name"]}...'); self.btn_conn.config(state='disabled')
+        self.conn_dev = d['name']; self._conn_state('busy', f'Connecting to {d["name"]}...')
         log = lambda s: self.ui(self.log_to, self.log3, s)
 
         def go():
@@ -1170,7 +1264,8 @@ class App(tk.Tk):
     def connected(self, r, err):
         self.btn_conn.config(state='normal')
         if err:
-            self.conn_lbl.config(text=f'Could not connect: {err}'); self.log_to(self.log3, f'Connect failed: {err}'); return
+            self.conn_lbl.config(text=f'Could not connect: {err}'); self.log_to(self.log3, f'Connect failed: {err}')
+            self._conn_state('err', 'Could not connect (details in tab 1)'); return
         self.pt, self.ecu, cal, v = r
         try:
             self.A3 = core.AD.for_cal(cal) if cal else None
@@ -1180,7 +1275,7 @@ class App(tk.Tk):
             self.ecu_cal = cal
             self.conn_lbl.config(text=f'Connected ({v}). ECU calibration: {cal or "unknown"}. This ECU doesn\'t answer memory '
                                       'reads, so the pedal / TCS checks can\'t run; tab 4 can still log standard OBD-II values.')
-            self.btn_conn.config(text='Disconnect')
+            self.btn_conn.config(text='Disconnect'); self._conn_state('on', cal=cal, note='no memory reads')
             messagebox.showinfo('NC Patcher - memory reads',
                                 'The ECU refused memory (RAM) reads.\n\n'
                                 'The NC only allows them with the engine OFF. To read RAM:\n\n'
@@ -1194,7 +1289,7 @@ class App(tk.Tk):
         if cal and getattr(self.ecu, 'fmt', None):
             core.remember_read_format(cal, self.ecu.fmt, self.ecu.skip)        # for the OpenPort SD-card logging file (tab 4)
         self.conn_lbl.config(text=f'Connected ({v}). ECU calibration: {cal}' + ('' if self.A3 else ' - not one NC Patcher knows (see docs/porting.md)'))
-        self.btn_conn.config(text='Disconnect'); self._enable3(True)
+        self.btn_conn.config(text='Disconnect'); self._enable3(True); self._conn_state('on', cal=cal)
         self.snaps = {}; self.found = {}; self.found_lbl.config(text='')
         for k, b in self.snap_btns.items(): b.config(text=b['text'].split('  ')[0])
         self.tcs_snaps = {'tcs_on': [], 'tcs_off': []}; self.tcs_seq = []; self.tcs_found = None
@@ -1221,7 +1316,8 @@ class App(tk.Tk):
 
         def go():
             with self.lock:
-                return self.ecu.snapshot(progress=lambda f: self.ui(self.prog3.configure, {'value': f * 100}))
+                return self.ecu.snapshot(progress=lambda f: (self.ui(self.prog3.configure, {'value': f * 100}),
+                                                             self.ui(self.progress, f, 'Reading ECU RAM')))
         self.work(go, done=lambda r, err: self.captured(which, r, err))
 
     def captured(self, which, r, err):
@@ -1303,13 +1399,21 @@ class App(tk.Tk):
         rom = bytes(self.rom) if (self.rom and self.A and self.A['cal'] == self.ecu_cal) else None
         r = ECU.analyse_toggle(ons, offs, rom)
         self.tcs_found = None; self.btn_tcs_use.config(state='disabled')
-        self.log_to(self.log3, f'TCS: {len(r)} candidate bytes from {len(ons)} on / {len(offs)} off captures. Best:')
-        for score, a, x, y, refs, mask, val in r[:6]:
-            self.log_to(self.log3, f'   0x{a:08X}  on 0x{x:02X} -> off 0x{y:02X}   mask 0x{mask:02X}   read by the code in {refs} places')
+        self.log_to(self.log3, f'TCS: {len(r)} candidate bytes from {len(ons)} on / {len(offs)} off captures:')
+        for score, a, x, y, refs, mask, val in r:
+            self.log_to(self.log3, f'   0x{a:08X}  on 0x{x:02X} -> off 0x{y:02X}   mask 0x{mask:02X}   {ECU.toggle_where(rom, a, ons[0])}')
+        if rom is None:
+            self.tcs_lbl.config(text='Open this car\'s ECU file in tab 2 first, then press "Find the TCS byte" again: the file tells '
+                                     'a real signal (a CAN message byte or an ECU variable) from leftovers in scratch memory.',
+                                foreground=T.ERR); return
+        r = [t for t in r if t[0] >= 4]                              # only real signals: a CAN buffer byte or one the code reads
         if not r:
-            self.tcs_lbl.config(text='No RAM byte follows the TCS button. Check the TCS OFF light really changed between the '
-                                     'captures and try again. If it still finds nothing, this car\'s ECU is not told the TCS state, '
-                                     'and the sport mode cannot be used.', foreground=T.ERR); return
+            self.tcs_lbl.config(text='No CAN message byte or ECU variable follows the TCS button - only leftovers in scratch '
+                                     'memory (listed in the log), which are not the TCS state. Check the TCS OFF light changed '
+                                     'for every capture and try again. If it still finds nothing, the DSC unit probably only '
+                                     'reports the TCS state with the engine running, which these engine-off captures can\'t see: '
+                                     'overrun sport mode can\'t use the TCS button on this car yet.',
+                                foreground=T.ERR); return
         best = r[0]; ties = [t for t in r if t[0] == best[0]]
         self.tcs_found = best
         more = (f' {len(ties) - 1} other byte(s) followed the button exactly as well (listed in the log) - normal, the ECU '
@@ -1322,13 +1426,13 @@ class App(tk.Tk):
         if not self.tcs_found or not self.ecu_cal: return
         _, a, _, _, _, mask, val = self.tcs_found
         if not messagebox.askokcancel(APP, f'Use this for {self.ecu_cal}?\n\nTCS byte 0x{a:08X}: TCS off when (byte & 0x{mask:02X}) '
-                                           f'= 0x{val:02X}\n\nNC Patcher remembers it; overrun "sport mode" and rotational idle in tab 2 use it.'):
+                                           f'= 0x{val:02X}\n\nNC Patcher remembers it; overrun "sport mode" in tab 2 uses it.'):
             return
         core.remember_tcs(self.ecu_cal, a, mask, val)
         self.log_to(self.log3, f'Remembered for {self.ecu_cal}: TCS byte 0x{a:08X}, mask 0x{mask:02X}, off = 0x{val:02X}.')
         self.tcs_lbl.config(text=f'Remembered: TCS byte 0x{a:08X}. Now CHECK it: turn on Live values and press the DSC button a '
                                  'few times - TCS must show OFF exactly when the TCS OFF light is on. If it does not, capture '
-                                 'again. Then use overrun "sport mode" or rotational idle in tab 2.', foreground=T.OK)
+                                 'again. Then use overrun "sport mode" in tab 2.', foreground=T.OK)
         if self.rom_path and self.A and self.A['cal'].upper() == self.ecu_cal.upper():
             self.load_rom(self.rom_path)                             # the file already in tab 2 picks it up
 

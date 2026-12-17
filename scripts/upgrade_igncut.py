@@ -3,16 +3,17 @@ or change the settings of one that already has it.
 
 usage: python upgrade_igncut.py <your.bin> [TABLE=value ...]
   TABLE: EN OFS DW RET FS LAUNCH VSPLIT FSAPP HYST, overheat protection: OHEN OHT1 OHT2 OHRPM   (see docs/ignition-cut.md)
-  DW is legacy / no-coil fallback only; with COP hard cuts (shared coil hook) it is ignored.
+  DW = coil charge time while cutting, ms. A file with the old COP coil cut is changed to the dwell cut.
   example: python upgrade_igncut.py tune.bin LAUNCH=4500 FS=5300
 Existing values are kept unless given; a fresh install gets the defaults.
 Writes "<your> - igncut.bin" next to the input and never modifies the input.
 """
-import os, sys, struct, importlib.util
+import os, sys, struct
 
 here = os.path.dirname(os.path.abspath(__file__))
-spec = importlib.util.spec_from_file_location('build_igncut', os.path.join(here, 'build_igncut.py'))
-B = importlib.util.module_from_spec(spec); spec.loader.exec_module(B)
+sys.path.insert(0, os.path.join(here, '..', 'app'))
+import core                                                    # noqa: E402  (NC Patcher's own install steps)
+B = core.IG
 
 
 def main():
@@ -27,8 +28,8 @@ def main():
             sys.exit(f'unknown table {k}; known: {" ".join(list(B.TBL) + list(B.OH_TBL))}')
         vals[k] = float(v)
     try:
-        notes = B.install(rom, vals)
-    except AssertionError as e:
+        notes = core.patch(rom, B.AD.for_rom(rom), vals, cut='dwell')
+    except (AssertionError, ValueError) as e:
         sys.exit(f'refusing: {e}')
     out = os.path.splitext(src)[0] + ' - igncut.bin'
     if os.path.exists(out):

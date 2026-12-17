@@ -179,8 +179,8 @@ else:
     c = run(D, 2500, tcflag=1, tc=1.0); check('no coil addresses: TC AC4B cuts (shared dwell, as up to 0.9.65)', c.T == 1)
 # retard (unchanged path)
 c = run(R, 1000, term=2.5); check('retard: not cutting -> term unchanged', abs(c.fr[1] - 2.5) < 1e-6, f'fr1={c.fr[1]}')
-c = run(R, 6750, term=0.0, ret=5.0); check('retard: cutting -> -5', abs(c.fr[1] + 5.0) < 1e-6, f'fr1={c.fr[1]}')
-c = run(R, 4600, vss=0.0, clutch=1, launch=4500, term=1.0, ret=5.0); check('retard during launch -> 1-5 = -4', abs(c.fr[1] + 4.0) < 1e-6)
+c = run(R, 6750, term=0.0, ret=5.0); check('retard: cutting -> +5 (the term is a retard)', abs(c.fr[1] - 5.0) < 1e-6, f'fr1={c.fr[1]}')
+c = run(R, 4600, vss=0.0, clutch=1, launch=4500, term=1.0, ret=5.0); check('retard during launch -> 1+5 = 6', abs(c.fr[1] - 6.0) < 1e-6)
 c = run(R, 6750, term=0.0); check('caller registers fr2/fr4/fr13/fr14 and r4 preserved (retard path)',
                                    c.fr[2] == 113.0 and c.fr[4] == 115.0 and c.fr[13] == 124.0 and c.r[4] == 0x1234)
 c = run(D, 6750); check('caller fr4/fr13/fr14 and r4 preserved (dwell path)', c.fr[4] == 115.0 and c.fr[13] == 124.0 and c.r[4] == 0x1234)
@@ -217,7 +217,7 @@ if A.get('ect'):
     c = run(D, 6650, oh=1.0, ect=125.0, oht1=120.0, oht2=110.0); check('  Full below Start (bad table): full limit, no divide by 0', RB(LATCH, 1)[0] == 1)
     c = run(D, 6650, oh=1.0, ect=125.0, ohrpm=float('nan')); check('  erased Limited RPM (NaN): limit unchanged', RB(LATCH, 1)[0] == 0)
     c = run(D, 6650, oh=float('nan'), ect=125.0); check('  erased Enable (NaN): off', RB(LATCH, 1)[0] == 0)
-    c = run(R, 5900, term=0.0, oh=1.0, ect=115.0); check('  retard follows the same capped cut point', abs(c.fr[1] + 5.0) < 1e-6)
+    c = run(R, 5900, term=0.0, oh=1.0, ect=115.0); check('  retard follows the same capped cut point', abs(c.fr[1] - 5.0) < 1e-6)
     c = run(R, 5900, term=0.0, oh=1.0, ect=125.0); check('  caller registers preserved with overheat active (retard path)',
                                                           c.fr[2] == 113.0 and c.fr[4] == 115.0 and c.fr[13] == 124.0 and c.r[4] == 0x1234)
     c = run(D, 5900, oh=1.0, ect=125.0); check('  caller registers preserved (dwell path)', c.fr[4] == 115.0 and c.fr[13] == 124.0 and c.r[4] == 0x1234)
@@ -238,7 +238,7 @@ if bytes(rom[0xFE200:0xFE2FC]).find(struct.pack('>I', LATCH)) >= 0:
     c = run(D, 4400, vss=0.0, clutch=1, launch=4500, latch=1, hyst=200.0); check('  launch 4500: latched, 4400 > 4300 cuts', lat() == 1)
     c = run(D, 4250, vss=0.0, clutch=1, launch=4500, latch=1, hyst=200.0); check('  launch 4500: 4250 does not', lat() == 0)
     c = run(D, 5200, vss=60.0, clutch=1, pedal=100.0, fs=5300, latch=1, hyst=200.0); check('  flat shift 5300: latched, 5200 cuts', lat() == 1)
-    c = run(R, 6600, term=0.0, ret=5.0, latch=1, hyst=200.0); check('  retard follows the hysteresis (6600 latched: -5)', abs(c.fr[1] + 5.0) < 1e-6)
+    c = run(R, 6600, term=0.0, ret=5.0, latch=1, hyst=200.0); check('  retard follows the hysteresis (6600 latched: +5)', abs(c.fr[1] - 5.0) < 1e-6)
     c = run(D, 6600, en=0.0, latch=1, hyst=200.0); check('  Enable 0: no cut, latch left alone', c.T == 0 and lat() == 1)
     c = run(R, 6600, term=0.0, latch=1, hyst=200.0); check('  caller registers preserved (retard path, latched)',
                                                           c.fr[2] == 113.0 and c.fr[4] == 115.0 and c.fr[13] == 124.0 and c.r[4] == 0x1234)

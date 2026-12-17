@@ -28,6 +28,39 @@ def obd_channels(obd):
     return [(ECU.OBD_PIDS[p][0], p, 'obd') for p in obd.supported()]
 
 
+class NoAnswer(Exception):
+    """the ECU (or the adapter's link to it) did not answer, after asking again"""
+    link = True
+
+
+def steady(read, get_pt, alive, lock, say, reopen_after=5.0):
+    """one sample, however long the link takes: a WiFi adapter can go quiet for seconds, and that must not end a log.
+    Asks again until it works, opens the link again when it stays dead (adapters that can: pt.again) -> the row, or None
+    when alive() says stop. Errors that are not the link's are raised."""
+    t0 = None; opened = 0.0
+    while alive():
+        try:
+            with lock: row = read()
+            if t0 is not None: say('', f'the ECU answers again after {time.monotonic() - t0:.1f} s; the log carried on')
+            return row
+        except Exception as e:
+            if not (getattr(e, 'link', False) or isinstance(e, OSError)): raise
+            now = time.monotonic()
+            if t0 is None: t0 = opened = now; say('no answer, trying again', f'no answer from the ECU ({e}); still logging, trying again')
+            pt = get_pt()
+            if getattr(pt, 'again', None) and (now - opened > reopen_after or (isinstance(e, OSError) and now - opened > 1.0)):
+                say('opening the link again', None)
+                try:
+                    with lock:
+                        if alive() and get_pt() is pt: pt.reopen()
+                    say('', 'the link to the adapter was opened again')
+                except Exception as e2:
+                    say('link lost, trying again', f'could not open the link again ({e2})')
+                opened = time.monotonic()
+            time.sleep(0.1)
+    return None
+
+
 def _parse_patch(r):
     """a mode $01 reply carrying OBD live data PIDs -> {pid: reply bytes}"""
     out, j = {}, 1
@@ -61,9 +94,12 @@ def read_patch(pt, pids):
     """the OBD live data PIDs, up to 6 per mode $01 request (the most the ECU takes) -> {pid: reply bytes}"""
     out = {}
     for i in range(0, len(pids), 6):
-        r = pt.request(bytes([0x01] + list(pids[i:i + 6])))
-        if not r or r[0] != 0x41: raise RuntimeError('OBD live data: no valid reply')
-        out.update(_parse_patch(r))
+        for _ in range(3):
+            r = pt.request(bytes([0x01] + list(pids[i:i + 6])))
+            if r: break
+        else:
+            raise NoAnswer('OBD live data: no reply')
+        if r[0] == 0x41: out.update(_parse_patch(r))            # a refusal leaves these values empty in this sample
     return out
 
 
@@ -100,7 +136,11 @@ def read_mazda(pt, dids, batch=1):
     out, dids = {}, sorted(set(dids))
     for i in range(0, len(dids), batch):
         chunk = dids[i:i + batch]
-        r = pt.request(bytes([0x22] + [b for d in chunk for b in (d >> 8, d & 0xFF)]))
+        for _ in range(3):
+            r = pt.request(bytes([0x22] + [b for d in chunk for b in (d >> 8, d & 0xFF)]))
+            if r: break
+        else:
+            raise NoAnswer('Mazda values: no reply')
         if r and r[0] == 0x62: out.update(_parse22(r, set(chunk)))
     return out
 

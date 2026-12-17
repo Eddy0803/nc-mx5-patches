@@ -92,7 +92,7 @@ inputs(pedal=0.0, dfco=0.985); o = tick()
 D = OV.DEFAULTS; s0 = D['STR'] / 100
 RET0 = D['RETLO'] + s0 * (D['RETHI'] - D['RETLO']); FUEL0 = 1.0 / lam(4000.0)
 check(f'lift-off at 4000 rpm: active, fuel multiplier {FUEL0:g} (lambda {lam(4000.0):g}), retard {RET0:g} deg', o[1] and near(o[0], FUEL0) and near(o[4], RET0), str(o))
-check(f'  spark term 3.0 -> {3.0 - RET0:g} (retarded)', near(spark(3.0), 3.0 - RET0), str(spark(3.0)))
+check(f'  spark term 3.0 -> {3.0 + RET0:g} (retarded: the term is a retard)', near(spark(3.0), 3.0 + RET0), str(spark(3.0)))
 tables(STR=50.0); inputs(pedal=40.0); tick(); inputs(pedal=0.0); o = tick()
 check('strength 50%: retard halfway, fuel unchanged (lambda only)', near(o[4], (D['RETLO'] + D['RETHI']) / 2) and near(o[0], FUEL0), str(o))
 tables(); inputs(pedal=40.0); tick(); inputs(pedal=0.0); tick()
@@ -143,7 +143,7 @@ for st, ret, fuel in ((0.0, D['RETLO'], FUEL0), (100.0, D['RETHI'], FUEL0), (150
     check(f'strength {st:g}%: retard {ret}, fuel {fuel}', o[1] and near(o[4], ret) and near(o[0], fuel), str(o))
 tables(RETHI=60.0, STR=100.0); inputs(pedal=40.0); tick(); inputs(pedal=0.0); o = tick()
 check(f'retard table 60 capped at {OV.RET_CAP:g} in code', near(o[4], OV.RET_CAP), str(o))
-check(f'  spark hook accepts the full {OV.RET_CAP:g} deg', near(spark(3.0), 3.0 - OV.RET_CAP), str(spark(3.0)))
+check(f'  spark hook accepts the full {OV.RET_CAP:g} deg', near(spark(3.0), 3.0 + OV.RET_CAP), str(spark(3.0)))
 # ---- lambda vs RPM (stock Ford burble: 0.92 to 3000 rpm, 1.0 from 4000 rpm)
 tables(RMIN=1500.0, RMAX=7000.0)
 for rpm in (1600.0, 2000.0, 2500.0, 3000.0, 3250.0, 3500.0, 3999.0, 4000.0, 4500.0, 5000.0, 6500.0):

@@ -128,9 +128,13 @@ tables()
 tables(maxpct=80.0); inputs(0, 0, 0.0, 1500.0, 40.0 * 48.3 / 48.3 * 1500 / 1500 * 1500 / (40 * 48.3) * 40); tick()
 S(0xFFFFAC13, bytes([3])); inputs(1, 1, 0.0, 1000.0, 40.0); S(0xFFFFAC14, f2b(1000.0)); o = tick()
 check('MaxPct 80 capped at 40', abs(o[0] - 40.0) < 1e-4, str(o))
-tables(); S(0xFFFFAC13, bytes([2])); inputs(1, 1, 0.0, 3000.0, 100.0); S(0xFFFFAC14, f2b(3000.0)); o = tick()
-# 2->1 at 100 km/h: 11380 -> capped 6000 ; err 3000 -> 90 -> 30
-check('2->1 at 100 km/h: target capped at 6000 (pedal limited to 30)', abs(o[0] - 30.0) < 1e-4, str(o))
+tables(); S(0xFFFFAC13, bytes([3])); inputs(1, 1, 0.0, 5950.0, 100.0); S(0xFFFFAC14, f2b(5950.0)); o = tick()
+# 3->2 at 100 km/h: 6850 -> capped 6000 ; err 50 -> 1.5
+check('3->2 at 100 km/h: target capped at 6000', abs(o[0] - 1.5) < 1e-3, str(o))
+o21 = []
+for v in (16.0, 25.0, 40.0, 100.0):
+    S(0xFFFFAC13, bytes([2])); S(0xFFFFAC10, struct.pack('>H', 270)); inputs(1, 1, 0.0, 1200.0, v); S(0xFFFFAC14, f2b(1200.0)); o21.append(tick())
+check('2nd -> 1st never blips, at any speed', all(x[0] == 0.0 and x[1] == 0 for x in o21), str(o21))
 S(0xFFFFAC13, bytes([9])); inputs(1, 1, 0.0, 2000.0, 40.0); o = tick()
 check('garbage gear 9: inactive', o[0] == 0.0 and o[1] == 0, str(o))
 tables(maxt=1000); inputs(0, 0, 0.0, 2000.0, 2000 / 48.3); o = tick()
@@ -173,9 +177,10 @@ inputs(1, 0, 0.0, 2500.0, 40.0); S(0xFFFFAC14, f2b(2500.0)); o = tick()
 check('upshift: rpm above next-gear target -> no throttle (cannot pull down)', o[0] == 0.0 and o[1] == 1, str(o))
 tables(upen=1.0, upofs=-150.0); inputs(1, 0, 0.0, 1700.0, 40.0); S(0xFFFFAC14, f2b(1700.0)); o = tick()
 check('upshift offset -150 used (not the downshift offset): pedal ~2.46', abs(o[0] - 0.03 * (1932 - 150 - 1700)) < 0.01, str(o))
-inputs(1, 1, 0.0, 1700.0, 40.0); S(0xFFFFAC14, f2b(1700.0)); o = tick()
-# brake on -> downshift target 1st: 40*113.8 + 100 = 4652 -> pct capped 30
-check('brake on -> downshift mode (2->1 target), offset +100', abs(o[0] - 30.0) < 1e-4, str(o))
+S(0xFFFFAC13, bytes([3])); inputs(1, 1, 0.0, 1700.0, 40.0); S(0xFFFFAC14, f2b(1700.0)); o = tick()
+# brake on, in 3rd -> downshift target 2nd: 40*68.5 = 2740 -> pct 31.2 capped 30
+check('brake on -> downshift mode (3->2 target, not the upshift one)', abs(o[0] - 30.0) < 1e-4, str(o))
+S(0xFFFFAC13, bytes([2]))
 tables(upen=0.0); inputs(1, 0, 0.0, 1700.0, 40.0); o = tick()
 check('UpEnable 0, no brake: inactive (old behaviour)', o[0] == 0.0 and o[1] == 0, str(o))
 tables(upen=1.0); inputs(1, 0, 80.0, 1700.0, 40.0); o = tick()
@@ -233,7 +238,7 @@ tables(asen=1.0); inputs(0, 0, 8.0, 700.0, 5.0); o = tick()
 check('anti-stall: driver pedal 8 > 4.5 -> real pedal, flag not set', o[0] == 8.0 and o[1] == 0, str(o))
 tables(asen=0.0); inputs(0, 0, 0.0, 700.0, 5.0); o = tick()
 check('anti-stall disabled -> nothing', o[0] == 0.0 and o[1] == 0, str(o))
-tables(asen=1.0, upen=1.0); inputs(0, 0, 40.0, 2740.0, 40.0); tick()
+tables(asen=1.0, upen=1.0); inputs(0, 0, 40.0, 1932.0, 40.0); tick()       # in 3rd
 inputs(1, 1, 0.0, 1700.0, 40.0); S(0xFFFFAC14, f2b(1700.0)); o = tick()
 check('rev-match still takes priority (downshift pedal 30)', abs(o[0] - 30.0) < 1e-4 and o[1] == 1, str(o))
 

@@ -64,6 +64,8 @@ def coil_available(A=None):
     A = A or AD.LFJ1EE
     if A.get('coil_sched') and A.get('coil_lit'):
         return True
+    if 'coil_lit' in A and not A['coil_lit']:      # explicitly none: build the shared-dwell cut (the method before 0.9.66)
+        return False
     return A.get('cal') == 'LFJ1EE'
 
 CODE, CODE_END = LY.IGNCUT
@@ -145,7 +147,7 @@ def assemble(A=None, cop=None):
     # ---- RETARD (called from the spark-advance sum instead of the term load): fr1 = term - retard while cutting
     a.L('RETARD')
     a.lit('movl', 1, 'P_TERM'); W(0xF118); W(0x4F22); a.br('bsr', 'CUTCHK'); W(0x0009); W(0x4F26)
-    a.br('bf', 'DONE'); a.lit('movl', 1, 'P_RET'); W(0xF018); W(0xF101)
+    a.br('bf', 'DONE'); a.lit('movl', 1, 'P_RET'); W(0xF018); W(0xF100)   # fr1 += retard: the term is a RETARD (car log 2026-12-14)
     a.L('DONE'); W(0x000B); W(0x0009)
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([('P_FLAG', P(A['dwell_flag'])), ('P_SLDW', P(A['factory_short_dwell'])), ('P_DW', P(TBL['DW'])), ('C_MIN', F(MIN_DWELL)),
@@ -287,11 +289,10 @@ def install(rom, table_values=None, keep_tables=True, A=None):
 def build(stock_path, outdir, A=None):
     """Patch file (1 MB, 6-byte calibration ID + XOR delta) from a stock ROM of the calibration.
 
-    Includes the COP coil trampoline (0xFF400) and coil_lit redirect when coil addresses are known,
-    matching install() — hard spark drops are COP skips, not shared-dwell shortening.
+    Cuts by shortening the coil dwell (AD.dwell), as NC Patcher does.
     """
     rom = bytearray(open(stock_path, 'rb').read()); orig = bytes(rom)
-    A = A or AD.for_rom(rom)
+    A = AD.dwell(A or AD.for_rom(rom))
     print(install(rom, keep_tables=False, A=A))
     delta = bytearray(a ^ b for a, b in zip(orig, rom)); delta[0:6] = A['cal'].encode()[:6].ljust(6, b' ')
     os.makedirs(outdir, exist_ok=True)

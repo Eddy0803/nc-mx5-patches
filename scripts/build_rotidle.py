@@ -1,4 +1,8 @@
 """
+WITHDRAWN (2026-12-17): rotational idle did not work on the car. NC Patcher no longer offers it and takes it out of every
+file it saves (app/core.py, RI_ON). This file stays because its coil hook (assemble_coil, ensure / install of the COP
+trampoline) is what the ignition cut and traction control cut sparks with.
+
 Rotational idle for the Mazda MX-5 NC — DSC/TCS off toggles the lope on:
 
   Press DSC/TCS once so DSC/TCS is off (TCS OFF light on) -> rotational idle ON:
@@ -89,6 +93,9 @@ CALLS_PER_SEC = 180.0
 CAP_AIR, CAP_SEC = 12.0, 30.0
 # once rotidle pattern-cutting, keep cutting until RPM falls this far below Target (anti-chatter)
 TARGET_HYST = 50.0
+MIN_RUN_RPM = 600.0     # gate: the engine must be running. With the ignition on and the engine off every other gate
+                        # passed, so it engaged at key-on, used up MAXT and stayed locked out after the engine started
+                        # (nothing broke a gate at idle): never active on the car (2026-12-14)
 DEFAULTS = {
     'EN': 0.0, 'PERIOD': 5.0, 'NCUT': 1.0,
     'TARGET': 1250.0, 'MAXRPM': 2000.0, 'MAXPED': 5.0, 'MAXVSS': 10.0,
@@ -251,7 +258,7 @@ def assemble_task(A=None):
     a.br('bsr', 'GATES'); W(0x0009)
     a.br('bf', 'LOFF')
     a.br('bra', 'AIR'); W(0x0009)
-    a.L('LOFF'); W(0xE000); W(0x8023); W(0x8022)
+    a.L('LOFF'); W(0xE000); W(0x8023); W(0x8022); W(0x8123)          # a gate broke: re-armed, timer from 0
     a.br('bra', 'DONE'); W(0x0009)
     a.L('NLOCK')
     a.br('bsr', 'GATES'); W(0x0009)
@@ -284,6 +291,8 @@ def assemble_task(A=None):
     W(0x4F26); W(0x000B); W(0x0009)
 
     a.L('GATES')
+    a.lit('movl', 1, 'P_RPM'); W(0xF018); a.lit('mova', 0, 'C_MINRUN'); W(0xF508)
+    W(0xF505); a.br('bt', 'GBAD')                                          # engine not running (MIN > rpm)
     a.lit('movl', 1, 'P_EN'); W(0xF018); W(0xF38D); W(0xF035); a.br('bf', 'GBAD')
     a.lit('movl', 1, 'P_TCSA'); W(0x6112)
     a.lit('movl', 3, 'P_HIMASK'); W(0x6013); W(0x2039); W(0x3030); a.br('bf', 'GBAD')
@@ -316,6 +325,7 @@ def assemble_task(A=None):
         ('C_CAPSEC', F(CAP_SEC * CALLS_PER_SEC)),
         ('P_AIR', P(TBL['AIRPED'])), ('C_CAPAIR', F(CAP_AIR)), ('P_POUT', P(A['pedal_out'])),
     ]
+    pool += [('C_MINRUN', F(MIN_RUN_RPM))]               # appended: the other literals keep their place
     if ect is not None:
         pool += [('P_ECT', P(ect)), ('P_MINECT', P(TBL['MINECT']))]
     a.pool(pool)

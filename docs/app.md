@@ -31,7 +31,7 @@ Two buttons at the top right of the window, on every tab. They open a short form
 **Start here.** The patches need to know which RAM bytes your ECU uses for the **clutch and brake switches**. This tab finds them on your car, step by step. **The app only ever reads from the ECU. It never writes to it or flashes it.**
 
 The first time you open the app, a **guide** at the top of this tab walks you through it. It shows one instruction at a time and highlights the button to press:
-1. **Plug in your interface,** ignition ON, engine OFF. Choose the interface and click **Connect**. The app identifies the ECU by reading its calibration ID.
+1. **Plug in your interface,** ignition ON, engine OFF. Choose the interface in the bar at the bottom of the window and click **Connect**. The app identifies the ECU by reading its calibration ID.
 2. Feet off the pedals: **1. No pedals pressed**.
 3. **Hold the brake** down: **2. HOLD the brake**.
 4. Let go: **3. No pedals again**.
@@ -52,7 +52,7 @@ The first time you open the app, a **guide** at the top of this tab walks you th
 - **Supported calibrations:** if the calibration's usual address is among the best candidates, that one is used, and it's reported as confirmed. If it isn't, the best candidate is used and you're told it's **not the usual address**, so you can capture again if in doubt.
 - **Ranking:** loading this car's ECU file in tab 2 first (optional) ranks first the bytes the ECU's code actually reads. On a real LFJ1EE capture this put the true brake and clutch bytes at the top of about 650 changing bytes.
 
-**Optional - TCS button** (for overrun sport mode and rotational idle): finds the RAM byte that follows the DSC button.
+**Optional - TCS button** (for overrun sport mode): finds the RAM byte that follows the DSC button.
 1. Engine **running**, parked in neutral with the handbrake on.
 2. Press **Capture: TCS ON (normal)**, then press the DSC button once (TCS OFF light on) and press **Capture: TCS OFF (pressed once)**.
 3. Keep alternating: at least **3 captures of each**. Two captures of the same state in a row aren't used, because alternating is what rules out bytes that just drift or flicker.
@@ -76,11 +76,10 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
 
    | Patch | Options |
    |---|---|
-   | Ignition cut | launch RPM, flat-shift RPM, retard, offset, flat-shift pedal threshold, split speed, hysteresis. Hard spark drops skip COP coils via the shared coil hook (same as rotational idle / TC); timing retard unchanged. See [ignition-cut.md](ignition-cut.md) |
+   | Ignition cut | launch RPM, flat-shift RPM, retard, offset, flat-shift pedal threshold, split speed, hysteresis. **Cut method:** leave it on *Dwell*, the one proven on a car. See [ignition-cut.md](ignition-cut.md) |
    | Rev-match | rev-match, upshift hold, anti-stall and the downshift on/off switch, each on or off; a slider for the clutch hold delay (recommended 50–400 ms: how long the clutch must be down before the throttle opens) |
    | Overrun crackle | on or off, Strength (spark: mild to aggressive slider), duration after lift-off, fuel during the burst (lambda 0.80–1.20 at each of the 4 RPM points, with a **Ford defaults** button), **Sport mode only** (needs the TCS byte from tab 1; see [overrun.md](overrun.md#sport-mode-tcs-button)) |
-   | Rotational idle | on or off, **Target RPM** (~1250), **Air %**, Period (odd 3–15), cuts per period, Max time. Press DSC/TCS once (off) to engage, press again (on) to stop; needs the TCS byte from tab 1. Spark cuts rotate across COP cylinders. Not yet tested on a car. See [rotational-idle.md](rotational-idle.md) |
-   | Traction control | on or off, **Slip allowed** (km/h, plus % of speed: how much faster a rear wheel may turn than the front on its side; raise it if it cuts too early), only above a pedal %. Needs the ignition cut; spark cuts rotate across COP cylinders via the coil hook (not the shared dwell). See [traction-control.md](traction-control.md) |
+   | Traction control | on or off, **Slip allowed** (km/h, plus % of speed: how much faster a rear wheel may turn than the front on its side; raise it if it cuts too early), only above a pedal %. Needs the ignition cut. See [traction-control.md](traction-control.md) |
    | OBD live data | no settings: the ECU also answers extra OBD-II PIDs with the four wheel speeds and the patches' live states, so tab 4 and an OpenPort can log them while you drive. Only adds answers; never changes how the engine runs. See [obd-live-data.md](obd-live-data.md) |
 
    Fine tuning (gains, offsets, gearing, overrun limits) is done in NC Flash. See [overrun.md](overrun.md) before turning the crackle on.
@@ -98,7 +97,7 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
 
 **ECU addresses box:** the RAM bytes the patches read, filled in when you drop a file. Each one says where its value came from:
 - **Clutch and brake switches:** the addresses from the car check (tab 1) if you've done it; otherwise the calibration's usual addresses, marked *proven on a car* (LFJ1EE) or *NOT checked on a car* (every other calibration: do the car check first).
-- **TCS byte** (optional, for overrun sport mode and rotational idle): its address, the bit **mask**, and the value when TCS is **off**, all hex. Filled in from the TCS capture in tab 1, or from the file if it already has one. Overrun **Sport mode only** and **Rotational idle on** need a valid TCS byte in the box.
+- **TCS byte** (optional, for overrun sport mode): its address, the bit **mask**, and the value when TCS is **off**, all hex. Filled in from the TCS capture in tab 1, or from the file if it already has one. Overrun **Sport mode only** needs a valid TCS byte in the box.
 - **You can edit them** if you know your car's addresses (hex, in RAM `FFFF0000`–`FFFFBFFF`). A wrong entry is refused when you save, with the reason. The patches are built, and the emulator tests run, with exactly what's in the box, and the log lists them. Addresses you type in are remembered for that calibration and shown as *entered by hand*.
 
 **Supported calibrations:** 85 manual calibrations are built in (see [calibrations.md](calibrations.md)), so most stock files are recognised straight away. Calibrations without rev-match (4 of them) have rev-match and traction control greyed out.
@@ -127,9 +126,10 @@ Edit any table in the ECU file loaded in tab 2.
     - **Values that differ from stock** get a red ◆. Values the patches add don't exist in stock and show "-".
     - **Descriptions:** every value the patches add has one. Factory values show their category, units and range, because NC Flash's definitions don't include descriptions.
     - **Your own descriptions:** double-click a description to write your own. It's saved and replaces the built-in one. The full description of the selected value is shown under the grid.
-- **Grid:** values are shown as a heat map (green to orange; untick **Heat map** for plain cells), with the axis names across the top and down the side.
+- **Grid:** values are shown as a heat map (green to orange; untick **Heat map** for plain cells), with the axis names across the top and down the side. RPM always runs across the top, as in VersaTuner.
   - **Selecting:** click a cell, drag or Shift-click for a block, Ctrl-click to add cells.
   - **Changing:** type a number (or double-click) to set the selected cells, or type a number in the box and use **+ − × % =**.
+  - **Copy and paste:** **Ctrl+C / Ctrl+V** or the **Copy** and **Paste** buttons, also to and from VersaTuner or Excel. A whole table goes over the whole table; a part goes to the selected cell; one number fills the selection. If the axes were copied too, they decide where the cells go, and a table with other axis values is refused.
   - **Revert table** puts the table back as it was loaded.
   - **Outside the range:** a value outside the table's range asks first.
   - **What's shown after an edit:** the value as actually stored (some tables store whole steps). Axes are read-only.
@@ -139,7 +139,7 @@ Edit any table in the ECU file loaded in tab 2.
   - **Status line:** shows the compare value of the selected cell.
   - **Copy ticked from compare** copies the ticked tables (values and axes) into your file.
 - **Only the cells you change are written.** Cells changed since the file was loaded have an amber border, and those tables are marked edited.
-- **Saving:** **Save edited file...** writes a new file (never over the original). The edits are in the same file tab 2 patches, so **Save patched file** in tab 2 includes them too. Flash with NC Flash, which recalculates the checksums.
+- **Saving:** **Save edited file...** suggests the open file's name; saving over it keeps the old version next to it as `.bak`, or type a new name. The edits are in the same file tab 2 patches, so **Save patched file** in tab 2 includes them too. Flash with NC Flash, which recalculates the checksums.
 
 ## Tab 4: Datalog
 Logs from the car through the connection made in tab 1, **with the engine running**. Read-only, over OBD-II (standard mode $01 and Mazda's mode $22): the NC refuses memory (RAM) reads once the engine runs, so nothing is read by address.

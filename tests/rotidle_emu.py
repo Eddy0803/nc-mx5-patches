@@ -207,6 +207,22 @@ run_task()
 ped = struct.unpack('>f', R(A['pedal_out'], 4))[0]
 check('air bump while DSC off', abs(ped - 8.0) < 1e-4, str(ped))
 
+# key-on, engine off: must not engage (it used to, then timed out and stayed locked out at idle - car 2026-12-14)
+reset_state()
+inputs(tcs_off=True, rpm=0.0)
+for _ in range(int(RI.CALLS_PER_SEC * 20)): run_task()
+check('engine off (rpm 0) with DSC off: never engages, no lockout', R(RI.RAM_STATE + 2, 1)[0] != RI.ENGAGED
+      and R(RI.RAM_STATE + 3, 1)[0] != RI.LOCKOUT)
+inputs(tcs_off=True, rpm=1000.0)
+run_task()
+check('engine started: engages at once', R(RI.RAM_STATE + 2, 1)[0] == RI.ENGAGED and R(RI.RAM_STATE + 3, 1)[0] != RI.LOCKOUT)
+for _ in range(int(RI.CALLS_PER_SEC * 15) + 5): run_task()
+check('after Max time (15 s) running: rests (lockout)', R(RI.RAM_STATE + 3, 1)[0] == RI.LOCKOUT)
+inputs(tcs_off=True, rpm=1000.0, pedal=20.0); run_task()
+inputs(tcs_off=True, rpm=1000.0); run_task()
+check('a blip of the pedal re-arms it', R(RI.RAM_STATE + 2, 1)[0] == RI.ENGAGED and R(RI.RAM_STATE + 3, 1)[0] != RI.LOCKOUT)
+inputs(tcs_off=True, rpm=1300.0)
+
 # press again: DSC/TCS back on
 inputs(tcs_off=False)
 run_task()

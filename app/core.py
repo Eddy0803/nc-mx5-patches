@@ -24,14 +24,7 @@ PORT = _load('tools/port.py', 'port')
 DEFS = _load('tools/add_definitions.py', 'add_definitions')
 CODE_RV = RV.CODE
 
-# Traction control is offered (not yet tested on a car). app/local_features.py (local only, never published) can set
-# TRACTION_CONTROL = False to hide it again: then it isn't offered, its tables aren't added to NC Flash, and a file that
-# already has it can only have it removed.
-try:
-    import local_features
-    TC_ON = bool(getattr(local_features, 'TRACTION_CONTROL', True))
-except ImportError:
-    TC_ON = True
+TC_ON = True          # traction control is offered (not yet tested on a car); False: only removing it from a file is
 
 
 def read_rom(path):
@@ -60,6 +53,21 @@ def slot_target(rom, A):
     if RI.air_available(A) and t == RI.assemble_task(A)[1]:
         t = struct.unpack_from('>I', rom, RI.TASK_NEXT)[0]
     return t
+
+
+# Rotational idle never worked on the car: withdrawn 2026-12-17. Every save takes it out of a file that still has it.
+# scripts/build_rotidle.py stays: the per-cylinder coil hook in it is what the ignition cut and traction control cut with.
+RI_ON = False
+
+
+def withdraw_rotidle(rom, A):
+    """take rotational idle out, keeping the coil hook if the ignition cut / TC needs it. -> True if it was there"""
+    if not RI.installed(rom) or not RI.remove(rom, A): return False
+    if RI.installed(rom):                                # the hook stayed: keep only its chain pointer and version
+        keep = set(range(RI.COIL_NEXT, RI.COIL_NEXT + 4)) | {RI.VER_ADDR}
+        for x in range(RI.TBL_START, RI.TBL_END):
+            if x not in keep: rom[x] = 0xFF
+    return True
 
 
 def state(rom, A):
@@ -131,6 +139,49 @@ def remove_igncut(rom, A):
         rom[RI.COIL:RI.TBL_END] = b'\xFF' * (RI.TBL_END - RI.COIL)
 
 
+# the words every version up to 1.0 beta had where the spark term is changed: it SUBTRACTED the "retard" from a term that is
+# itself a retard, so the timing went forward (car log 2026-12-14)
+OLD_TIMING = {'ignition cut': (0xFE000, 0xFE200, b'\xF1\x01'), 'traction control': (0xFEA00, 0xFEC00, b'\xF1\x01'),
+              'overrun crackle': (0xFF000, 0xFF400, b'\xF3\x01')}
+
+
+def old_timing(rom, st):
+    """the patches in this ROM whose timing change works backwards"""
+    has = {'ignition cut': st['igncut'], 'traction control': st['tc'], 'overrun crackle': st['overrun']}
+    return [n for n, (a, b, w) in OLD_TIMING.items() if has[n] and any(bytes(rom[i:i + 2]) == w for i in range(a, b, 2))]
+
+
+CUT_METHODS = ('dwell', 'coil')        # dwell: shorten the shared dwell (car-tested 2026-12-14); coil: the COP coil hook
+
+
+def dwell_addrs(A):
+    """the addresses for a dwell-method build: no coil hook (the ignition cut then shortens the shared dwell)"""
+    return AD.dwell(A)
+
+
+def igncut_method(rom, A):
+    """'coil' / 'dwell' for the ignition cut in this ROM (None: not installed)"""
+    if not is_this_igncut(rom, A): return None
+    cur = bytes(rom[IG.CODE:IG.CODE + IG_CODE_SIG])
+    o = IG.TC_TEST_AT - IG.CODE
+    def m(b): b = bytearray(b[:IG_CODE_SIG]); b[o:o + IG.TC_TEST_LEN] = bytes(IG.TC_TEST_LEN); return bytes(b)
+    return 'coil' if m(cur) == m(IG.assemble(A, cop=True)[0]) else 'dwell'
+
+
+def strip_coil(rom, A):
+    """before a dwell-method build: take out rotational idle and the COP coil trampoline (with the full addresses A).
+    -> notes"""
+    notes = []
+    if RI.installed(rom) and RI.remove(rom, A): notes.append('rotational idle removed (it needs the coil method)')
+    fact, coil_lit = RI.coil_addrs(A)
+    # RI.remove leaves the trampoline (tables written, Enable 0) while the coil-hook cut needs it: a dwell build doesn't
+    if RI.coil_hook_present(rom):                 # (TC then cuts by shared dwell, as in the car-tested dwell file)
+        if coil_lit and struct.unpack_from('>I', rom, coil_lit)[0] == RI.COIL:
+            rom[coil_lit:coil_lit + 4] = struct.pack('>I', struct.unpack_from('>I', rom, RI.COIL_NEXT)[0])
+        rom[RI.COIL:RI.TBL_END] = b'\xFF' * (RI.TBL_END - RI.COIL)
+    return notes
+
+
 def tc_available(A):
     return TC.available(A)
 
@@ -140,11 +191,23 @@ def obdpid_available(rom, A):
     return OB.available(rom, A)
 
 
-def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, rotidle=None, obd=None):
+def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, rotidle=None, obd=None, cut=None):
     """igncut / revmatch / overrun / tc / rotidle: dict of table values (None = leave that patch alone; tc=False or
     rotidle=False removes that patch). obd: True = install / refresh the OBD live data PIDs (None = leave alone).
-    Returns notes. Traction control and rotational idle need the ignition cut."""
+    cut: 'dwell' = build the ignition cut without the coil hook (shared dwell; rotational idle comes out), 'coil' =
+    with it, None = as the addresses say. Returns notes. Traction control and rotational idle need the ignition cut."""
     notes = []
+    if not RI_ON:
+        rotidle = None
+        if withdraw_rotidle(rom, A): notes.append('rotational idle taken out (withdrawn: it did not work on the car)')
+    if cut == 'dwell' and A.get('coil_lit'):
+        if rotidle and rotidle.get('EN', 0) > 0: notes.append('rotational idle left out (needs the per-firing cut method)')
+        rotidle = None
+        notes += strip_coil(rom, A)
+        A = dwell_addrs(A)
+        if igncut is None and state(rom, A)['igncut']: igncut = {}       # rebuild the cut in place, settings kept
+    elif cut == 'coil' and igncut is None and state(rom, A)['igncut'] and igncut_method(rom, A) == 'dwell':
+        igncut = {}                                                       # dwell build -> coil build, settings kept
     if igncut is not None:
         try:
             notes += IG.install(rom, igncut, A=A)
@@ -197,6 +260,9 @@ def addresses_json(A):
     return p if os.path.exists(p) else ''
 
 
+EMU_PROGRESS = None        # the app's progress bar: fn(done, total, test name) while the emulators run
+
+
 def emulate(rom, A, which):
     """run the emulators on a patched ROM in memory, with exactly the addresses it was patched with -> {test: (last line, failures)}"""
     import tempfile
@@ -205,7 +271,12 @@ def emulate(rom, A, which):
     try:
         open(tmp, 'wb').write(rom)
         open(aj, 'w', encoding='utf-8').write(AD.to_json(A))
-        return {t: PORT.run_test(t, tmp, aj) for t in which}
+        out = {}
+        for i, t in enumerate(which):
+            if EMU_PROGRESS: EMU_PROGRESS(i, len(which), t)
+            out[t] = PORT.run_test(t, tmp, aj)
+        if EMU_PROGRESS: EMU_PROGRESS(len(which), len(which), '')
+        return out
     finally:
         os.remove(tmp); os.remove(aj)
 

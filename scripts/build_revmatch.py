@@ -7,7 +7,7 @@ LFJ1EE addresses shown, other calibrations use their own from scripts/addrs.py /
   fr3 = real pedal [FFFF56C8]
   clutch up:   reload hold timer; detect gear from RPM/speed vs RPM-per-km/h table (+-8%), remember it.
   clutch down and Enable, brake (byte at table address == 1), real pedal <= MaxPedal, speed >= MinSpeed,
-  hold timer > 0, remembered gear 2..6 with a non-zero table entry for gear-1:
+  hold timer > 0, remembered gear 3..6 with a non-zero table entry for gear-1 (never 2nd -> 1st):
       target = speed * K[gear-1] + Offset, capped at MaxTargetRPM   (K = gear ratio * final drive * 8.85, see GTBL)
       pct    = Gain*(target - rpm) - DGain*(rpm - prev_rpm), clamped 0 .. min(MaxPct, 40)
       engine-side pedal [FFFF6CA4] = max(real, pct); flag mirror FFFFAC12 = 1; timer--
@@ -275,7 +275,7 @@ def _assemble(A=None):
     W(0x70FF); W(0x2201)                              # timer--
     W(0x8423); W(0x600C)                              # r0 = remembered gear
     W(0x2338); a.br('bt', 'UPG')                      # tst r3,r3 : upshift?
-    W(0xE102); W(0x3013); a.br('bf', 'NOTACT')        # down: gear >= 2
+    W(0xE103); W(0x3013); a.br('bf', 'NOTACT')        # down: gear >= 3 (no blip from 2nd to 1st)
     W(0xE106); W(0x3017); a.br('bt', 'NOTACT')        #       gear <= 6
     W(0x70FE); a.br('bra', 'KIDX'); W(0x0009)         #       index = gear-2 (one gear lower)
     a.L('UPG')

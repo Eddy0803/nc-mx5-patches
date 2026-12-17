@@ -27,7 +27,7 @@ class PASSTHRU_MSG(ctypes.Structure):
 
 
 class J2534Error(Exception):
-    pass
+    link = True                    # the link's trouble: a running datalog tries again
 
 
 def dll_bits(path):

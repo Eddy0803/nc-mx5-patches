@@ -618,15 +618,16 @@ def run_port(ref_path, rom_path, cal, out=None, clutch=None, brake=None, allow_c
         d = open(pth, 'rb').read()
         for i in range(6, len(patched)): patched[i] ^= d[i]
     if build_tc:                      # no .patch file for TC (it shares the task slot): installed directly, on top
-        TCB = _load('build_tc'); TCB.install(patched, {'EN': 1.0}, A=A)
+        TCB = _load('build_tc'); TCB.install(patched, {'EN': 1.0}, A=AD.dwell(A))
     test_rom = os.path.join(out, '_patched_for_tests.bin'); open(test_rom, 'wb').write(patched)
+    test_json = os.path.join(out, '_addresses_for_tests.json'); open(test_json, 'w', encoding='utf-8').write(AD.to_json(AD.dwell(A)))
     results = {}
     try:
         for t in ['igncut_emu.py'] + (['revemu.py'] if pr else []) + (['overrun_emu.py'] if po else []) + (['tc_emu.py'] if build_tc else []):
-            results[t] = run_test(t, test_rom, addr_json)
+            results[t] = run_test(t, test_rom, test_json)
             log(f'{t}: {results[t][0]}')
     finally:
-        os.remove(test_rom)
+        os.remove(test_rom); os.remove(test_json)
     rng = changed_ranges(tgt, patched)
     ok = all(v[0] == 'ALL PASS' for v in results.values())
     # ---- report

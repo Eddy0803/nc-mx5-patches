@@ -7,6 +7,7 @@ Every setting has a limit that the code enforces, so a wrong table value can't m
 ## Downshift rev-match
 - **When:** clutch **and** brake pressed, pedal released, above Min Speed.
 - **What it does:** the ECU opens the throttle to hold the engine at the RPM the **next gear down** needs at your current speed (plus an offset). The target follows your speed as you brake.
+- **Never from 2nd to 1st:** with 2nd engaged it doesn't blip. It works for 3rd→2nd and every higher downshift.
 - **Ends:** as soon as you release the clutch or the brake, press the accelerator, drop below Min Speed, or the hold time runs out.
 
 ### How it decides
@@ -101,7 +102,7 @@ Rev-match opens the throttle without your foot on the pedal, so every way it can
 | Min Speed | 15 km/h | Below this you're usually stopping, so it won't rev the engine while you brake to a halt with the clutch in. |
 | Max Hold Time | 270 calls ≈ 1.5 s (limit 600) | Covers a normal downshift with time to spare. |
 | Clutch Hold Delay | 150 ms (recommended 50–400, allowed 0–500) | Long enough for the pedal to be past the biting point on a normal press, short enough for the revs to be up before you release. |
-| Max Target RPM | 6000 | Stops it chasing very high revs, e.g. 2nd→1st at speed (which would over-rev the engine when you let the clutch up). Keep it below your rev limit. |
+| Max Target RPM | 6000 | Stops it chasing very high revs, e.g. a downshift at too high a speed (which would over-rev the engine when you let the clutch up). Keep it below your rev limit. |
 | Anti-Stall Max Pedal | 10% (limit 20) | Enough to catch a bog on pull-away. |
 | Anti-Stall RPM | 850 | Below the warm idle target, so it never raises your idle. |
 | Anti-Stall Max Speed | 20 km/h | Pull-aways and crawling only. |

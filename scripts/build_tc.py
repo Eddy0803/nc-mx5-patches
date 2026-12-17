@@ -156,7 +156,7 @@ def assemble_spark(A=None):
     a.L('STRET'); a.lit('movl', 1, 'P_TRET'); W(0xF318); W(0xF032)    # fr0 *= Timing Pull
     W(0xF38D); W(0xF035); a.br('bf', 'SDONE')         # > 0 (NaN -> nothing)
     a.lit('mova', 0, 'C_CAPT'); W(0xF308); W(0xF035); a.br('bf', 'SOK'); W(0xF03C)   # cap 10 deg
-    a.L('SOK'); W(0xF101)                             # fr1 -= pull
+    a.L('SOK'); W(0xF100)                             # fr1 += pull (the term is a retard: car log 2026-12-14)
     a.L('SDONE'); W(0x000B); W(0x0009)
     # ---- exits of SCALE (placed before it so its short branches reach them)
     a.L('SEND'); W(0x4F26); W(0x000B); W(0x0009)      # lds.l @r15+,pr ; rts (returns from TC's task call)
@@ -589,7 +589,8 @@ def main(argv):
             k, v = kv.split('=', 1); k = k.upper()
             if k not in FLOATS + BYTES + ('TQEN',): sys.exit(f'unknown table {k} (one of {", ".join(FLOATS + BYTES + ("TQEN",))})')
             vals[k] = float(v) if k in FLOATS + ('TQEN',) else int(v)
-        print('\n'.join(install(rom, vals, A=A)))
+        if bytes(rom[A['dwell_site']:A['dwell_site'] + 26]) == AD.dwell_hook(A) and not RI.coil_hook_present(rom): A = AD.dwell(A)
+        print('\n'.join(install(rom, vals, A=A)))            # spark cuts the way this file's ignition cut does it
         out = os.path.splitext(src)[0] + ' - tc.bin'
     if os.path.exists(out): sys.exit(f'{out} already exists - move it first')
     open(out, 'wb').write(rom); print(f'wrote {out}')

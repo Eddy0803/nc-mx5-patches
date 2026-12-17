@@ -184,7 +184,7 @@ def assemble(A=None):
     W(0xE008); W(0xF016)                               # fr0 = retard  (fmov.s @(r0,r1),fr0)
     W(0xF18D); W(0xF015); a.br('bf', 'SDONE')          # retard > 0   (NaN fails)
     a.lit('movl', 1, 'C_RETCAP_P'); W(0xF118); W(0xF015); a.br('bt', 'SDONE')         # retard > cap -> ignore (garbage)
-    W(0xF301)                                          # fr3 -= retard
+    W(0xF300)                                          # fr3 += retard (the term is a retard: car log 2026-12-14)
     a.L('SDONE'); W(0x000B); W(0x0009)
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([('P_FDFCO', P(A['dfco_routine'])), ('P_STATE', P(RAM_STATE)), ('P_EN', P(TBL['EN'])),

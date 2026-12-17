@@ -4,8 +4,8 @@ Navigator: search, Favourites, Frequently accessed, Differs from compare, then t
 (select) and a star (favourite). Grid: drawn cells (high contrast), click / drag / Shift-click / Ctrl-click selection, then
 set, add or multiply the selection. Compare: load a second file of the same calibration; values that differ are red, and
 ticked tables can be copied across from it. Edits change the same in-memory file tab 2 patches. Only changed cells are
-written; the original file is never overwritten; nothing is written to the ECU."""
-import json, os, struct, webbrowser
+written; saving over the open file keeps the old one as .bak; nothing is written to the ECU."""
+import json, os, re, shutil, struct, webbrowser
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import core, defs, descriptions
@@ -15,6 +15,68 @@ FAV, FREQ, DIFFG = '★ Favourites', 'Frequently accessed', 'Differs from compar
 
 def _close(a, b):
     return a == b or (a == a and b == b and abs(a - b) <= 1e-6 * max(1.0, abs(a), abs(b)))
+
+
+# ---------------------------------------------------------------- paste: cells copied in VersaTuner, NC Flash, Excel, ...
+def parse_cells(text):
+    """copied text -> rows of numbers (None = empty or a label), without the rows and columns that hold only labels"""
+    lines = [l for l in text.lstrip('\ufeff').replace('\r\n', '\n').replace('\r', '\n').split('\n')
+             if l.strip() and not re.fullmatch(r'\s*\[\w+\]\s*', l)]                    # [Table3D] / [Selection3D]: EcuFlash, RomRaider
+    sep = '\t' if any('\t' in l for l in lines) else ';' if any(';' in l for l in lines) else None
+    if sep is None and any(',' in l for l in lines) and all(re.fullmatch(r'\s*[^,\s]*(\s*,\s*[^,\s]*)+\s*', l) for l in lines) \
+            and any('.' in l for l in lines): sep = ','
+    point = any('.' in l for l in lines)                          # with a decimal point in it, a comma is only a thousands mark
+    def num(s):
+        s = s.strip().replace('\u2212', '-')
+        if sep != ',': s = s.replace(',', '' if point else '.')
+        try:
+            v = float(s)
+        except ValueError:
+            return None
+        return v if v == v and abs(v) != float('inf') else None
+    rows = [[num(x) for x in l.split(sep)] for l in lines]
+    n = max((len(r) for r in rows), default=0)
+    rows = [r + [None] * (n - len(r)) for r in rows]
+    rows = [r for r in rows if any(v is not None for v in r)]
+    keep = [c for c in range(n) if any(r[c] is not None for r in rows)]
+    return [[r[c] for c in keep] for r in rows]
+
+
+def _axis_at(vals, axis):
+    """where a run of copied axis values sits on the table's axis (copied ones are rounded for display), or None"""
+    if not axis or not vals or None in vals: return None
+    for k in range(len(axis) - len(vals) + 1):
+        if all(abs(a - v) <= 0.001 + 0.01 * abs(a) for a, v in zip(axis[k:], vals)): return k
+    return None
+
+
+def place_cells(cells, shape, xs, ys, at):
+    """where copied cells go in a table of `shape` -> ({(row, col): value}, None), or (None, what is wrong).
+    With the axes copied along, they say where; a whole table goes over the whole table; a part goes to `at` (the selected
+    cell)."""
+    R, C = shape; m, n = len(cells), len(cells[0]) if cells else 0
+    if not m or not n: return None, 'There are no numbers in what you copied.'
+    top = side = False
+    if m > 1 and n > 1 and (cells[0][0] is None or (m == R + 1 and n == C + 1)): top = side = True
+    elif m > 1 and (m == R + 1 and n == C) and _axis_at(cells[0], xs) == 0: top = True
+    elif n > 1 and (n == C + 1 and m == R) and _axis_at([r[0] for r in cells], ys) == 0: side = True
+    r0 = c0 = None
+    if top or side:
+        hx = cells[0][1 if side else 0:] if top else None; hy = [r[0] for r in cells[1 if top else 0:]] if side else None
+        cells = [r[1 if side else 0:] for r in cells[1 if top else 0:]]; m, n = len(cells), len(cells[0])
+        c0 = _axis_at(hx, xs) if top and xs else 0; r0 = _axis_at(hy, ys) if side and ys else 0
+        if r0 is None or c0 is None:
+            if (top and side) and xs and ys and _axis_at(hx, ys) is not None and _axis_at(hy, xs) is not None:
+                r0, c0 = _axis_at(hx, ys), _axis_at(hy, xs); cells = [list(c) for c in zip(*cells)]; m, n = n, m   # copied turned round
+            else:
+                return None, ('The axis values copied with the table are not the ones of this table, so the numbers would land in '
+                              'the wrong cells. Is it the same table? Copy only the cells, without the axes, to paste anyway.')
+    if r0 is None:
+        r0, c0 = (0, 0) if (m, n) == (R, C) else at
+    if r0 + m > R or c0 + n > C:
+        return None, (f'You copied {m} rows x {n} columns, which does not fit here: this table is {R} x {C}' +
+                      ('.' if (r0, c0) == (0, 0) else f' and the selected cell is in row {r0 + 1}, column {c0 + 1}.'))
+    return {(r0 + r, c0 + c): v for r, row in enumerate(cells) for c, v in enumerate(row) if v is not None}, None
 
 
 class EditorTab:
@@ -34,6 +96,7 @@ class EditorTab:
         self.btn_save.pack(side='right')
         self.info = ttk.Label(frame, text='Load an ECU file in tab 2 first.', style='Hint.TLabel', wraplength=px(880))
         self.info.pack(fill='x', padx=px(8))
+        self.extra_bar = ttk.Frame(frame); self.extra_bar.pack(fill='x', padx=px(8))   # for add-ons
         pw = ttk.PanedWindow(frame, orient='horizontal'); pw.pack(fill='both', expand=True, padx=px(8), pady=px(6))
         left = ttk.Frame(pw); right = ttk.Frame(pw); pw.add(left, weight=2); pw.add(right, weight=5)
         # ---- navigator
@@ -52,6 +115,8 @@ class EditorTab:
         self.tree.tag_configure('diff', foreground=T.DIFF); self.tree.tag_configure('edited', foreground=T.EDITED)
         self.tree.bind('<<TreeviewSelect>>', lambda e: self.show_selected())
         self.tree.bind('<Button-1>', self.tree_click, add='+')
+        for k, fn in (('c', self.copy_cells), ('v', self.paste_cells)):      # right after a table was picked in the list
+            self.tree.bind(f'<Control-{k}>', fn); self.tree.bind(f'<Control-{k.upper()}>', fn)
         nb = ttk.Frame(left); nb.pack(fill='x', pady=(px(4), 0))
         self.btn_copy = ttk.Button(nb, text='Copy ticked from compare', command=self.copy_ticked, state='disabled')
         self.btn_copy.pack(side='left')
@@ -63,9 +128,11 @@ class EditorTab:
         self.opv = tk.StringVar()
         for txt, op in (('+', 'add'), ('−', 'sub'), ('×', 'mul'), ('%', 'pct'), ('=', 'set')):
             ttk.Button(tb, text=txt, width=3, command=lambda op=op: self.apply_op(op)).pack(side='left', padx=(0, px(3)))
-        ttk.Entry(tb, textvariable=self.opv, width=10).pack(side='left', padx=(px(4), 0))
+        oe = ttk.Entry(tb, textvariable=self.opv, width=10); oe.pack(side='left', padx=(px(4), 0)); oe.bind('<<Paste>>', self.paste_in_box)
         self.heat = tk.BooleanVar(value=True)
         ttk.Checkbutton(tb, text='Heat map', variable=self.heat, command=lambda: self.draw()).pack(side='left', padx=px(10))
+        ttk.Button(tb, text='Copy', command=self.copy_cells).pack(side='left', padx=(px(8), 0))
+        ttk.Button(tb, text='Paste', command=self.paste_cells).pack(side='left', padx=(px(3), 0))
         ttk.Button(tb, text='Revert table', command=self.revert_table).pack(side='left', padx=(px(12), 0))
         self.view = tk.StringVar(value='This file')
         self.view_box = ttk.Combobox(tb, textvariable=self.view, state='readonly', width=14, values=('This file',))
@@ -79,12 +146,14 @@ class EditorTab:
         gf.rowconfigure(0, weight=1); gf.columnconfigure(0, weight=1)
         for ev, fn in (('<Button-1>', self.click), ('<B1-Motion>', self.drag), ('<Shift-Button-1>', self.shift_click),
                        ('<Control-Button-1>', self.ctrl_click), ('<Double-1>', self.start_edit), ('<Key>', self.key),
-                       ('<Control-a>', self.select_all)):
+                       ('<Control-a>', self.select_all), ('<Control-c>', self.copy_cells), ('<Control-v>', self.paste_cells),
+                       ('<Control-C>', self.copy_cells), ('<Control-V>', self.paste_cells)):
             self.cv.bind(ev, fn)
         self.cv.bind('<MouseWheel>', lambda e: self.cv.yview_scroll(-1 if e.delta > 0 else 1, 'units'))
         self.status = ttk.Label(right, text='', style='Hint.TLabel'); self.status.pack(anchor='w', pady=(px(4), 0))
         ttk.Label(right, text='Click, drag, Shift- or Ctrl-click to select cells; type a number or double-click to change them '
-                              '(Enter = keep, Esc = cancel), or type a number in the box and use + − × % =. Red cell = differs '
+                              '(Enter = keep, Esc = cancel), or type a number in the box and use + − × % =. Ctrl+C / Ctrl+V copy and '
+                              'paste cells, also from VersaTuner or Excel. Red cell = differs '
                               'from the compare file; amber border = changed since the file was loaded. Click a category to see '
                               'its single values in a list.', style='Hint.TLabel', wraplength=px(640)).pack(anchor='w')
         self.cat_tables = None
@@ -232,7 +301,7 @@ class EditorTab:
         d.protocol('WM_DELETE_WINDOW', decline)
 
     def stock_dirs(self):
-        """folders searched for a stock ROM: the user's Stock ROMs folder, then one packed into a personal build"""
+        """folders searched for a stock ROM: the user's Stock ROMs folder, then one packed with the app"""
         return []                                          # (only the stock file chosen per calibration)
 
     def find_stock(self, A):
@@ -332,6 +401,8 @@ class EditorTab:
                 self.items[i] = t
         group(FAV, [byname[n] for n in sorted(favs) if n in byname], 'special', force_open=True)
         group(FREQ, [byname[n] for n, c in sorted(use.items(), key=lambda kv: -kv[1])[:15] if n in byname], 'special')
+        for title, names in (self.extra_groups() if getattr(self, 'extra_groups', None) else []):   # add-ons
+            group(title, [byname[n] for n in names if n in byname], 'special', force_open=True)
         if self.cmp: group(DIFFG, sorted((byname[n] for n in self.diff_tables), key=lambda t: t.name), 'special', force_open=True)
         for cat in sorted(self.D.categories):
             group(cat, sorted(self.D.categories[cat], key=lambda t: t.name))
@@ -382,7 +453,7 @@ class EditorTab:
 
     def data(self, rom, t=None):
         try:
-            return (t or self.table).grid(rom)
+            return (t or self.table).view(rom)
         except Exception:
             return None
 
@@ -393,10 +464,10 @@ class EditorTab:
             t = self.table; cur = self.data(rom)
             if not cur: return None
             cmp = self.data(self.cmp) if self.cmp else None; base = self.data(self.base) if self.base else None
-            nx, ny = (len(cur[0]) if cur[0] else None), (len(cur[1]) if cur[1] else None)
             return dict(rows=cur[2], cmp=cmp[2] if cmp else None, base=base[2] if base else None, xs=cur[0], ys=cur[1],
+                        xaxis=cur[3], yaxis=cur[4],
                         scal=lambda r: t.scaling, tables=lambda r: [t],
-                        write=lambda r, c, v: t.write_index(rom, t.cell_index(r, c, nx, ny), v))
+                        write=lambda r, c, v: t.write_index(rom, t.view_index(r, c), v))
         if self.cat_tables:
             ts = self.cat_tables; v1 = lambda b, t: t.read_list(b)[0]
             return dict(rows=[[v1(rom, t)] for t in ts], cmp=[[v1(self.cmp, t)] for t in ts] if self.cmp else None,
@@ -436,14 +507,15 @@ class EditorTab:
         bold, font = ('Consolas', 10, 'bold'), ('Consolas', 10)
         nums = [v for row in rows for v in row if v == v]
         lo, hi = (min(nums), max(nums)) if nums else (0, 1)
-        t = self.table
-        if xs: cv.create_text(x0 + W * len(xs) / 2, TITLE / 2, text=t.x.scaling.units or t.x.name, fill=T.TEXT, font=('Segoe UI Semibold', 10))
-        if ys: cv.create_text(TITLE / 2, y0 + H * len(rows) / 2, text=t.y.scaling.units or t.y.name, fill=T.TEXT, angle=90, font=('Segoe UI Semibold', 10))
+        t = self.table; xa, ya = m.get('xaxis'), m.get('yaxis')
+        if xs: cv.create_text(x0 + W * len(xs) / 2, TITLE / 2, text=xa.scaling.units or xa.name, fill=T.TEXT, font=('Segoe UI Semibold', 10))
+        if ys: cv.create_text(TITLE / 2, y0 + H * len(rows) / 2, text=ya.scaling.units or ya.name, fill=T.TEXT, angle=90, font=('Segoe UI Semibold', 10))
         # header row
         hx = x0 - AX
         cv.create_rectangle(hx, y0 - H, x0, y0, fill=T.GRID_HEAD, outline=T.BORDER)
         if listing: cv.create_text(hx + px(6), y0 - H / 2, text='Name', anchor='w', fill=T.TEXT2, font=bold)
-        heads = [t.x.scaling.show(v) for v in xs] if xs else (['Value'] if listing else [(t.scaling.units or 'value')])
+        heads = [xa.scaling.show(v) for v in xs] if xs else ['Value'] if listing else \
+            [(t.scaling.units or 'value')] if len(rows[0]) == 1 else [str(c) for c in range(len(rows[0]))]
         if listing: heads += [self.stock_label()] + (['Compare'] if cmp else [])      # PCMtec-style list columns (+ Units, Description)
         DESC_W, UW = (px(760), px(150)) if listing else (0, 0)
         for c, h in enumerate(heads):
@@ -460,7 +532,7 @@ class EditorTab:
         for r, row in enumerate(rows):
             yy = y0 + r * H; sc = m['scal'](r)
             cv.create_rectangle(hx, yy, x0, yy + H, fill=T.GRID_HEAD, outline=T.BORDER)
-            lab = m['names'][r] if listing else (t.y.scaling.show(ys[r]) if ys else str(r))
+            lab = m['names'][r] if listing else (ya.scaling.show(ys[r]) if ys else str(r) if len(rows) > 1 else '')
             if listing:
                 lab = lab.replace(' (custom patch)', ' *')
                 if len(lab) > 52: lab = lab[:50] + '...'
@@ -512,6 +584,7 @@ class EditorTab:
             self.title.config(text=t.name + (' (edited)' if t.name in self.edited else ''))
             self.sub.config(text=f'{t.category}  |  {s.units}  {rng}  |  0x{t.address:05X}, {t.type}')
         self.update_status(m)
+        if getattr(self, 'after_draw', None): self.after_draw()         # add-ons
 
     def update_status(self, m=None):
         m = m or self.model()
@@ -556,6 +629,46 @@ class EditorTab:
         if self.table or self.cat_tables: self.sel = self.rect((0, 0), (self.shape[0] - 1, self.shape[1] - 1)); self.draw()
         return 'break'
 
+    def copy_cells(self, ev=None):
+        """the selected cells (none selected: the whole table) as text for VersaTuner, Excel, ..."""
+        m = self.model() if self.app.rom else None
+        if not m: return 'break'
+        sel = self.sel or self.rect((0, 0), (self.shape[0] - 1, self.shape[1] - 1))
+        rs, cs = [r for r, _ in sel], [c for _, c in sel]
+        txt = '\r\n'.join('\t'.join(f'{m["rows"][r][c]:.7g}' if (r, c) in sel else '' for c in range(min(cs), max(cs) + 1))
+                          for r in range(min(rs), max(rs) + 1))
+        self.cv.clipboard_clear(); self.cv.clipboard_append(txt)
+        self.status.config(text=f'{len(sel)} cell(s) copied')
+        return 'break'
+
+    def paste_in_box(self, ev=None):
+        """Ctrl+V in the box of one cell (or the number box): several copied cells go into the table, one number into the box"""
+        try:
+            cells = parse_cells(self.cv.clipboard_get())
+        except tk.TclError:
+            return None
+        if len(cells) > 1 or (cells and len(cells[0]) > 1): return self.paste_cells()
+        return None
+
+    def paste_cells(self, ev=None):
+        m = self.model() if self.app.rom else None
+        if not m: messagebox.showinfo('NC Patcher', 'Open a table first.'); return 'break'
+        self.cancel_edit()
+        try:
+            cells = parse_cells(self.cv.clipboard_get())
+        except tk.TclError:
+            messagebox.showinfo('NC Patcher', 'There is nothing to paste. Select the cells in the other program and press Ctrl+C first.')
+            return 'break'
+        if len(cells) == 1 and len(cells[0]) == 1 and self.sel:             # one number: into every selected cell
+            new = {cell: cells[0][0] for cell in self.sel}
+        else:
+            at = (min(r for r, _ in self.sel), min(c for _, c in self.sel)) if self.sel else (0, 0)
+            new, why = place_cells(cells, self.shape, m['xs'], m['ys'], at)
+            if why: messagebox.showerror('NC Patcher', why); return 'break'
+        if self.write_cells(new, 'pasted'):
+            self.sel = set(new); self.anchor = min(new); self.draw(); self.cv.focus_set()
+        return 'break'
+
     def key(self, ev):
         if not (self.table or self.cat_tables): return
         moves = {'Up': (-1, 0), 'Down': (1, 0), 'Left': (0, -1), 'Right': (0, 1)}
@@ -584,6 +697,7 @@ class EditorTab:
         e.place(x=x, y=y, width=self.cell_w, height=self.cell_h); e.focus_set()
         if first is None: e.select_range(0, 'end')
         else: e.icursor('end')
+        e.bind('<<Paste>>', self.paste_in_box)
         e.bind('<Return>', lambda _: self.commit(v.get(), 'set')); e.bind('<KP_Enter>', lambda _: self.commit(v.get(), 'set'))
         e.bind('<Escape>', lambda _: (self.cancel_edit(), self.cv.focus_set())); e.bind('<FocusOut>', lambda _: self.cancel_edit())
         self.edit = e
@@ -603,21 +717,31 @@ class EditorTab:
         m = self.model(); rows = m['rows']
         f = {'set': lambda v: k, 'add': lambda v: v + k, 'sub': lambda v: v - k, 'mul': lambda v: v * k,
              'pct': lambda v: v * (1 + k / 100)}[op]
-        new = {cell: f(rows[cell[0]][cell[1]]) for cell in self.sel}
+        self.write_cells({cell: f(rows[cell[0]][cell[1]]) for cell in self.sel}, f'{op} {k:g}')
+
+    def write_cells(self, new, what):
+        """{(row, col): value} into the open table. -> True if written"""
+        m = self.model()
         out = [(cell, v) for cell, v in new.items() if (m['scal'](cell[0]).min is not None and v < m['scal'](cell[0]).min)
                or (m['scal'](cell[0]).max is not None and v > m['scal'](cell[0]).max)]
         if out:
             s0 = m['scal'](out[0][0][0])
             if not messagebox.askyesno('NC Patcher', f'{len(out)} value(s) would be outside the table\'s range '
                                                      f'({s0.min:g} to {s0.max:g}). Use them anyway?'):
-                return
+                return False
+        hook = getattr(self, 'before_write', None)                 # add-ons: may change or veto
+        if hook and self.table:
+            flip = self.table.view_cell                            # they count cells as the definition does
+            new = {flip(*k): v for k, v in hook(self.table, {flip(*k): v for k, v in new.items()}).items()}
+            if not new: self.cancel_edit(); self.draw(); self.cv.focus_set(); return False
         for (r, c), v in new.items():
             m['write'](r, c, v)
             for tb in m['tables'](r): self.mark_edited(tb)
         self.cancel_edit()
         if self.cmp: self.find_diffs()
         self.fill_tree(); self.draw(); self.cv.focus_set()
-        self.app.log_to(self.app.log1, f'Edited {self.table.name if self.table else self.cat_title}: {len(new)} cell(s), {op} {k:g}')
+        self.app.log_to(self.app.log1, f'Edited {self.table.name if self.table else self.cat_title}: {len(new)} cell(s), {what}')
+        return True
 
     def revert_table(self):
         ts = [self.table] if self.table else (self.cat_tables or [])
@@ -630,12 +754,20 @@ class EditorTab:
 
     def save(self):
         app = self.app
-        stem, ext = os.path.splitext(app.rom_path)
-        p = filedialog.asksaveasfilename(title='Save edited ECU file', initialfile=os.path.basename(stem) + ' - edited' + (ext or '.bin'),
+        p = filedialog.asksaveasfilename(title='Save edited ECU file (the open file\'s name saves over it)',
+                                         initialfile=os.path.basename(app.rom_path),
                                          initialdir=os.path.dirname(app.rom_path), defaultextension='.bin', filetypes=[('ECU files', '*.bin')])
         if not p: return
-        if os.path.abspath(p) == os.path.abspath(app.rom_path):
-            messagebox.showerror('NC Patcher', 'Choose a new file name - the original is never overwritten.'); return
-        open(p, 'wb').write(app.rom); app.saved_paths.append(p)
-        messagebox.showinfo('NC Patcher', f'Saved:\n{p}\n\n{len(self.edited)} table(s) changed. Flash it with NC Flash '
-                                          '(it recalculates the checksums).')
+        n, bak = len(self.edited), ''
+        try:
+            if os.path.exists(p):                                        # saving over a file: keep the old one as .bak
+                shutil.copyfile(p, p + '.bak'); bak = f'\n\nThe old version is kept as {os.path.basename(p)}.bak'
+            with open(p, 'wb') as f: f.write(app.rom)
+        except OSError as e:
+            messagebox.showerror('NC Patcher', f'Could not save:\n\n{e}'); return
+        app.saved_paths.append(p); app.current_file = p
+        if os.path.abspath(p) != os.path.abspath(app.rom_path):          # it is the open file from now on
+            app.rom_path = p; app.drop1.show(f'{os.path.basename(p)}\nCalibration {app.A["cal"]}' if app.A else os.path.basename(p))
+        self.base = bytes(app.rom); self.edited.clear(); self.btn_save.config(state='disabled')
+        self.fill_tree(); self.draw()
+        messagebox.showinfo('NC Patcher', f'Saved:\n{p}\n\n{n} table(s) changed.{bak}')

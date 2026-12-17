@@ -56,8 +56,20 @@ RETIRED_TABLES = {
     'TC - Ease Off Rate, level steps per call (255 = full) (custom patch)': 'fe3a2',
     # rev-match up to 0.9.54: one RPM-per-km/h number per gear; now final drive x gear ratio x constant (0xFD000)
     'Rev Match - RPM per km/h, 1st to 6th, 0 = no gear (custom patch)': 'fe328',
+    # rotational idle: withdrawn, it did not work on the car
+    'Rotational Idle - Enable (custom patch)': 'ff580',
+    'Rotational Idle - Period, cut every N firing events (custom patch)': 'ff584',
+    'Rotational Idle - Cylinders per cut (custom patch)': 'ff588',
+    'Rotational Idle - Target RPM (custom patch)': 'ff58c',
+    'Rotational Idle - Max RPM (custom patch)': 'ff590',
+    'Rotational Idle - Max Pedal (custom patch)': 'ff594',
+    'Rotational Idle - Max Speed (custom patch)': 'ff598',
+    'Rotational Idle - Min Coolant Temp (custom patch)': 'ff59c',
+    'Rotational Idle - Air Pedal (custom patch)': 'ff5a4',
+    'Rotational Idle - Max Time, s (custom patch)': 'ff5b0',
 }
-RETIRED_SCALINGS = {'blip_len', 'igncut_flatrpm', 'ov_fuel', 'tc_accel', 'tc_alpha', 'tc_dt', 'tc_rate', 'tc_full', 'tc_decay', 'rm_k'}
+RETIRED_SCALINGS = {'blip_len', 'igncut_flatrpm', 'ov_fuel', 'tc_accel', 'tc_alpha', 'tc_dt', 'tc_rate', 'tc_full', 'tc_decay', 'rm_k',
+                    'ri_period', 'ri_ncut', 'ri_rpm', 'ri_ped', 'ri_kmh', 'ri_ect', 'ri_maxt'}
 GROUPS = {'igncut': ('Engine Limiter - RPM Ignition Cut', 'Engine Limiter - Overheat Protection'),
           'revmatch': ('DBW - Downshift Rev Match', 'DBW - Upshift Hold', 'DBW - Rev Match / Upshift Hold - Shared',
                        'DBW - Anti-Stall', 'DBW - Clutch Slip Protection'),

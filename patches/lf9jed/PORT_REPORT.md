@@ -9,7 +9,6 @@ Pre-ported and bundled with NC Patcher. Regenerated 2026-12-04 from a stock LF9J
 - rev-match, upshift hold, anti-stall (factory pedal-override, alt instruction order)
 - timed overrun crackle
 - traction control: available (same task slot as rev-match; COP spark cuts via coil hook)
-- rotational idle: full (COP rotating cuts + air bump at `0xFC900`)
 - `addresses.json`; `lf9jed_custom_tables.xml`
 
 ## Warnings and what you still have to do
@@ -32,4 +31,3 @@ Pre-ported and bundled with NC Patcher. Regenerated 2026-12-04 from a stock LF9J
 - `revemu.py`: ALL PASS
 - `overrun_emu.py`: ALL PASS
 - `tc_emu.py`: ALL PASS
-- `rotidle_emu.py`: ALL PASS

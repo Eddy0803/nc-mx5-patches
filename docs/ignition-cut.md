@@ -1,14 +1,17 @@
 # Ignition-cut rev limiter, launch control and flat-foot shift (LFJ1EE)
 
-Patch file: `patches/lfj1ee/lfj1ee_igncut.patch` (includes the shared COP coil trampoline at `0xFF400` when coil addresses are known). Settings: **Engine Limiter - RPM Ignition Cut** in NC Flash, or `scripts/upgrade_igncut.py`. Other calibrations get a `.patch` from `tools/port.py` / NC Patcher (not shipped in-tree).
+Patch file: `patches/lfj1ee/lfj1ee_igncut.patch`. Settings: **Engine Limiter - RPM Ignition Cut** in NC Flash, or `scripts/upgrade_igncut.py`. Other calibrations get a `.patch` from `tools/port.py` / NC Patcher (not shipped in-tree).
 
 ## How the cut works
-Above the cut point, **hard spark drops skip charging individual COP coils** through the shared coil-on-plug hook (same trampoline as [rotational idle](rotational-idle.md) / [traction control](traction-control.md) at `0xFF400`). While Enable > 0 and the cut’s hysteresis latch (`FFFFAC58`) is set, every firing’s coil charge is skipped so that cylinder misfires and RPM drops.
+Above the cut point, the patch **shortens the coil charge time (dwell)** so far that the coils can't make a spark. The cylinders misfire and the RPM drops.
 - **Fuel keeps flowing.** The factory fuel cut stays in place above it as a backstop.
-- **Timing retard:** while cutting, spark advance on the cylinders that still fire is reduced by the retard table (existing RETARD path), which cuts torque further.
-- **Factory behaviour kept:** the factory’s own short-dwell mode is left exactly as it was. Shared dwell is **not** shortened for the hard cut when coil addresses are known.
-- **Status (0.9.66):** the COP coil-skip cut is emulator-tested but **not yet tested on a car**. Up to 0.9.65 the cut shortened the shared dwell instead, which is the method proven on an LFJ1EE car. Test the limiter, launch and flat shift on the car before relying on them. The factory itself skips the same coil routine per cylinder (from its own mask, and for every cylinder while ignition is disabled), so a skipped call is a state the ECU expects.
-- **No coil addresses:** the nine manuals still waiting on a stock ROM for `coil_sched` / `coil_lit` keep the legacy shared-dwell shortening path (table `0xFE188`), for traction control's spark cuts too.
+- **Timing retard:** while cutting, the spark timing is also retarded by the retard table, which cuts torque further.
+- **Factory behaviour kept:** the factory's own short-dwell mode is left exactly as it was.
+- **Status:** this method holds launch RPM on an LFJ1EE car (December 2026). Test the limiter, launch and flat shift on your own car before relying on them.
+
+> **Files made with 0.9.66 to 1.0 beta need saving again.** Those versions skipped single coils through a hook at `0xFF400` instead. On LFJ1EE the factory routine it hooks only runs in a rare mode, so **it never cut on the car**: the revs went past the launch RPM to the factory fuel cut. Every version up to 1.0 beta also changed the timing the wrong way, **advancing** it instead of retarding it. Open the file in NC Patcher 1.1 or later, save it and flash it. The settings are kept. `scripts/upgrade_igncut.py` does the same for the ignition cut.
+
+NC Patcher still offers the old method under **Cut method** (*Coil hook*), for other calibrations where someone wants to test it.
 
 ## Which cut point applies
 | Situation | Cut point |
@@ -80,9 +83,9 @@ Somewhere safe, with a datalog running (RPM, speed, pedal, fuel pulse width, spa
 
 ## How it's built
 - **Overheat protection and hysteresis:** the shared cut check calls the routine at `0xFE200` just before comparing RPM with the cut point. That routine reads the coolant temperature (`FFFF6D44` on LFJ1EE) and lowers the cut point when it's hot (calibrations ported without a confident coolant-temperature address get the ignition cut without it). It then lowers the cut point by the Hysteresis if the cut was on last time, and records whether RPM is above the result in the latch byte `FFFFAC58` (1 = cutting). The cut check compares the same RPM with the same cut point, so the latch and the cut always agree. Updating from an earlier version rewrites this routine in place and keeps your settings, with Hysteresis 0.
-- **Dwell hook:** the factory short-dwell flag test at `0x50D00` becomes a call (via literal `0x50DDC`) to the dwell routine at `0xFE000`. With COP, it still runs CUTCHK (to keep the latch current) but returns the normal dwell map; hard cuts are coil skips.
-- **Spark hook:** the load of a factory spark-advance term (`FFFF7D68`) at `0x4DAE8` becomes a call (via literal `0x4DCC0`) to the retard routine, which returns that term minus the retard while cutting.
-- **COP coil hook:** installing the ignition cut calls `ensure_coil_hook` so the trampoline at `0xFF400` is present when `coil_sched` / `coil_lit` are known (soft-fails otherwise — shared-dwell fallback, no fake addresses). While Enable > 0 and latch `FFFFAC58` is set, each coil-charge call skips that cylinder (highest priority on the shared hook; also drains one TC pending so stacked TC cuts do not burst after the limiter).
+- **Dwell hook:** the factory short-dwell flag test at `0x50D00` becomes a call (via literal `0x50DDC`) to the dwell routine at `0xFE000`. While cutting it returns the short charge time from table `0xFE188`. (With the old coil hook it returned the normal one.)
+- **Spark hook:** the load of a factory spark-advance term (`FFFF7D68`) at `0x4DAE8` becomes a call (via literal `0x4DCC0`) to the retard routine, which returns that term plus the retard while cutting (the term is itself a retard).
+- **COP coil hook (the old method, off by default):** installing the ignition cut with it calls `ensure_coil_hook` so the trampoline at `0xFF400` is present when `coil_sched` / `coil_lit` are known (soft-fails otherwise — shared-dwell fallback, no fake addresses). While Enable > 0 and latch `FFFFAC58` is set, each coil-charge call skips that cylinder (highest priority on the shared hook; also drains one TC pending so stacked TC cuts do not burst after the limiter).
 - **Fixed address:** the retard routine stays at `0xFE0AE` (with COP, the cut check is padded where the TC flag test is on calibrations without coil addresses). Traction control from 0.9.65 and earlier calls it there, so a file whose ignition cut is updated without refreshing TC keeps working.
 - **Cut check:** one shared routine, used by dwell (latch update) and retard. It reads RPM, speed, pedal and the clutch switch. The only RAM it writes is the hysteresis latch, one byte at `FFFFAC58`, unused by the factory software and romdrop (every port checks it).
 - **Checksums:** code `0xFE000`–`0xFE17F`, tables `0xFE180`–`0xFE1B3`, cut-point routine `0xFE200`–`0xFE2FF`, in flash the factory software doesn't use or checksum. The two hooks are in checksummed blocks, so the flashing tool must recalculate the checksums.

@@ -160,6 +160,7 @@ def read_std(pt, pids):
     for i in range(0, len(pids), 6):
         chunk = pids[i:i + 6]
         r = pt.request(bytes([0x01] + chunk))
+        if not r and not pt.request(bytes([0x01, chunk[0]])): raise LG.NoAnswer('standard values: no reply')
         got = set()
         if r and r[0] == 0x41:
             j = 1
@@ -515,22 +516,29 @@ class Dashboard:
             self.w.writerow(['time_s'] + logged)
         self.rows, self.ts = [], []; self.reset_hist(quiet=True)
         self.mode, self.cursor, self.n, self.err = 'live', None, 0, None
-        self.t0 = time.monotonic(); self.running = True
+        self.t0 = time.monotonic(); self.running = True; self.trouble = self.why = ''
+        self.note(f'started: {len(logged)} channels, ' + (os.path.basename(self.path) if self.path else 'not saved') + f', {getattr(app, "conn_dev", "")}')
         self.btn.config(text='Stop'); self.scale.state(['disabled'])
         threading.Thread(target=self.loop, daemon=True).start()
 
     def loop(self):
+        alive = lambda: self.running and self.app.pt
+        def read():                                        # one sample (the caller holds the link's lock)
+            pt = self.app.pt
+            if not pt: return None                         # disconnected while waiting for the lock
+            row = read_std(pt, self.std) if self.std else {}
+            if self.pch:
+                class _O: pass
+                o = _O(); o.pt = pt
+                row.update(LG.read_row(None, self.pch, o))
+            if self.mz: row.update(LG.mazda_row(LG.read_mazda(pt, self.mz, self.mzb), self.mzn))
+            if self.m6 and time.monotonic() - self.m6t >= MODE06_EVERY:   # slow-changing: once a second, then held
+                self.m6row = LG.mode06_row(LG.read_mode06(pt, self.m6), self.m6n); self.m6t = time.monotonic()
+            return row
         try:
-            while self.running and self.app.pt:
-                with self.app.lock:
-                    row = read_std(self.app.pt, self.std) if self.std else {}
-                    if self.pch:
-                        class _O: pass
-                        o = _O(); o.pt = self.app.pt
-                        row.update(LG.read_row(None, self.pch, o))
-                    if self.mz: row.update(LG.mazda_row(LG.read_mazda(self.app.pt, self.mz, self.mzb), self.mzn))
-                    if self.m6 and time.monotonic() - self.m6t >= MODE06_EVERY:   # slow-changing: once a second, then held
-                        self.m6row = LG.mode06_row(LG.read_mode06(self.app.pt, self.m6), self.m6n); self.m6t = time.monotonic()
+            while alive():
+                row = LG.steady(read, lambda: self.app.pt, alive, self.app.lock, self.say)
+                if row is None: break
                 if self.m6: row.update(self.m6row)
                 if self.m6 and not (self.std or self.pch or self.mz):         # misfire counts only: one sample a second
                     time.sleep(max(0.0, MODE06_EVERY - (time.monotonic() - self.m6t)))
@@ -542,9 +550,24 @@ class Dashboard:
                 self.rows.append((t, row)); self.ts.append(t)
         except Exception as e:
             self.err = e
+        self.why = 'Stop was pressed' if not self.running and not self.err else 'disconnected' if not self.err else f'error: {self.err!r}'
         self.running = False
         if self.f: self.f.close(); self.f = self.w = None
         self.app.ui(self.stopped)
+
+    def say(self, state, line):
+        """from the logging thread: what the link is doing (status line) and a line for the log box and datalog.txt"""
+        self.trouble = state
+        if line: self.note(line); self.app.ui(self.app.log_to, self.app.log3, 'Datalog: ' + line)
+
+    def note(self, line):
+        """NC Patcher's data folder, datalog.txt: when each log started, stopped and why"""
+        try:
+            p = os.path.join(core.DATA, 'datalog.txt')
+            if os.path.exists(p) and os.path.getsize(p) > 500_000: os.replace(p, p + '.old')
+            with open(p, 'a', encoding='utf-8') as f: f.write(time.strftime('%Y-%m-%d %H:%M:%S  ') + line + '\n')
+        except OSError:
+            pass
 
     def stopped(self):
         self.btn.config(text='Start logging...')
@@ -552,6 +575,7 @@ class Dashboard:
         msg = (f'Read failed: {self.err}. ' if self.err else '') + (
             f'Saved {self.n} samples ({rate:.1f} per second) to {os.path.basename(self.path)}.' if self.path else
             f'Stopped ({self.n} samples, {rate:.1f} per second).')
+        self.note(f'stopped ({self.why}). {msg}')
         self.stat.config(text=msg); self.app.log_to(self.app.log3, 'Datalog: ' + msg)
         if self.rows: self.enter_review()
 
@@ -592,7 +616,8 @@ class Dashboard:
         try:
             if self.mode == 'live' and self.running:
                 rate = self.n / max(0.1, time.monotonic() - self.t0)
-                self.stat.config(text=f'{"Logging" if self.path else "Watching"}: {self.n} samples, {rate:.1f} per second')
+                self.stat.config(text=f'{"Logging" if self.path else "Watching"}: {self.n} samples, {rate:.1f} per second'
+                                      + (f'  -  {self.trouble}' if self.trouble else ''))
             self.accumulate()
             if self.frame.winfo_ismapped():
                 row = self.current()

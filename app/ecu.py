@@ -257,23 +257,97 @@ def code_refs(rom):
     return refs
 
 
+FACTORY_END = 0xFC000          # the patches live above this (romdrop's code too)
+
+
+def can_buffers(rom):
+    """the RAM buffers the ECU's CAN receive tables copy incoming messages into -> {ram address: (CAN id, byte index)}.
+    Table rows are 16 bytes: u32 CAN id, flags, mailbox, length, 0, u32 RAM buffer, u32 flags. Found by scanning the ROM
+    for runs of at least 6 such rows, so it works for any calibration."""
+    out = {}
+    def row(i):
+        cid = struct.unpack_from('>I', rom, i)[0]; ln = rom[i + 6]; ram = struct.unpack_from('>I', rom, i + 8)[0]
+        if not (0 < cid < 0x800 and 1 <= ln <= 8 and rom[i + 7] == 0 and RAM_START <= ram < RAM_END): return None
+        return cid, ln, ram
+    i = 0
+    while i < len(rom) - 16 * 6:
+        k = 0
+        while i + 16 * (k + 1) <= len(rom) and row(i + 16 * k): k += 1
+        if k >= 6:
+            for j in range(k):
+                cid, ln, ram = row(i + 16 * j)
+                for b in range(ln): out.setdefault(ram + b, (cid, b))
+            i += 16 * k
+        else:
+            i += 4
+    return out
+
+
+def code_refs16(rom):
+    """RAM addresses the code reads through a 16-bit literal (mov.w @(disp,PC), sign-extended to 0xFFFFxxxx)"""
+    import collections
+    refs = collections.Counter()
+    for pc in range(0, min(len(rom), 0xC0000) - 1, 2):
+        op = struct.unpack_from('>H', rom, pc)[0]
+        if op >> 12 == 0x9:
+            ea = pc + 4 + (op & 0xFF) * 2
+            if ea + 2 <= len(rom):
+                w = struct.unpack_from('>H', rom, ea)[0]
+                if w & 0x8000: refs[0xFFFF0000 | w] += 1
+    return refs
+
+
+def looks_like_stack(snap, i):
+    """scratch / stack memory: the nearby words hold return addresses (code addresses 0x1000-0xBFFFF). A real flag or a
+    CAN buffer doesn't sit among those; leftovers on a stack can follow a button only by chance of which code ran."""
+    lo = max(0, (i & ~3) - 16); hi = min(len(snap) - 3, (i & ~3) + 20)
+    n = 0
+    for j in range(lo, hi, 2):
+        v = struct.unpack_from('>I', snap, j)[0]
+        if 0x1000 <= v < 0xC0000 and v % 2 == 0: n += 1
+    return n >= 2
+
+
+def toggle_where(rom, addr, snap=None, base=RAM_START, _cache={}):
+    """a short note on what a candidate byte is"""
+    if rom is not None:
+        key = id(rom)
+        if key not in _cache: _cache.clear(); _cache[key] = (can_buffers(rom), code_refs(rom[:FACTORY_END]), code_refs16(rom))
+        bufs, r32, r16 = _cache[key]
+        if addr in bufs: return f'CAN message 0x{bufs[addr][0]:03X} byte {bufs[addr][1]}'
+        if r32[addr] >= 1 or r16[addr] >= 2: return f'ECU variable, read by the code in {r32[addr] + r16[addr]} places'
+    if snap is not None and looks_like_stack(snap, addr - base): return 'stack / scratch memory - not a real signal'
+    return 'unknown (no code reads it)' if rom is not None else 'unknown (open this car\'s ECU file in tab 2 to check it)'
+
+
 def analyse_toggle(ons, offs, rom=None, base=RAM_START):
     """bytes that follow a two-state switch (e.g. the TCS-off button): the same in every 'on' snapshot, the same in every
     'off' snapshot, and different between the two. Engine-running noise changes between snapshots, so more snapshots of
     each state leave fewer candidates.
-    -> [(score, addr, on_value, off_value, refs, mask, value_when_off)] best first. mask = the one bit that changes (or 0xFF)."""
+    Ranking: a byte in one of the ECU's CAN receive buffers (the switch state arrives from the DSC/ABS unit over CAN), or a
+    byte the ECU's code reads, comes first; stack / scratch memory (return addresses nearby) last - its leftovers can follow
+    the button only because different code ran, and are overwritten constantly once the engine runs.
+    -> [(score, addr, on_value, off_value, refs, mask, value_when_off)] best first. mask = the one bit that changes (or 0xFF).
+    score >= 4: a real signal (CAN buffer or code-read); below that, not to be trusted."""
     n = min(len(x) for x in list(ons) + list(offs))
     on0, off0 = ons[0], offs[0]
-    refs = code_refs(rom) if rom else None
+    refs = code_refs(rom[:FACTORY_END]) if rom else None           # factory code only: the patches store the TCS address
+    refs16 = code_refs16(rom) if rom else None                     # themselves (0xFF068), which is not the ECU reading it
+    bufs = can_buffers(rom) if rom else {}
     out = []
     for i in range(n):
         a, b = on0[i], off0[i]
         if a == b or any(x[i] != a for x in ons[1:]) or any(x[i] != b for x in offs[1:]): continue
         d = a ^ b; one_bit = d & (d - 1) == 0
         mask = d if one_bit else 0xFF
-        r = refs[base + i] if refs else 0
-        score = (2 if one_bit else 0) + (1 if r >= 1 else 0) + (1 if {a, b} == {0, 1} else 0)
-        out.append((score, base + i, a, b, r, mask, b & mask))
+        addr = base + i
+        r32, r16 = (refs[addr], refs16[addr]) if refs else (0, 0)
+        r = r32 + r16
+        score = (2 if one_bit else 0) + (1 if {a, b} == {0, 1} else 0)
+        if addr in bufs: score += 6                                   # a CAN message byte from another module
+        elif r32 >= 1 or r16 >= 2: score += 4                         # an ECU variable (one 16-bit match can be just a number)
+        elif looks_like_stack(on0, i) or looks_like_stack(off0, i): score -= 6   # leftovers among return addresses
+        out.append((score, addr, a, b, r, mask, b & mask))
     out.sort(key=lambda t: (-t[0], -t[4], t[1]))
     return out
 

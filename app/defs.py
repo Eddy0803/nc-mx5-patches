@@ -99,6 +99,35 @@ class Table:
             return (col * ny + row) if self.swapxy else (row * nx + col)
         return row
 
+    # ---- how the app shows it: RPM runs across the top (as in VersaTuner), whichever axis the definition calls X. Tables
+    # without RPM are turned the same way, and a table with one axis runs from left to right. Only the view: the values
+    # stay where they are in the file.
+    @property
+    def turned(self):
+        if self.type == '3D' and self.x and self.y: return not self.x.is_rpm
+        return self.elements > 1
+
+    @property
+    def is_rpm(self):
+        return (self.name or '').upper().startswith('RPM') or 'rpm' in (self.scaling.units or '').lower()
+
+    def view(self, rom):
+        """-> (values across the top or None, values down the side or None, rows, the table of the top axis, of the side axis)"""
+        xs, ys, rows = self.grid(rom)
+        two = self.type == '3D' and self.x and self.y
+        xa, ya = (self.x, self.y) if two else (None, self.y or self.x)
+        if self.turned: return ys, xs, [list(c) for c in zip(*rows)], ya, xa
+        return xs, ys, rows, xa, ya
+
+    def view_cell(self, row, col):
+        """a cell as shown <-> the same cell as grid() has it (works both ways)"""
+        return (col, row) if self.turned else (row, col)
+
+    def view_index(self, row, col):
+        """the position in the file of a cell as shown"""
+        r, c = self.view_cell(row, col)
+        return self.cell_index(r, c, self.x.elements if self.x else None, self.y.elements if self.y else None)
+
 
 class Definition:
     def __init__(self, path, cal):
