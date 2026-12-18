@@ -159,9 +159,10 @@ def attach(app):
     _save = app.save_patched
 
     def save_patched():
-        if app.rm_untick.get():
-            boxes = {'igncut': 'ig_on', 'revmatch': 'rv_on', 'overrun': 'ov_on', 'rotidle': 'ri_on', 'tc': 'tc_on', 'obdpid': 'ob_on'}
-            _ST['remove'] = {k for k, v in boxes.items() if hasattr(app, v) and not getattr(app, v).get()}
+        boxes = {'igncut': 'ig_on', 'revmatch': 'rv_on', 'overrun': 'ov_on', 'rotidle': 'ri_on', 'tc': 'tc_on', 'obdpid': 'ob_on'}
+        off = {k for k, v in boxes.items() if hasattr(app, v) and not getattr(app, v).get()}
+        if app.rm_untick.get() or len(off) == len([v for v in boxes.values() if hasattr(app, v)]):
+            _ST['remove'] = off           # nothing ticked: a clean file (factory code + romdrop), even with the box off
         else:
             _ST['remove'] = None
         try:

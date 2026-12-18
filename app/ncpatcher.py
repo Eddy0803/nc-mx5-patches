@@ -43,7 +43,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '1.2 beta'
+VERSION = '1.2.1 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -974,8 +974,7 @@ class App(tk.Tk):
                 tc['EN'] = 1.0 if self.tc_en.get() else 0.0
                 if core.TC.tq_sites(A): tc['TQEN'] = 1.0 if self.tc_tq.get() else 0.0
             ob = True if self.ob_on.get() else None
-            if all(x is None for x in (ig, rv, ov, ri, tc, ob)) and not core.RI.installed(self.rom):
-                messagebox.showinfo(APP, 'Tick at least one patch.'); return
+            # nothing ticked: every patch is taken out (patchrm), leaving the factory code, romdrop and your table edits
             rom = bytearray(self.rom)
             method = self.cut_method.get()
             s = core.settings(); s['cut_method'] = method; core.save_settings(s)

@@ -50,7 +50,7 @@ It is on by default. The numbers are estimates. It does **not** measure the cata
 Keeps two sets of the 16 fuel and timing tables in one file. The normal tables are the 95 map. The second set starts as a copy and is under **99 octane map** in tab 3. Choose the map on the Live switches tab. The ECU remembers it until you change it, so **check that it matches the fuel in the tank**, above all after a flash. Use the 99 map only with 99 octane fuel.
 
 ## Not only for LFJ1EE
-- **Remove the patches I untick** (tab 2, next to Save): unticking a patch takes it out of the file. Switch the box off to leave unticked patches as they are.
+- **Remove the patches I untick** (tab 2, next to Save): unticking a patch takes it out of the file. Switch the box off to leave unticked patches as they are. With **nothing ticked**, saving always takes every patch out (even with the box off): you get the factory code back, with romdrop and your table edits kept.
 - **Virtual dyno** (tab 4): works out torque and power from a full-throttle pull in one gear. The shape is good. The level depends on the weight, drag and losses you type in.
 - **More adapters:** OBDX Pro over WiFi or Bluetooth, and ELM327-compatible adapters on a COM port. ELM327 adapters are slower, and their support has only been tested against a simulated one.
 
