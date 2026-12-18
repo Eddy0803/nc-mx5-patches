@@ -28,7 +28,7 @@ Two buttons at the top right of the window, on every tab. They open a short form
 - It goes to the project's Google Form. **Save to file...** keeps a copy instead (or as well), for example to post as a GitHub issue.
 
 ## Tab 1: Check my car (J2534)
-**Start here.** The patches need to know which RAM bytes your ECU uses for the **clutch and brake switches**. This tab finds them on your car, step by step. **The app only ever reads from the ECU. It never writes to it or flashes it.**
+**Start here.** The patches need to know which RAM bytes your ECU uses for the **clutch and brake switches**. This tab finds them on your car, step by step. **The app never flashes the ECU, and this tab only reads.** The one thing it can change on the car is what you press on the *Live switches* tab (LFJ1EE files with that feature, see [extras.md](extras.md#live-switches)).
 
 The first time you open the app, a **guide** at the top of this tab walks you through it. It shows one instruction at a time and highlights the button to press:
 1. **Plug in your interface,** ignition ON, engine OFF. Choose the interface in the bar at the bottom of the window and click **Connect**. The app identifies the ECU by reading its calibration ID.

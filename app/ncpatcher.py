@@ -35,13 +35,15 @@ import j2534                      # noqa: E402
 import editor                     # noqa: E402  tab 3: table editor
 import logger                     # noqa: E402  OBD live data helpers, OpenPort logcfg.txt
 import dashboard                  # noqa: E402  tab 4: datalog (channels, gauges, histograms, charts)
+import elm327, obdxwin            # noqa: E402  ELM327 adapters, OBDX over WiFi / Bluetooth
+import patchrm, fsplus, vdyno, lcpop, shiftctl, heatguard, cutchain, livesw, multimap          # noqa: E402  add-on features
 try:
     import dragdrop               # noqa: E402
 except Exception:                 # non-Windows or no comctl32: browsing still works
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '1.1 beta'
+VERSION = '1.2 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -265,6 +267,10 @@ def autowrap(label, container, margin=16):
     container.bind('<Configure>', lambda e: label.config(wraplength=max(px(200), e.width - px(margin))), add='+')
 
 
+# the sections of features made for LFJ1EE only
+ADDON_SECTIONS = ('fsx_brap', 'fsx_smart', 'lcpop', 'shiftctl', 'heatguard', 'livesw', 'multimap')
+
+
 class Section(ttk.Frame):
     """one patch's folder on the patch tab: a header (open/shut arrow, title, the patch's Install / keep box) and a body
     with its settings (.content) and, below them, the sections of patches that depend on it (.sub). Open/shut is
@@ -343,6 +349,7 @@ class App(tk.Tk):
         self.build_tab1(); self.build_tab3()
         self.editor = editor.EditorTab(self, self.t_ed, px, PAD, T)
         self.logger = dashboard.Dashboard(self, self.t_log, px, PAD, T)
+        self.attach_addons()
         self.nb.select(self.t1 if core.settings().get('guide_done') else self.t3)   # first start: the guided car check
         self.after(100, self.pump)
         self.protocol('WM_DELETE_WINDOW', self.quit_app)
@@ -463,10 +470,13 @@ class App(tk.Tk):
         m0 = core.settings().get('cut_method', 'dwell')
         self.cut_method = tk.StringVar(value=m0 if m0 in ('dwell', 'coil') else 'dwell')
         self.cut_rb = {}
-        for k, txt in (('dwell', 'Dwell (car-tested)'),
+        for k, txt in (('chain', 'Per-firing dwell (LFJ1EE, car-tested)'),
+                       ('dwell', 'Dwell (car-tested)'),
                        ('coil', 'Coil hook (old: does not cut on LFJ1EE)')):
             self.cut_rb[k] = ttk.Radiobutton(cm, text=txt, value=k, variable=self.cut_method)
             self.cut_rb[k].pack(side='left', padx=(0, px(10)))
+        self.cut_rb['chain'].pack_forget()
+        self.cut_rb['chain'].grid = lambda: self.cut_rb['chain'].pack(side='left', padx=(0, px(10)), before=self.cut_rb['dwell'])
         # rev-match
         self.rv_on = tk.BooleanVar(value=True)
         srv = section('revmatch', 'Downshift rev-match, upshift hold, anti-stall', self.rv_on)
@@ -848,11 +858,13 @@ class App(tk.Tk):
         self.drop1.show(f'{name}\nCalibration {cal}' + (f' - {gb["name"]}' if gb else '') +
                         ('' if A.get('verified_on_car') else '  (ported - not yet proven on a car)'))
         inst = [n for n, k in (('ignition cut', 'igncut'), ('rev-match', 'revmatch'), ('overrun', 'overrun'),
-                               ('rotational idle', 'rotidle'), ('traction control', 'tc'), ('OBD live data', 'obdpid')) if st[k]]
+                               ('rotational idle', 'rotidle'), ('traction control', 'tc'), ('OBD live data', 'obdpid'), ('flat-shift extras', 'fsx'),
+                               ('launch pops', 'lcpop'), ('shift controller', 'shiftctl'), ('heat guard', 'heatguard'),
+                               ('live switches', 'livesw'), ('95 / 99 octane maps', 'multimap')) if st.get(k)]
         self.info1.config(text=('Already installed: ' + ', '.join(inst) + ' - current settings loaded below.') if inst
                           else 'No patches installed yet (a stock or tuned ROM).')
         self.set_defaults(st)
-        bad = core.old_timing(rom, st); coil = core.igncut_method(rom, A) == 'coil'
+        bad = core.old_timing(rom, st); coil = core.igncut_method(rom, A) == 'coil' and not st.get('cutchain')
         if bad or coil:
             messagebox.showwarning(APP, 'This file was patched with an older version that has a fault:\n\n'
                                    + (f'- Wrong spark timing: {", ".join(bad)}. The spark is advanced where it should be retarded, '
@@ -861,7 +873,9 @@ class App(tk.Tk):
                                       'and flat shift may not hold the revs.\n' if coil else '')
                                    + '\nTo fix it: keep the same patches ticked, press "Save patched file...", and flash the new file. '
                                      'Your settings are kept.')
-        if core.igncut_method(rom, A) == 'dwell': self.cut_method.set('dwell')    # an old coil-hook cut keeps the default: it never cut
+        if st.get('cutchain'): self.cut_method.set('chain')                 # the file's own cut method (an old coil-hook
+        elif core.igncut_method(rom, A) == 'dwell': self.cut_method.set('dwell')   # cut keeps the default: it never cut)
+        self.addons_for(A)
         rv_ok = core.rev_available(A)
         self.rv_chk.config(state='normal' if rv_ok else 'disabled')
         if not rv_ok: self.rv_on.set(False)
@@ -965,11 +979,18 @@ class App(tk.Tk):
             rom = bytearray(self.rom)
             method = self.cut_method.get()
             s = core.settings(); s['cut_method'] = method; core.save_settings(s)
+            if hasattr(self, 'cutchain_st'): self.cutchain_st['want'] = method == 'chain'
             notes = core.patch(rom, A, ig, rv, ov, tc, rotidle=ri, obd=ob, cut='dwell' if method == 'dwell' else 'coil')
             if method == 'dwell' and A.get('coil_lit'): A = core.dwell_addrs(A)        # the emulators test that build
         except Exception as e:
             messagebox.showerror(APP, f'Could not patch this file:\n\n{e}'); return
         st = core.state(rom, A)
+        asked = (('Brap / smart flat shift', st.get('fsx'), self.fsx_ben.get() or self.fsx_smen.get()), ('Launch pops', st.get('lcpop'), self.pop_on.get()),
+                 ('Live switches', st.get('livesw'), self.lsw_on.get()), ('95 / 99 octane maps', st.get('multimap'), self.mm_on.get()))
+        left = [n for n, have, want in asked if want and not have]
+        if left and not messagebox.askokcancel(APP, 'Not added to the file: ' + ', '.join(left) + '.\n\n' +
+                                               ('\n'.join(n for n in notes if ' not ' in n) or 'What they need is not ticked (see the line under each one).') +
+                                               '\n\nSave the file without them?'): return
         tests = (['igncut_emu.py'] if ig is not None or st['igncut'] else []) + \
                 (['revemu.py'] if st['revmatch'] else []) + (['overrun_emu.py'] if st['overrun'] else []) + \
                 (['rotidle_emu.py'] if st['rotidle'] else []) + \
@@ -1146,6 +1167,43 @@ class App(tk.Tk):
             return
         s = core.settings(); s['guide_done'] = True; core.save_settings(s)
         self.guide('start'); self.nb.select(self.t1)
+
+    def attach_addons(self):
+        """the features that live in their own modules. Order matters: each wraps core.patch, the last one outermost"""
+        obdxwin.install(self); elm327.install(self)            # more adapters in the interface list
+        patchrm.attach(self)                                   # remove unticked patches (first: innermost)
+        fsplus.attach(self)                                    # brap, smart flat shift
+        vdyno.attach(self)                                     # virtual dyno from a log
+        lcpop.attach(self)                                     # launch pops (before cutchain)
+        shiftctl.attach(self)                                  # upshift hold, autoblip, anti-stall
+        heatguard.attach(self)
+        cutchain.attach(self)                                  # per-firing dwell cut (before livesw)
+        self.cut_rb['chain'].grid()
+        if core.settings().get('cut_method', 'chain') == 'chain': self.cut_method.set('chain')
+        livesw.attach(self)                                    # live switches (after every patch above)
+        lcpop.attach_live(self); heatguard.attach_live(self)
+        multimap.attach(self)                                  # 95 / 99 octane maps (outside livesw)
+        w = min(px(1300), int(self.winfo_screenwidth() * 0.95))        # more tabs: keep the buttons at the top right clear of them
+        self.geometry(f'{w}x{min(px(800), int(self.winfo_screenheight() * 0.9))}')
+        self.addon_order = {}                                  # section -> its place among its neighbours
+        for k in ADDON_SECTIONS:
+            if k in self.sections: self.addon_order.setdefault(self.sections[k].master, [(w, w.pack_info()) for w in self.sections[k].master.pack_slaves()])
+
+    def addons_for(self, A):
+        """show the add-ons' sections only for the calibration they are made for (no file open: all of them)"""
+        ok = not A or livesw.supported(A)
+        mine = {self.sections[k] for k in ADDON_SECTIONS if k in self.sections}
+        for order in self.addon_order.values():
+            if all(bool(w.winfo_manager()) == ok for w, _ in order if w in mine): continue
+            for w, _ in order: w.pack_forget()
+            for w, info in order:
+                if ok or w not in mine: w.pack(**info)
+        self.cut_rb['chain'].pack_forget()
+        if ok: self.cut_rb['chain'].grid()
+        elif self.cut_method.get() == 'chain': self.cut_method.set('dwell')
+        if not ok:
+            for v in ('fsx_ben', 'fsx_smen', 'fsx_lcen', 'pop_on', 'lsw_on', 'mm_on', 'heg_on'):
+                if hasattr(self, v): getattr(self, v).set(False)
 
     # ------------------------------------------------------------------ bottom bar: connection + progress
     def _build_bottom_bar(self):

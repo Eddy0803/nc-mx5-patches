@@ -23,15 +23,16 @@ Extra ECU features for the 2006–2015 Mazda MX-5 (NC) manual, of the kind newer
 | | **Sport mode** | Optional: crackle only with TCS off, or after pressing the DSC button twice quickly (needs the TCS byte, found on the car with NC Patcher) |
 | **Traction control** | **Wheel-slip traction control** | Compares each rear wheel with the front on its side (the ABS unit's wheel speeds over CAN); when a rear spins more than allowed, a closed-loop PID holds the slip at the limit in stages, gentlest first (timing retard, then throttle closing, then spark cuts) and releases as soon as grip returns. Needs the ignition cut. Not yet tested on a car |
 | **OBD live data** | **Wheel speeds and patch states over OBD-II** | The ECU also answers extra OBD-II PIDs with the four wheel speeds, the clutch and brake switches, throttle added by the patches, and every patch's live state (auto-blip allowed and deceleration, rev-match gear, TC level and cuts, overrun on/armed, ignition-cut mode and cut RPM), so NC Patcher, an OpenPort's SD-card logging or any OBD app can log them with the engine running. Only adds answers |
+| **Extras, LFJ1EE only** | **Live switches, shift controller, launch pops, brap, smart flat shift, 95 / 99 octane maps, heat guard** | See [docs/extras.md](docs/extras.md). Most are not yet tested on a car |
 
 ## Download the app
-**NC Patcher** for Windows does it all in one place, through any J2534 interface (Tactrix OpenPort 2.0, OBDX, ...), read-only on the car:
+**NC Patcher** for Windows does it all in one place, through any J2534 interface (Tactrix OpenPort 2.0, OBDX, ...), an OBDX Pro over WiFi or Bluetooth, or an ELM327 adapter:
 - **1. Check my car:** a guided check finds your clutch and brake switches.
 - **2. Patch my ECU file:** drag in your ECU file, tick the features and save a patched file.
 - **3. Edit tables:** every table from your NC Flash definition, plus the patch tables, edited in the same file.
 - **4. Datalog:** a scan-tool style dashboard with the engine running: tick the channels to log, gauges, average histograms (e.g. timing by RPM and load), chart panes and your own math channels, then review the log with a cursor. Standard OBD-II and Mazda's own values (knock retard, cam timing, injector pulse width, ...) and misfire counts per cylinder on any NC ECU that reports them, plus wheel speeds and patch states with the OBD live data patch. It also writes a `logcfg.txt` for the OpenPort 2.0's own microSD-card logging.
 
- It recognises 85 manual calibrations out of the box, and shows and lets you edit the clutch, brake and TCS addresses the patches are built with. Download `NCPatcher.exe` from **Releases**, and see [docs/app.md](docs/app.md). *Version 1.1 is a beta. Reading from the car (tab 1) has been confirmed working on an LFJ1EE car.*
+ It recognises 85 manual calibrations out of the box, and shows and lets you edit the clutch, brake and TCS addresses the patches are built with. Download `NCPatcher.exe` from **Releases**, and see [docs/app.md](docs/app.md). *Version 1.2 is a beta. Reading from the car (tab 1) has been confirmed working on an LFJ1EE car.*
 
 **Supported calibrations: 85 manual-gearbox calibrations, ready to use.** NC Patcher recognises your stock file and patches it with no porting needed: see [docs/calibrations.md](docs/calibrations.md) for the list (all 85 manuals get ignition cut, rev-match, overrun and traction control). **Only LFJ1EE has been proven on a car**; on the others, check the clutch and brake addresses on your car (NC Patcher tab 1) and test carefully. Automatics aren't supported.
 
@@ -81,6 +82,7 @@ The patches are independent: use any of them, in any order (traction control nee
 - [Downshift rev-match, upshift hold and anti-stall](docs/rev-match.md)
 - [Timed overrun crackle](docs/overrun.md)
 - [Traction control](docs/traction-control.md)
+- [Extra features for LFJ1EE, virtual dyno, more adapters](docs/extras.md)
 - [OBD live data (wheel speeds and patch states while driving)](docs/obd-live-data.md)
 - [Using the patches with romdrop](docs/romdrop.md)
 - [Porting to your ECU automatically (tools/port.py)](docs/porting.md)
