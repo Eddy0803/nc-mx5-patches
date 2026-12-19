@@ -139,7 +139,7 @@ Edit any table in the ECU file loaded in tab 2.
   - **Status line:** shows the compare value of the selected cell.
   - **Copy ticked from compare** copies the ticked tables (values and axes) into your file.
 - **Only the cells you change are written.** Cells changed since the file was loaded have an amber border, and those tables are marked edited.
-- **Saving:** **Save edited file...** suggests the open file's name; saving over it keeps the old version next to it as `.bak`, or type a new name. The edits are in the same file tab 2 patches, so **Save patched file** in tab 2 includes them too. Flash with NC Flash, which recalculates the checksums.
+- **Saving:** **Save edited file...** suggests the open file's name; saving over it moves a copy of the old version into a `backups` folder beside it (named with the date and time, so earlier ones are kept), or type a new name. The edits are in the same file tab 2 patches, so **Save patched file** in tab 2 includes them too. Flash with NC Flash, which recalculates the checksums.
 
 ## Tab 4: Datalog
 Logs from the car through the connection made in tab 1, **with the engine running**. Read-only, over OBD-II (standard mode $01 and Mazda's mode $22): the NC refuses memory (RAM) reads once the engine runs, so nothing is read by address.

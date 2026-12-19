@@ -1305,19 +1305,20 @@ def selftest(rom, A):
     cmd(0x82); task(); task()
     check('junk KAM: a change then sticks', kam_ok() and st()['lc_rpm'] == 2500, st())
     ram[:] = keep_ram
-    # ---- KAM: key-off and corruption
+    # ---- KAM: key-off and corruption (the whole KAM block is kept: +0..+0B and the overrun bytes +30 +31, both in the checksum)
     keep = kam()
-    ram2 = bytearray(0x10000); ram2[K - 0xFFFF0000:K - 0xFFFF0000 + 0x30] = ram[K - 0xFFFF0000:K - 0xFFFF0000 + 0x30]; ram[:] = ram2     # power cycle: KAM kept
+    KL = 0x32
+    ram2 = bytearray(0x10000); ram2[K - 0xFFFF0000:K - 0xFFFF0000 + KL] = ram[K - 0xFFFF0000:K - 0xFFFF0000 + KL]; ram[:] = ram2     # power cycle: KAM kept
     task()
     check('key-off and on: KAM kept, every switch restored', kam() == keep and sw() == (SW_ON if keep[3] & 1 else SW_OFF)
-          and fl(0x14) == (keep[4] << 8 | keep[5] if keep[3] & 8 else 0))
-    ram2 = bytearray(0x10000); ram2[K - 0xFFFF0000:K - 0xFFFF0000 + 0x30] = ram[K - 0xFFFF0000:K - 0xFFFF0000 + 0x30]; ram2[K - 0xFFFF0000 + 0x0A] ^= 0x55; ram[:] = ram2
+          and fl(0x14) == (keep[4] << 8 | keep[5] if keep[3] & 8 else 0) and st()['kam_valid'])      # kept, not reloaded from flash
+    ram2 = bytearray(0x10000); ram2[K - 0xFFFF0000:K - 0xFFFF0000 + KL] = ram[K - 0xFFFF0000:K - 0xFFFF0000 + KL]; ram2[K - 0xFFFF0000 + 0x0A] ^= 0x55; ram[:] = ram2
     task()
     check('a torn / corrupt KAM block: back to the flashed settings', kam() == bytes(rom[DEF_KAM:DEF_KAM + 12])
           and not st()['kam_valid'])
     cmd(0xC8); cmd(0x82)
     keep = kam(); old_id = rom[DEF_KAM + 9]; rom[DEF_KAM + 9] = (old_id % 255) + 1          # another file flashed
-    ram2 = bytearray(0x10000); ram2[K - 0xFFFF0000:K - 0xFFFF0000 + 0x30] = ram[K - 0xFFFF0000:K - 0xFFFF0000 + 0x30]; ram[:] = ram2
+    ram2 = bytearray(0x10000); ram2[K - 0xFFFF0000:K - 0xFFFF0000 + KL] = ram[K - 0xFFFF0000:K - 0xFFFF0000 + KL]; ram[:] = ram2
     task()
     check('KAM made for a different file: the new file\'s settings, not the old ones', kam() == bytes(rom[DEF_KAM:DEF_KAM + 12])
           and kam() != keep); rom[DEF_KAM + 9] = old_id

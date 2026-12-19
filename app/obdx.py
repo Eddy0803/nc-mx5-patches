@@ -158,6 +158,9 @@ class Obdx:
                     if self.trace: self.trace('RX', fid, body[4:])
             elif c in (0x20, 0x21):
                 pass                                  # network write acknowledgement (normally switched off)
+            elif c == 0x7F and body[:1] in (b'\x10', b'\x11'):  # the adapter could not send one of our frames
+                self.stats['tx_err'] = self.stats.get('tx_err', 0) + 1
+                if self.trace: self.trace('ER', 0, bytes(body))
             else:
                 self.replies.append((c, body))
         return True

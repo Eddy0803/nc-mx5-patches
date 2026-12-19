@@ -1,4 +1,5 @@
-"""Launch pops (LFJ1EE): launch control that holds like a tuned VW / Audi. Not yet tested on a car.
+"""Launch pops (LFJ1EE): launch control that holds like a tuned VW / Audi. The pops work on the car
+(18 Dec 2026); the extra fuel is not yet tested on a car.
 
 The plain launch cut drops every spark above Launch RPM and brings them all back 100 rpm lower: a slow bounce. Near the
 launch RPM this fires a few cylinders, skips a few, over and over, at a set number of pops a second, and picks how many
@@ -25,6 +26,9 @@ Where it hooks in (all put back on removal):
   - the spark-sum literal: the previous hook runs first, then the extra retard is added while the pops run.
   - private mode $01 PIDs in front of the OBD live data patch's pointers: BF = status, and arms the PID right after it;
     9C 9D 9E 9F B6 EE EF F0 = pops off, 8, 10, 12, 15, 18, 21, 25 a second.
+  - the fuel loop's call to 0x42D26 (literal 0x17C04), which sets the global fuel multiplier FFFF745C from the file
+    just before the three pulse-width routines (0x42D38, 0x42D9E, 0x42E04) multiply by it: while the pops hold, the
+    multiplier is raised by the extra fuel %, so the mixture runs a little rich. Nothing else reads FFFF745C.
 fsplus's own launch crackle (skip 1 in N, which can't hold the revs) is switched off in the file.
 
 Flash 0xE7800-0xE7FFF. RAM FFFF3C50-3C6F (keep-alive, behind multimap's): +0 u32 the chosen pops a second
@@ -42,17 +46,22 @@ OB = FX._load('scripts/build_obdpid.py', 'build_obdpid')
 AREA, AREA_END = 0xE7800, 0xE8000
 PREV_CHAIN, PREV_SPARK, PREV_SUP, PREV_DATA, SLOT_LA, SLOT_EN, HOOK, VER = (AREA + 4 * i for i in range(8))
 TBL = {'HZ': AREA + 0x20, 'RET': AREA + 0x24, 'PED': AREA + 0x28, 'TMAX': AREA + 0x2C, 'WIN': AREA + 0x30,
-       'CEIL': AREA + 0x34, 'FF0': AREA + 0x38, 'KF': AREA + 0x3C, 'KI': AREA + 0x40, 'TD': AREA + 0x44}
+       'CEIL': AREA + 0x34, 'FF0': AREA + 0x38, 'KF': AREA + 0x3C, 'KI': AREA + 0x40, 'TD': AREA + 0x44,
+       'FUEL': AREA + 0x48}
+PREV_FUEL = AREA + 0x4C                 # the fuel loop's routine (0x42D26); 0xFFFFFFFF in files made before extra fuel
+FUEL_LIT, FUEL_FN, GMUL = 0x17C04, 0x42D26, 0xFFFF745C
 CODE = AREA + 0x60
 VERSION = 0x4C435031                    # 'LCP1'
 HZS = (0, 8, 10, 12, 15, 18, 21, 25)
 HZ_PIDS = (0x9C, 0x9D, 0x9E, 0x9F, 0xB6, 0xEE, 0xEF, 0xF0)
 PID = 0xBF
 DEFAULTS = {'HZ': 15.0, 'RET': 25.0, 'PED': 60.0, 'TMAX': 5.0, 'WIN': 300.0, 'CEIL': 150.0,
-            'FF0': 0.25, 'KF': 0.010, 'KI': 0.00008, 'TD': 0.5}
+            'FF0': 0.25, 'KF': 0.010, 'KI': 0.00008, 'TD': 0.5, 'FUEL': 10.0}
 LIMITS = {'HZ': (8.0, 25.0), 'RET': (0.0, 30.0), 'PED': (30.0, 100.0), 'TMAX': (1.0, 10.0), 'WIN': (100.0, 600.0),
-          'CEIL': (100.0, 400.0), 'FF0': (0.05, 0.8), 'KF': (0.001, 0.03), 'KI': (0.0, 0.001), 'TD': (0.0, 2.0)}
-NAMES = {'HZ': 'Pops a second', 'RET': 'Extra retard (deg)', 'PED': 'Only above pedal %', 'TMAX': 'Stops after (seconds)'}
+          'CEIL': (100.0, 400.0), 'FF0': (0.05, 0.8), 'KF': (0.001, 0.03), 'KI': (0.0, 0.001), 'TD': (0.0, 2.0),
+          'FUEL': (0.0, 25.0)}
+NAMES = {'HZ': 'Pops a second', 'RET': 'Extra retard (deg)', 'PED': 'Only above pedal %', 'TMAX': 'Stops after (seconds)',
+         'FUEL': 'Extra fuel (%)'}
 S = 0xFFFF3C50
 DWELL_RAM = 0xFFFF4D98                  # coil charge time, u16 x 4 us (written by 0x50D40, read by the scheduler 0x9E4E)
 PASS_LIT = 0xFF538                      # the coil hook's pass exit: 0x9DD0, or the per-firing dwell cut's PASS
@@ -457,6 +466,44 @@ t_out:
     nop
     .pool
 
+; =============== FUEL: instead of 0x42D26 in the fuel loop; FFFF745C *= 1 + extra fuel % while holding. r0, r1, fr0, fr1
+FUEL:
+    sts.l pr,@-r15
+    li r1,PREV_FUEL
+    mov.l @r1,r0
+    jsr @r0
+    nop
+    lds.l @r15+,pr
+    li r1,S
+    mov.b @(5,r1),r0
+    cmp/eq #1,r0
+    bf g_out
+{_k('RPM', 'fr0')}
+{_k('C_1500', 'fr1')}
+    fcmp/gt fr1,fr0             ; keep-alive RAM: never while cranking
+    bf g_out
+{_k('T_FUEL', 'fr0')}
+    fldi0 fr1
+    fcmp/gt fr1,fr0             ; nothing (or NaN): leave it
+    bf g_out
+{_k('C_FUELMAX', 'fr1')}
+    fcmp/gt fr1,fr0
+    bf g_ok
+    fmov fr1,fr0
+g_ok:
+{_k('C_100', 'fr1')}
+    fdiv fr1,fr0
+    fldi1 fr1
+    fadd fr1,fr0                ; 1 + extra / 100
+    li r1,GMUL
+    fmov.s @r1,fr1
+    fmul fr0,fr1
+    fmov.s fr1,@r1
+g_out:
+    rts
+    nop
+    .pool
+
 ; =============== SUP (r4 = mode, r5 = pid) -> r0 = 0 for ours
 SUP:
     exts.b r5,r0
@@ -562,7 +609,7 @@ PIDTAB:
 
 
 CONSTS = {'C_MAXLA': 7000.0, 'C_HOT': 110.0, 'C_30': 30.0, 'C_250': 250.0, 'C_HALF': 0.5, 'C_100': 100.0, 'C_1500': 1500.0,
-          'C_FMIN': 0.02, 'C_FMAX': 0.8, 'C_MINDW': IG.MIN_DWELL}
+          'C_FMIN': 0.02, 'C_FMAX': 0.8, 'C_MINDW': IG.MIN_DWELL, 'C_FUELMAX': 25.0}
 _CACHE = {}
 
 
@@ -572,7 +619,8 @@ def assemble(A=None):
     sym = dict(S=S, SLOT_LA=SLOT_LA, SLOT_EN=SLOT_EN, PREV_CHAIN=PREV_CHAIN, PREV_SPARK=PREV_SPARK, PREV_SUP=PREV_SUP,
                PREV_DATA=PREV_DATA, CLUTCH=A['clutch'], SPEED=A['speed'], PEDAL=A.get('igncut_pedal') or A['pedal_in'],
                ECT=A['ect'], RPM=A['rpm'], T_SPLIT=IG.TBL['VSPLIT'], T_DW=IG.TBL['DW'], DWELL_RAM=DWELL_RAM,
-               PASS_LIT=PASS_LIT, LATCH=IG.RAM_LATCH, **{'T_' + k: a for k, a in TBL.items()})
+               PASS_LIT=PASS_LIT, LATCH=IG.RAM_LATCH, PREV_FUEL=PREV_FUEL, GMUL=GMUL,
+               **{'T_' + k: a for k, a in TBL.items()})
     consts = ''.join(f'{k}:\n    .long {u32(struct.pack(">f", v), 0):#x}\n' for k, v in CONSTS.items())
     code, L = sh2text.assemble(_fpu(_src()) + '\n' + consts, CODE, sym)
     assert CODE + len(code) <= AREA_END, f'launch pops code ends 0x{CODE + len(code):05X}'
@@ -624,19 +672,33 @@ def install(rom, A, vals=None):
     rom[hook:hook + 4] = struct.pack('>I', L['POP'])
     rom[sp:sp + 4] = struct.pack('>I', L['RETARD'])
     rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = struct.pack('>2I', L['SUP'], L['DATA'])
+    notes = []
+    if u32(rom, FUEL_LIT) == FUEL_FN:
+        rom[PREV_FUEL:PREV_FUEL + 4] = struct.pack('>I', FUEL_FN)
+        rom[FUEL_LIT:FUEL_LIT + 4] = struct.pack('>I', L['FUEL'])
+    else:
+        notes.append(f'launch pops: extra fuel not added (0x{FUEL_LIT:X} holds 0x{u32(rom, FUEL_LIT):X}, not 0x{FUEL_FN:X})')
     v = read_tables(rom)
-    return [f'launch pops: {v["HZ"]:g} a second, +{v["RET"]:g} deg, above {v["PED"]:g} % pedal, '
-            f'stops after {v["TMAX"]:g} s']
+    fuel = f', +{v["FUEL"]:g} % fuel' if u32(rom, FUEL_LIT) == L['FUEL'] else ''
+    return [f'launch pops: {v["HZ"]:g} a second, +{v["RET"]:g} deg{fuel}, above {v["PED"]:g} % pedal, '
+            f'stops after {v["TMAX"]:g} s'] + notes
 
 
 def remove(rom, A=None):
-    """put every pointer back and erase the area. -> True if it was there"""
+    """put every pointer back and erase the area. -> True if it was there. Exhaust flames chained in front of us (fuel
+    loop, cut chain or PIDs) come out first: they would call erased flash (NC Patcher's order never gets here with them)"""
     if not installed(rom, A): return False
     A = A or AD.LFJ1EE
+    try: import flames as FL
+    except ImportError: FL = None
+    if FL and FL.installed(rom, A) and any(AREA <= u32(rom, s) < AREA_END for s in (FL.PREV_FUEL, FL.PREV_CHAIN, FL.PREV_SUP, FL.PREV_DATA)):
+        FL.remove(rom, A)
     hook, sp = u32(rom, HOOK), AD.spark_info(A)['term_lit']
     rom[hook:hook + 4] = rom[PREV_CHAIN:PREV_CHAIN + 4]
     rom[sp:sp + 4] = rom[PREV_SPARK:PREV_SPARK + 4]
     rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[PREV_SUP:PREV_SUP + 8]
+    if AREA <= u32(rom, FUEL_LIT) < AREA_END:                       # extra fuel (files made before it: not there)
+        rom[FUEL_LIT:FUEL_LIT + 4] = rom[PREV_FUEL:PREV_FUEL + 4]
     rom[AREA:AREA_END] = b'\xFF' * (AREA_END - AREA)
     return True
 
@@ -746,7 +808,7 @@ def hold_stats(tr, t0=0.8, t1=99.0):
     return dict(mean=m, lo=min(r), hi=max(r), peak=max(x[1] for x in tr), pops=pops, cut=100 * w.count('cut') / len(w))
 
 
-def selftest(rom, A):
+def selftest(rom, A, full=False):
     """-> ('ALL PASS', []) or ('SOME FAILED', [lines]). Run before every save."""
     fails = []
     def check(what, ok, info=''):
@@ -755,6 +817,7 @@ def selftest(rom, A):
         code, L = assemble(A); sp = AD.spark_info(A)['term_lit']
         check('hooks in place', u32(rom, u32(rom, HOOK)) == L['POP'] and u32(rom, sp) == L['RETARD']
               and bytes(rom[CODE:CODE + len(code)]) == code)
+        check('extra fuel hook in place', u32(rom, FUEL_LIT) == L['FUEL'] and u32(rom, PREV_FUEL) == FUEL_FN)
         e = Emu(rom, A)
         for k, v in DEFAULTS.items(): e.table(k, v)
         hold = lambda **kw: (e.inputs(**{**dict(rpm=2980, clutch=1, pedal=100, speed=0, ect=85), **kw}), e.fire())[1]
@@ -789,6 +852,20 @@ def selftest(rom, A):
         check('extra retard while holding', abs(on - base - DEFAULTS['RET']) < 0.01, f'{base} -> {on}')
         e.ram[S + 5 - 0xFFFF0000] = 1; check('none while cranking, whatever the RAM holds', abs(ret(250.0) - base) < 0.01)
         e.table('RET', 90.0); hold(); check('extra retard never over 30', abs(ret() - base - 30.0) < 0.01); e.table('RET', 25.0)
+        # ---- extra fuel (the ECU's own routine is stood in for by one that sets the multiplier to 1.0)
+        stub = next(a for a in range(0x1000, len(e.rom) - 4, 2) if u32(e.rom, a) == 0x000B0009)
+        e.rom[PREV_FUEL:PREV_FUEL + 4] = struct.pack('>I', stub)
+        def gm(rpm=2990.0):
+            e.inputs(rpm=rpm); e.w(GMUL, 1.0)
+            c = e.run(L['FUEL']); check('fuel hook registers', c.tr <= {0, 1, 15} and c.tf <= {0, 1}, f'{c.tr} {c.tf}')
+            return f32(e.ram, GMUL - 0xFFFF0000)
+        up(); check('no extra fuel when not holding', abs(gm() - 1.0) < 1e-6)
+        hold(); check('extra fuel while holding', abs(gm() - (1 + DEFAULTS['FUEL'] / 100)) < 1e-5, str(gm()))
+        e.ram[S + 5 - 0xFFFF0000] = 1; check('no extra fuel while cranking, whatever the RAM holds', abs(gm(250.0) - 1.0) < 1e-6)
+        hold(); e.table('FUEL', 90.0); check('extra fuel never over 25 %', abs(gm() - 1.25) < 1e-5)
+        e.table('FUEL', 0.0); check('extra fuel 0: none', abs(gm() - 1.0) < 1e-6)
+        e.table('FUEL', float('nan')); check('extra fuel unreadable: none', abs(gm() - 1.0) < 1e-6)
+        e.table('FUEL', DEFAULTS['FUEL']); up(); check('  and none once the clutch is up', abs(gm() - 1.0) < 1e-6)
         # ---- the PIDs
         st = lambda r: decode(r[r.index(PID) + 1:][:4])
         check('status', st(e.request(b'\x01\xBF'))['hz'] == 15)
@@ -801,10 +878,11 @@ def selftest(rom, A):
         check('garbage in the memory: the file\'s value', st(e.request(b'\x01\xBF'))['hz'] == 15)
         up(); check('  and a clean start', hold() in ('cut', 'spark'))
         # ---- holding the revs 
-        for hz in HZS[1:]:
+        # (at a save one launch RPM and strength per rate, a different one each time round; full: all nine per rate)
+        for n_, hz in enumerate(HZS[1:]):
             e.request(bytes([1, PID, HZ_PIDS[HZS.index(hz)]]))
-            for la in (2500.0, 3000.0, 4000.0):
-                for k in (0.35, 0.5, 0.8):
+            for la in (2500.0, 3000.0, 4000.0) if full else ((2500.0, 3000.0, 4000.0)[n_ % 3],):
+                for k in (0.35, 0.5, 0.8) if full else ((0.35, 0.5, 0.8)[(n_ // 3 + n_) % 3],):
                     s = hold_stats(simulate(e, la, 3.0, k=k, noise=8.0))
                     lim = 200 if hz < 12 or k > 0.6 else 130
                     check(f'{hz} a second at {la:g}, spark strength {k}: steady', abs(s['mean'] - la) < 25 and s['lo'] > la - lim
@@ -819,7 +897,8 @@ def selftest(rom, A):
         check('  and starts again after the clutch was up', (up(), hold())[1] != 'prev')
         c = bytearray(rom); remove(c, A)
         check('removal puts every pointer back', not installed(c, A) and u32(c, u32(rom, HOOK)) == RI.COIL
-              and u32(c, sp) == u32(rom, PREV_SPARK) and c[OB.ORIG_SUP:OB.ORIG_SUP + 8] == rom[PREV_SUP:PREV_SUP + 8])
+              and u32(c, sp) == u32(rom, PREV_SPARK) and c[OB.ORIG_SUP:OB.ORIG_SUP + 8] == rom[PREV_SUP:PREV_SUP + 8]
+              and u32(c, FUEL_LIT) == FUEL_FN)
     except Exception as ex:
         fails.append(f'FAIL  self-test raised {type(ex).__name__}: {ex}')
     return ('ALL PASS' if not fails else 'SOME FAILED'), fails
@@ -864,11 +943,12 @@ SCALINGS = ''.join(f'<scaling name="lcp_{k.lower()}" units="{u}" toexpr="x" frex
                    f'max="{LIMITS[k][1]:g}" inc="{i}" storagetype="float" endian="big"/>\n'
                    for k, u, f, i in (('HZ', 'pops a second', '%0.0f', 1), ('RET', 'deg extra retard', '%0.0f', 1),
                                       ('PED', '% pedal', '%0.0f', 5), ('TMAX', 's', '%0.1f', 0.5),
-                                      ('WIN', 'rpm below Launch RPM', '%0.0f', 50), ('CEIL', 'rpm above Launch RPM', '%0.0f', 25)))
+                                      ('WIN', 'rpm below Launch RPM', '%0.0f', 50), ('CEIL', 'rpm above Launch RPM', '%0.0f', 25),
+                                      ('FUEL', '% extra fuel', '%0.0f', 1)))
 TABLES = ''.join(f'<table level="4" type="1D" category="{CAT}" swapxy="true" name="Launch Pops - {n} (custom patch)" '
                  f'address="{TBL[k]:x}" elements="1" scaling="lcp_{k.lower()}"/>\n'
                  for k, n in (('HZ', 'Pops a Second'), ('RET', 'Extra Retard'), ('PED', 'Minimum Pedal'), ('TMAX', 'Time Limit'),
-                              ('WIN', 'Starts Below Launch RPM'), ('CEIL', 'Full Cut Above Launch RPM')))
+                              ('WIN', 'Starts Below Launch RPM'), ('CEIL', 'Full Cut Above Launch RPM'), ('FUEL', 'Extra Fuel')))
 _CORE_ST = None
 
 
@@ -984,14 +1064,15 @@ def attach(app):
     fr = app.make_section('lcpop', 'Launch pops, VW / Audi style launch control - needs the per-firing dwell cut and OBD live data',
                           app.pop_on, parent=app.sections['igncut'].sub, check_text='On').content
     for i, (k, tip) in enumerate((('HZ', '8-25 (low = machine gun, high = popcorn); also on the Live switches tab'), ('RET', '0-30'),
-                                  ('PED', '30-100'), ('TMAX', '1-10, then the plain cut until the clutch is up'))):
+                                  ('PED', '30-100'), ('TMAX', '1-10, then the plain cut until the clutch is up'),
+                                  ('FUEL', '0-25, only while holding (10 = about lambda 0.91)'))):
         ttk.Label(fr, text=NAMES[k]).grid(row=i, column=0, sticky='w', padx=4)
         ttk.Entry(fr, textvariable=app.pop_vars[k], width=7).grid(row=i, column=1, sticky='w')
         ttk.Label(fr, text=tip, style='Hint.TLabel').grid(row=i, column=2, sticky='w', padx=4)
     ttk.Label(fr, text='Holds the launch RPM steady by firing a few cylinders and skipping a few, many times a second, with late '
                        'sparks. The unburnt fuel goes off in the exhaust: hard on the catalytic converter, keep holds short. '
-                       'Not yet tested on a car.', style='Hint.TLabel', wraplength=700).grid(
-        row=4, column=0, columnspan=3, sticky='w', padx=4, pady=(2, 4))
+                       'Pops tested on the car; extra fuel not yet.', style='Hint.TLabel', wraplength=700).grid(
+        row=5, column=0, columnspan=3, sticky='w', padx=4, pady=(2, 4))
     _set_defaults, _save = app.set_defaults, app.save_patched
 
     def set_defaults(stt=None):

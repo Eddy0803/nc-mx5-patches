@@ -156,6 +156,14 @@ class Definition:
         self.categories = {}
         for t in self.tables: self.categories.setdefault(t.category or 'Other', []).append(t)
 
+    def drop_empty(self, rom):
+        """take out the tables whose flash is erased (all FF): the tables of patches this file doesn't have, and old patch
+        tables left in the definition by earlier versions. No factory table is ever erased. -> number taken out"""
+        keep = [t for t in self.tables if not all(x == 0xFF for x in rom[slice(*t.span())])]
+        n = len(self.tables) - len(keep)
+        if n: self.tables = keep; self._index()
+        return n
+
     def merge(self, path, rom=None):
         """add the patch tables from a custom-tables file (loose <scaling>/<table> lines) that this definition doesn't have
         yet (matched by address). With rom: only tables whose flash isn't erased, i.e. patches installed in that file.

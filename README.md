@@ -23,7 +23,7 @@ Extra ECU features for the 2006–2015 Mazda MX-5 (NC) manual, of the kind newer
 | | **Sport mode** | Optional: crackle only with TCS off, or after pressing the DSC button twice quickly (needs the TCS byte, found on the car with NC Patcher) |
 | **Traction control** | **Wheel-slip traction control** | Compares each rear wheel with the front on its side (the ABS unit's wheel speeds over CAN); when a rear spins more than allowed, a closed-loop PID holds the slip at the limit in stages, gentlest first (timing retard, then throttle closing, then spark cuts) and releases as soon as grip returns. Needs the ignition cut. Not yet tested on a car |
 | **OBD live data** | **Wheel speeds and patch states over OBD-II** | The ECU also answers extra OBD-II PIDs with the four wheel speeds, the clutch and brake switches, throttle added by the patches, and every patch's live state (auto-blip allowed and deceleration, rev-match gear, TC level and cuts, overrun on/armed, ignition-cut mode and cut RPM), so NC Patcher, an OpenPort's SD-card logging or any OBD app can log them with the engine running. Only adds answers |
-| **Extras, LFJ1EE only** | **Live switches, shift controller, launch pops, brap, smart flat shift, 95 / 99 octane maps, heat guard** | See [docs/extras.md](docs/extras.md). Most are not yet tested on a car |
+| **Extras, LFJ1EE only** | **Live switches, shift controller, launch pops, brap, smart flat shift, 95 / 99 octane maps, heat guard, exhaust flames (full decat only)** | See [docs/extras.md](docs/extras.md). Most are not yet tested on a car |
 
 ## Download the app
 **NC Patcher** for Windows does it all in one place, through any J2534 interface (Tactrix OpenPort 2.0, OBDX, ...), an OBDX Pro over WiFi or Bluetooth, or an ELM327 adapter:

@@ -34,6 +34,21 @@ def read_rom(path):
     return bytearray(b)
 
 
+def backup(path):
+    """before saving over a file: copy the old one into a 'backups' folder beside it, named with the date and time so
+    no earlier backup is lost. -> the backup's path, or None if there was no file"""
+    if not os.path.exists(path): return None
+    import shutil, time
+    folder = os.path.join(os.path.dirname(os.path.abspath(path)), 'backups')
+    os.makedirs(folder, exist_ok=True)
+    stem, when = os.path.basename(path), time.strftime('%Y-%m-%d %H%M%S')
+    b, n = os.path.join(folder, f'{stem}.{when}.bak'), 2
+    while os.path.exists(b):
+        b = os.path.join(folder, f'{stem}.{when}-{n}.bak'); n += 1
+    shutil.copyfile(path, b)
+    return b
+
+
 def guess_cal(rom):
     """calibration ID: one the app knows, else the LFJ1EE-style pair (same ID at X and X+0x46), else any ID-like string"""
     for A in AD.known():

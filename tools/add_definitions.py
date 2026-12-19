@@ -93,8 +93,15 @@ def read_source(only, source=SOURCE):
     src = open(source, encoding='utf-8-sig').read()
     lines = [l.strip() for l in src.splitlines()]
     cats = [c for g, cs in GROUPS.items() if only in (None, g) for c in cs]
-    tables = [l for l in lines if l.startswith('<table') and any(f'category="{c}"' in l for c in cats)]
-    used = {re.search(r'scaling="([^"]+)"', t).group(1) for t in tables}
+    tables, i = [], 0
+    while i < len(lines):                       # a table with axes spans lines up to its </table>: kept as one line
+        l = lines[i]; i += 1
+        if not l.startswith('<table'): continue
+        if not l.rstrip().endswith('/>'):
+            while i < len(lines) and not lines[i - 1].startswith('</table>'): l += ' ' + lines[i]; i += 1
+        if re.search(r'<table\b[^>]*\bcategory="([^"]*)"', l) and re.search(r'<table\b[^>]*\bcategory="([^"]*)"', l).group(1) in cats:
+            tables.append(l)
+    used = {s for t in tables for s in re.findall(r'scaling="([^"]+)"', t)}
     scalings = [l for l in lines if l.startswith('<scaling') and re.search(r'name="([^"]+)"', l).group(1) in used]
     assert tables and len(scalings) == len(used), 'source definitions incomplete'
     return scalings, tables
@@ -138,14 +145,34 @@ def add(path, cal, only, source=SOURCE):
     attr = lambda t, k: re.search(k + r'="([^"]+)"', t).group(1)
     # remove what earlier versions of these patches added and is no longer used:
     #  - retired tables (exact name and address), and this repo's current tables found at an OLD address
+    #  - a table of a patch category this source has, that the patch no longer has (renamed or dropped)
+    #  - a table at the right address but with another shape (value count, axes): taken out here, added again below
     cur_addr = {attr(t, 'name'): attr(t, 'address').lower() for t in tables}
+    active = {attr(t, 'category') for t in tables}
+    def shape(x):
+        e = ET.fromstring(x)
+        return (e.get('type'), e.get('elements'), e.get('scaling'),
+                tuple((c.get('type'), (c.get('address') or '').lower(), c.get('elements'), c.get('scaling')) for c in e.findall('table')))
+    want = {attr(t, 'name'): shape(t) for t in tables}
+    def whole(s, e, tag):
+        if tag.rstrip().endswith('/>'): return block[s:e]
+        close = block.find('</table>', e)
+        return block[s:close + len('</table>')] if close >= 0 else None
     removed = []
     for m in reversed(list(re.finditer(r'<table\b[^>]*>', block))):
         tag = m.group(0)
         n, a = re.search(r'\bname="([^"]+)"', tag), re.search(r'\baddress="([0-9a-fA-F]+)"', tag)
         if not (n and a): continue
         nm, ad = n.group(1), a.group(1).lower()
-        if not (RETIRED_TABLES.get(nm) == ad or (nm in cur_addr and cur_addr[nm] != ad)): continue
+        c = re.search(r'\bcategory="([^"]*)"', tag)
+        stale = c is not None and c.group(1) in active and nm not in cur_addr
+        if nm in want and cur_addr[nm] == ad:
+            w = whole(m.start(), m.end(), tag)
+            try: reshaped = w is not None and shape(w) != want[nm]
+            except ET.ParseError: reshaped = True
+        else:
+            reshaped = False
+        if not (RETIRED_TABLES.get(nm) == ad or (nm in cur_addr and cur_addr[nm] != ad) or stale or reshaped): continue
         s, e = m.start(), m.end()
         if not tag.rstrip().endswith('/>'):                     # <table ...> ... </table>
             close = block.find('</table>', e)

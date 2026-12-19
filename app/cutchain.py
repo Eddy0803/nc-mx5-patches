@@ -214,7 +214,11 @@ def attach_core():
 
     def patch(rom, A, *a, **kw):
         had = unchain(rom, A)
-        notes = _patch(rom, A, *a, **kw)
+        st['had'] = had                     # add-ons inside (flames' long orange) ask what will be in the file
+        try:
+            notes = _patch(rom, A, *a, **kw)
+        finally:
+            st.pop('had', None)
         want = st['want'] if st['want'] is not None else had
         if want and supported(A) and A.get('coil_lit') and _state(rom, A)['igncut']:
             try:

@@ -35,11 +35,20 @@ def cascade(keys):
 OV = core.OV
 
 
+def overrun_in(rom, A):
+    """the overrun crackle is in the file: the spark-sum site is hooked AND its literal calls the crackle's own code
+    (exhaust flames hook the same site with their own code: that is not the crackle)"""
+    site, lit = A['spark2_site'], OV.spark2_lit(A)
+    if bytes(rom[site:site + 8]) != OV.spark2_hook(A): return False
+    v = struct.unpack_from('>I', rom, lit)[0]
+    return OV.TBL_START <= v < OV.CODE_END or OV.OLD_BASE <= v < OV.OLD_BASE + 0x400
+
+
 def remove_overrun(rom, A):
     """the overrun burble out: spark2 hook, its literal and the DFCO literal back to the factory, area erased"""
     OVM = OV
     site, orig, lit = A['spark2_site'], bytes.fromhex(A['spark2_orig']), OVM.spark2_lit(A)
-    if bytes(rom[site:site + 8]) != OVM.spark2_hook(A): return False
+    if not overrun_in(rom, A): return False
     rom[site:site + 8] = orig
     rom[lit:lit + 4] = struct.pack('>I', A['spark2_term'])
     rom[A['dfco_lit']:A['dfco_lit'] + 4] = struct.pack('>I', A['dfco_routine'])
@@ -94,7 +103,7 @@ def strip(rom, A, keys, state):
             keep = set(range(RI.COIL_NEXT, RI.COIL_NEXT + 4)) | {RI.VER_ADDR}       # pointer and version, drop the tables
             for x in range(RI.TBL_START, RI.TBL_END):
                 if x not in keep: rom[x] = 0xFF
-        ov_here = bytes(rom[A['spark2_site']:A['spark2_site'] + 8]) == core.OV.spark2_hook(A)
+        ov_here = overrun_in(rom, A)                # (flames on the same site are not the crackle)
         if not ov_here:                             # the TCS button setting lives in the overrun area: nobody uses it now
             T = core.OV.TCS; rom[T['TCSA']:T['TCSV'] + 3] = b'\xFF' * (T['TCSV'] + 3 - T['TCSA'])
     if 'revmatch' in keys and state.get('revmatch') and remove_revmatch(rom, A): notes.append('rev-match removed')
@@ -204,6 +213,8 @@ def deps_ui(app):
                     w.config(state=greyed.pop(var)[1])
     for v in {p for r in rules for p in r[2]} | {'rm_untick'}:
         getattr(app, v).trace_add('write', apply)
+    if hasattr(app, 'rv_on') and hasattr(app, 'heg_on'):    # ticking rev-match brings the heat guard back (off on a clean file)
+        app.rv_on.trace_add('write', lambda *_: (not loading[0] and app.rv_on.get()) and app.heg_on.set(True))
     _load = app.load_rom
     def load_rom(*a, **kw):                                  # opening a file sets the boxes' availability again
         for w, prev in greyed.values(): w.config(state=prev)      # undo ours first; loading sets availability again
@@ -213,12 +224,16 @@ def deps_ui(app):
         except Exception:
             loading[0] = False; raise
         # the app never resets the ignition cut / rev-match boxes on open (they keep your last choice). With removal on
-        # that would take a patch out of the next file you open: make them show what this file has (a stock file keeps
-        # the usual defaults, both ticked)
+        # that would take a patch out of the next file you open: make them show what this file has. A file with no
+        # patches at all opens with every box unticked, so saving it as it is adds nothing.
         try:
-            if app.rm_untick.get() and app.rom and app.A:
+            if app.rom and app.A:
                 st = core.state(bytearray(app.rom), app.A)
-                if any(st.get(k) for k in ('igncut', 'revmatch', 'overrun', 'tc', 'rotidle', 'obdpid')):
+                if not any(st.values()):
+                    app.ig_on.set(False)
+                    if str(app.rv_chk.cget('state')) != 'disabled': app.rv_on.set(False)
+                    if hasattr(app, 'heg_on'): app.heg_on.set(False)
+                elif app.rm_untick.get() and any(st.get(k) for k in ('igncut', 'revmatch', 'overrun', 'tc', 'rotidle', 'obdpid')):
                     app.ig_on.set(bool(st.get('igncut')))
                     if str(app.rv_chk.cget('state')) != 'disabled': app.rv_on.set(bool(st.get('revmatch')))
         except Exception:

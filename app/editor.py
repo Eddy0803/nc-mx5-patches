@@ -4,7 +4,7 @@ Navigator: search, Favourites, Frequently accessed, Differs from compare, then t
 (select) and a star (favourite). Grid: drawn cells (high contrast), click / drag / Shift-click / Ctrl-click selection, then
 set, add or multiply the selection. Compare: load a second file of the same calibration; values that differ are red, and
 ticked tables can be copied across from it. Edits change the same in-memory file tab 2 patches. Only changed cells are
-written; saving over the open file keeps the old one as .bak; nothing is written to the ECU."""
+written; saving over the open file keeps the old one in a backups folder beside it; nothing is written to the ECU."""
 import json, os, re, shutil, struct, webbrowser
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -249,7 +249,9 @@ class EditorTab:
             if src: added = self.D.merge(src, self.app.rom)
         except Exception:
             added = 0
+        hidden = self.D.drop_empty(self.app.rom) if self.app.rom else 0       # only what this file has
         self.info.config(text=f'{len(self.D.tables)} tables from {os.path.basename(path)}'
+                              + (f' ({hidden} tables of patches not in this file hidden)' if hidden else '')
                               + (f' (+{added} patch tables not yet in that file: "Show the new tables in NC Flash" in tab 2 adds them for NC Flash)'
                                  if added else '')
                               + (f' ({len(self.D.bad)} skipped)' if self.D.bad else '')
@@ -760,8 +762,8 @@ class EditorTab:
         if not p: return
         n, bak = len(self.edited), ''
         try:
-            if os.path.exists(p):                                        # saving over a file: keep the old one as .bak
-                shutil.copyfile(p, p + '.bak'); bak = f'\n\nThe old version is kept as {os.path.basename(p)}.bak'
+            b = core.backup(p)                                           # saving over a file: the old one into backups
+            if b: bak = f'\n\nThe old version is kept in the backups folder:\n{os.path.basename(b)}'
             with open(p, 'wb') as f: f.write(app.rom)
         except OSError as e:
             messagebox.showerror('NC Patcher', f'Could not save:\n\n{e}'); return

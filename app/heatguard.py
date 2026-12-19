@@ -3,9 +3,9 @@ sends it unburnt into the exhaust. Not yet tested on a car.
 
 It does not guess a catalyst temperature: the factory model (FFFF7768) doesn't see skipped sparks and takes an overrun with
 crackle for a fuel cut, and it is made for the stock exhaust. It only limits how much heat-making there is in a row:
-  running    each second costs: launch pops 1, launch crackle 1, flat-shift brap 1, overrun crackle 0.5
+  running    each second costs: launch pops 1, launch crackle 1, flat-shift brap 1, overrun crackle 0.5, flames 1
   otherwise  one second comes back for every EARN seconds with the engine running and the ignition cut not cutting
-  used up    those four stop until RESUME seconds are back. The rev limiter, launch control and flat shift keep working
+  used up    those five stop until RESUME seconds are back. The rev limiter, launch control and flat shift keep working
 The weights and times are estimates, not measurements.
 
 How it stops them (it writes their own state, every task call while locked; nothing of theirs is redirected):
@@ -13,6 +13,7 @@ How it stops them (it writes their own state, every task call while locked; noth
   launch crackle   firings used in this hold = 65535
   brap             firings left = 0
   overrun crackle  disarmed, no time left
+  flames           they read the lock themselves (flames.py) and stop, as at the end of their own budget
 
 Where it hooks in: rev-match's exit literal (whatever it points to now: the shift controller or the clutch-slip code) ->
 HEAT, which goes on to there. Time comes from TCNT0 (4 MHz), as in shiftctl.
@@ -41,7 +42,8 @@ LIMITS = {'FULL': (3.0, 25.0), 'EARN': (1.0, 30.0), 'RESUME': (0.5, 10.0), 'WPOP
           'WBRAP': (0.1, 4.0), 'WLC': (0.1, 4.0)}
 NAMES = {'FULL': 'Heat-making allowed in a row (s)', 'EARN': 'Normal running to earn back 1 s (s)',
          'RESUME': 'Allowed again after earning back (s)', 'WOV': 'Overrun crackle counts as (x)'}
-PARTS = ('launch pops', 'overrun crackle', 'flat-shift brap', 'launch crackle')     # INST / running bits 0-3
+PARTS = ('launch pops', 'overrun crackle', 'flat-shift brap', 'launch crackle', 'flames')     # INST / running bits 0-4
+FL_VER, FL_VERSION, FL_S, FL_MAGIC = 0xE501C, 0x464C4D31, 0xFFFF3D00, 0x5F   # flames' version word and RAM (flames.py checks)
 S = 0xFFFF3CD0                              # +0 u8 0x48  +1 u8 locked  +2 u8 running bits  +3 u8 0xB7  +4 u32 tick  +8 f32 seconds left
 S_END = S + 0x10
 PIDS = (0x76, 0x77)
@@ -72,6 +74,22 @@ def _src():
 p_{bit}:
 '''
     b = lambda off, v: f'    mov.b @({off},r1),r0\n    cmp/eq #{v},r0\n'
+    FLAMES_ON = f'''    li r3,FL_VER
+    mov.l @r3,r0
+    li r3,FL_VERSION
+    cmp/eq r3,r0
+    bf p_4
+    mov.b @r1,r0
+    cmp/eq #{FL_MAGIC},r0
+    bf p_4
+    mov.b @(1,r1),r0
+    add #-1,r0
+    extu.b r0,r0
+    mov #2,r3
+    cmp/hs r3,r0
+    movt r0
+    tst r0,r0
+'''                                                     # flames in the file, memory good, state 1 (lift-off) or 2 (show burst)
     def stop(bit, at, body):
         return f'''    mov r5,r0
     tst #{1 << bit},r0
@@ -141,6 +159,7 @@ h_run:
 h_run2:
 {part(2, 'BRAPS', '    mov.b @(6,r1),r0' + chr(10) + '    tst r0,r0' + chr(10) + '    movt r0' + chr(10) + '    tst r0,r0' + chr(10), 'T_WBRAP')}
 {part(3, 'LCRK', b(0, 1), 'T_WLC')}
+{part(4, 'FLS', FLAMES_ON, 'C_ONE')}
     tst r6,r6
     bt h_rest
     fmul fr7,fr9
@@ -288,7 +307,7 @@ t_2:
 '''
 
 
-CONSTS = {'C_TICK': 2.5e-7, 'C_500': 500.0, 'C_99': 99.0, 'C_10': 10.0, 'C_HALF': 0.5, 'C_255': 255.0}
+CONSTS = {'C_TICK': 2.5e-7, 'C_500': 500.0, 'C_99': 99.0, 'C_10': 10.0, 'C_HALF': 0.5, 'C_255': 255.0, 'C_ONE': 1.0}
 _CACHE = {}
 
 
@@ -296,7 +315,7 @@ def assemble(A=None):
     A = A or AD.LFJ1EE
     if 'c' in _CACHE: return _CACHE['c']
     sym = dict(S=S, TCNT0=SH.TCNT0, INST=INST, OLD_CS=OLD_CS, PREV_SUP=PREV_SUP, PREV_DATA=PREV_DATA, POPS=LP.S, OVER=OV.RAM_STATE,
-               BRAPS=FX.RAM, LCRK=FX.RAM_LC, LATCH=IG.RAM_LATCH, **{'T_' + k: a for k, a in TBL.items()})
+               BRAPS=FX.RAM, LCRK=FX.RAM_LC, FLS=FL_S, FL_VER=FL_VER, FL_VERSION=FL_VERSION, LATCH=IG.RAM_LATCH, **{'T_' + k: a for k, a in TBL.items()})
     consts = ''.join(f'{k}:\n    .long {u32(struct.pack(">f", v), 0):#x}\n' for k, v in CONSTS.items())
     code, L = sh2text.assemble(LP._fpu(_src()) + '\n' + consts, CODE, sym)
     assert CODE + len(code) <= AREA_END, f'heat guard code ends 0x{CODE + len(code):05X}'
@@ -318,10 +337,11 @@ def read_tables(rom):
 
 
 def parts_in(rom, A):
-    """which of the four are in this file (bits as in PARTS)"""
+    """which of the five are in this file (bits as in PARTS)"""
     on = lambda a: f32(rom, a) > 0                                          # an erased table is not a number: False
     return (1 if LP.installed(rom, A) else 0) | (2 if rom[OV.CODE] != 0xFF else 0) | \
-           (4 if FX.installed(rom, A) and on(FX.TBL['BEN']) else 0) | (8 if FX.installed(rom, A) and on(FX.TBL['LCEN']) else 0)
+           (4 if FX.installed(rom, A) and on(FX.TBL['BEN']) else 0) | (8 if FX.installed(rom, A) and on(FX.TBL['LCEN']) else 0) | \
+           (16 if len(rom) > FL_VER + 4 and u32(rom, FL_VER) == FL_VERSION else 0)
 
 
 def _exit_lit(A):
@@ -403,7 +423,7 @@ class Emu(SH.Emu):
         return None if pc == prev else self.get(self.BUF, c.r[0])
 
 
-def selftest(rom, A):
+def selftest(rom, A, full=False):
     """-> ('ALL PASS', []) or ('SOME FAILED', [lines]). Run before every save."""
     fails = []
     def check(what, ok, info=''):
@@ -422,12 +442,16 @@ def selftest(rom, A):
             e.f(S + 8, 0.3); e.secs(1.0, i)
             check('  used up: locked and stopped', e.locked and e.stopped(i), f'{e.left}')
             e.part(i, False)
-            t = 0
-            while e.locked and t < 40: e.secs(0.5); t += 0.5
-            check('  allowed again after 15 s', near(t, 15.0, 1.1), f'{t}')
+            if full or i == 0:                     # (at a save: the wait for the first part; they share the code)
+                t = 0
+                while e.locked and t < 40: e.secs(0.5); t += 0.5
+                check('  allowed again after 15 s', near(t, 15.0, 1.1), f'{t}')
+            else:
+                e.secs(15.5)
+                check('  allowed again after 15 s', not e.locked)
             e.put(LP.S + 12, 0, 0, 0, 0); e.part(i, True); e.secs(0.1); check('  and really left alone then', not e.stopped(i) and not e.locked)
         e = Emu(rom, A); e.secs(0.1); e.f(S + 8, 5.0); e.secs(10.0); check('1 s back per 5 s', near(e.left, 7.0), f'{e.left:.2f}')
-        e.secs(60.0); check('never over full', near(e.left, 10.0, 0.01))
+        e.secs(60.0 if full else 20.0); check('never over full', near(e.left, 10.0, 0.01))     # (full again after 15 s)
         e.f(S + 8, 5.0); e.secs(5.0, rpm=0.0); check('engine off: nothing comes back', near(e.left, 5.0, 0.01))
         e.secs(5.0, 0, rpm=0.0); check('  and a stale running byte costs nothing', near(e.left, 5.0, 0.01))
         e.part(0, False); e.put(IG.RAM_LATCH, 1); e.secs(5.0); check('limiter cutting: nothing comes back', near(e.left, 5.0, 0.01)); e.put(IG.RAM_LATCH, 0)
@@ -471,7 +495,7 @@ def read_status(request_fn, lock=None):
 def status_text(s, err=None):
     if err: return f'Error: {err}'
     if not s: return 'Not in this file'
-    if s['locked']: return f'USED UP ({s["left"]:.1f} s back so far): pops, crackle and brap wait. Drive normally to cool the exhaust.'
+    if s['locked']: return f'USED UP ({s["left"]:.1f} s back so far): pops, crackle, brap and flames wait. Drive normally to cool the exhaust.'
     return f'{s["left"]:.1f} of {s["full"]:g} s left' + (f' - running: {", ".join(s["running"])}' if s['running'] else '')
 
 
@@ -574,7 +598,7 @@ def check_form(d):
     return out
 
 
-HINT = ('Launch pops, brap and launch crackle count in full. Used up = they stop until some is earned back; the rev limiter, launch control '
+HINT = ('Launch pops, brap, launch crackle and flames count in full. Used up = they stop until some is earned back; the rev limiter, launch control '
         'and flat shift keep working. These are estimates, not a measured catalyst temperature. Not yet tested on a car.')
 
 
@@ -609,7 +633,7 @@ def attach(app):
     if not hasattr(app, 'make_section') or 'revmatch' not in app.sections: return
     app.heg_on = tk.BooleanVar(value=True)
     app.heg_vars = {k: tk.StringVar(value=f'{DEFAULTS[k]:g}') for k in NAMES}
-    fr = app.make_section('heatguard', 'Heat guard: limits pops, crackle and brap in a row - needs rev-match',
+    fr = app.make_section('heatguard', 'Heat guard: limits pops, crackle, brap and flames in a row - needs rev-match',
                           app.heg_on, check_text='On').content
     for i, (k, n) in enumerate(NAMES.items()):
         ttk.Label(fr, text=n).grid(row=i, column=0, sticky='w', padx=4)

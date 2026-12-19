@@ -37,13 +37,14 @@ import logger                     # noqa: E402  OBD live data helpers, OpenPort 
 import dashboard                  # noqa: E402  tab 4: datalog (channels, gauges, histograms, charts)
 import elm327, obdxwin            # noqa: E402  ELM327 adapters, OBDX over WiFi / Bluetooth
 import patchrm, fsplus, vdyno, lcpop, shiftctl, heatguard, cutchain, livesw, multimap          # noqa: E402  add-on features
+import flames                     # noqa: E402  exhaust flames (full decat)
 try:
     import dragdrop               # noqa: E402
 except Exception:                 # non-Windows or no comctl32: browsing still works
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '1.2.1 beta'
+VERSION = '1.2.2 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -268,7 +269,7 @@ def autowrap(label, container, margin=16):
 
 
 # the sections of features made for LFJ1EE only
-ADDON_SECTIONS = ('fsx_brap', 'fsx_smart', 'lcpop', 'shiftctl', 'heatguard', 'livesw', 'multimap')
+ADDON_SECTIONS = ('fsx_brap', 'fsx_smart', 'lcpop', 'shiftctl', 'flames', 'heatguard', 'livesw', 'multimap')
 
 
 class Section(ttk.Frame):
@@ -288,10 +289,16 @@ class Section(ttk.Frame):
             self.chk = ttk.Checkbutton(hdr, text=check_text, variable=var, state=check_state)
             self.chk.pack(side='right', padx=px(4))
         self.body = ttk.Frame(self)
+        self.what = ttk.Label(self.body, text='', style='Hint.TLabel', wraplength=px(860), justify='left')   # what it does
         self.content = ttk.Frame(self.body); self.content.pack(fill='x')
         self.sub = ttk.Frame(self.body); self.sub.pack(fill='x', padx=(px(18), px(2)), pady=(0, px(4)))
         self.is_open = bool((core.settings().get('sections') or {}).get(key, False))
         self._show()
+
+    def set_what(self, text):
+        self.what.config(text=text)
+        if text and not self.what.winfo_manager(): self.what.pack(fill='x', padx=px(4), pady=(px(2), px(4)), before=self.content)
+        elif not text: self.what.pack_forget()
 
     def _show(self):
         self.arrow.config(text='\u25be' if self.is_open else '\u25b8')
@@ -859,7 +866,7 @@ class App(tk.Tk):
                         ('' if A.get('verified_on_car') else '  (ported - not yet proven on a car)'))
         inst = [n for n, k in (('ignition cut', 'igncut'), ('rev-match', 'revmatch'), ('overrun', 'overrun'),
                                ('rotational idle', 'rotidle'), ('traction control', 'tc'), ('OBD live data', 'obdpid'), ('flat-shift extras', 'fsx'),
-                               ('launch pops', 'lcpop'), ('shift controller', 'shiftctl'), ('heat guard', 'heatguard'),
+                               ('launch pops', 'lcpop'), ('shift controller', 'shiftctl'), ('flames', 'flames'), ('heat guard', 'heatguard'),
                                ('live switches', 'livesw'), ('95 / 99 octane maps', 'multimap')) if st.get(k)]
         self.info1.config(text=('Already installed: ' + ', '.join(inst) + ' - current settings loaded below.') if inst
                           else 'No patches installed yet (a stock or tuned ROM).')
@@ -985,6 +992,7 @@ class App(tk.Tk):
             messagebox.showerror(APP, f'Could not patch this file:\n\n{e}'); return
         st = core.state(rom, A)
         asked = (('Brap / smart flat shift', st.get('fsx'), self.fsx_ben.get() or self.fsx_smen.get()), ('Launch pops', st.get('lcpop'), self.pop_on.get()),
+                 ('Flames', st.get('flames'), self.fl_on.get()),
                  ('Live switches', st.get('livesw'), self.lsw_on.get()), ('95 / 99 octane maps', st.get('multimap'), self.mm_on.get()))
         left = [n for n, have, want in asked if want and not have]
         if left and not messagebox.askokcancel(APP, 'Not added to the file: ' + ', '.join(left) + '.\n\n' +
@@ -1023,9 +1031,9 @@ class App(tk.Tk):
                                          initialdir=os.path.dirname(self.rom_path), defaultextension='.bin', filetypes=[('ECU files', '*.bin')])
         if not p: self.progress(None, 'Not saved'); return
         over = os.path.abspath(p) == os.path.abspath(self.rom_path)
-        if over and os.path.exists(p):                                   # saving over the open file: keep the old one as .bak
-            import shutil; shutil.copyfile(p, p + '.bak')
-            self.log_to(self.log1, f'Old version kept as {p}.bak')
+        if over and os.path.exists(p):                                   # saving over the open file: the old one into backups
+            b = core.backup(p)
+            self.log_to(self.log1, f'Old version kept as {b}')
         open(p, 'wb').write(rom); self.saved_paths.append(p); self.current_file = p
         self.log_to(self.log1, f'Saved {p}'); self.progress(1.0, f'Saved {os.path.basename(p)}')
         self.load_rom(p)        # the patched file is now the open one: a table edit saved later keeps the patches
@@ -1169,24 +1177,51 @@ class App(tk.Tk):
 
     def attach_addons(self):
         """the features that live in their own modules. Order matters: each wraps core.patch, the last one outermost"""
+        nb = self.nb
         obdxwin.install(self); elm327.install(self)            # more adapters in the interface list
         patchrm.attach(self)                                   # remove unticked patches (first: innermost)
         fsplus.attach(self)                                    # brap, smart flat shift
         vdyno.attach(self)                                     # virtual dyno from a log
         lcpop.attach(self)                                     # launch pops (before cutchain)
         shiftctl.attach(self)                                  # upshift hold, autoblip, anti-stall
+        flames.attach(self)                                    # exhaust flames (after shiftctl, before heatguard)
         heatguard.attach(self)
         cutchain.attach(self)                                  # per-firing dwell cut (before livesw)
         self.cut_rb['chain'].grid()
         if core.settings().get('cut_method', 'chain') == 'chain': self.cut_method.set('chain')
         livesw.attach(self)                                    # live switches (after every patch above)
         lcpop.attach_live(self); heatguard.attach_live(self)
+        flames.attach_live(self)
         multimap.attach(self)                                  # 95 / 99 octane maps (outside livesw)
+        self.patch_notes()                                     # what each patch does; patches that can't go together
         w = min(px(1300), int(self.winfo_screenwidth() * 0.95))        # more tabs: keep the buttons at the top right clear of them
         self.geometry(f'{w}x{min(px(800), int(self.winfo_screenheight() * 0.9))}')
         self.addon_order = {}                                  # section -> its place among its neighbours
         for k in ADDON_SECTIONS:
             if k in self.sections: self.addon_order.setdefault(self.sections[k].master, [(w, w.pack_info()) for w in self.sections[k].master.pack_slaves()])
+
+    def patch_notes(self):
+        """a line on what each patch does at the top of its folder, and the patches that can't both be in one file:
+        ticking one unticks the other (with a note when you ticked it yourself)"""
+        import descriptions as D
+        have = set(self.sections)
+        for k, sec in self.sections.items(): sec.set_what(D.what(k, have))
+        self._ticked = None
+        for (ka, va), (kb, vb), why in D.CONFLICTS:
+            if not (ka in have and kb in have and hasattr(self, va) and hasattr(self, vb)): continue
+            for (kx, vx), (ky, vy) in (((ka, va), (kb, vb)), ((kb, vb), (ka, va))):
+                x, y = getattr(self, vx), getattr(self, vy)
+                def changed(*_, x=x, y=y, kx=kx, ky=ky, why=why):
+                    if not (x.get() and y.get()): return
+                    y.set(False)
+                    if self._ticked == kx:
+                        messagebox.showinfo(APP, f'{D.TITLES[ky][:1].upper() + D.TITLES[ky][1:]} is now unticked: it can\'t be used together '
+                                                 f'with {D.TITLES[kx]} ({why}).')
+                x.trace_add('write', changed)
+                chk = self.sections[kx].chk
+                if chk is not None:
+                    chk.bind('<Button-1>', lambda e, kx=kx: setattr(self, '_ticked', kx), add='+')
+                    chk.bind('<ButtonRelease-1>', lambda e: self.after_idle(lambda: setattr(self, '_ticked', None)), add='+')
 
     def addons_for(self, A):
         """show the add-ons' sections only for the calibration they are made for (no file open: all of them)"""

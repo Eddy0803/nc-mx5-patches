@@ -91,3 +91,56 @@ def auto(t):
 
 def for_table(t, notes):
     return notes.get(t.name) or PATCH.get(t.name) or auto(t)
+
+
+# What each patch does, shown at the top of its folder on the patch tab (PC) and its card (phone). Keyed by section key.
+# Add-ons not in the public build add their own text to EXTRA when they load.
+SECTIONS = {
+    'igncut': 'Rev limiter that cuts the spark instead of the fuel, so it holds the revs crisply. The same cut gives launch '
+              'control (clutch down, car stopped) and flat-foot shift (clutch down, moving, foot flat), and can lower the '
+              'limit when the engine runs hot.',
+    'revmatch': 'Clutch and brake on a downshift: the ECU blips the throttle to the revs the next gear down needs. Clutch '
+                'without the brake on an upshift: it holds the revs for the next gear up. Anti-stall adds a little throttle '
+                'if the revs dip at low speed.',
+    'overrun': 'Crackle on lift-off: for a few seconds after you lift off, it keeps a little fuel going and makes the spark '
+               'late, so it pops in the exhaust. Made for cars with a catalytic converter: keep bursts short.',
+    'rotidle': 'Withdrawn: it did not work on the car. Saving takes it out of the file.',
+    'tc': 'Traction control: when a rear wheel spins faster than the front, it pulls timing, then closes the throttle, '
+          'and only then drops some sparks. Never a full cut.',
+    'obd': 'Adds extra live values the datalogger can read while you drive: wheel speeds, the clutch and brake switches, '
+           'throttle added by the patches, and what each patch is doing.',
+    'fsx_launch': 'Old launch-control sound: on launch control it skips one spark in a few, for an anti-lag crackle. '
+                  'Launch pops does this better.',
+    'fsx_brap': 'DSG-style "brap" on each flat-foot shift: the cut crackles as you change gear with your foot down.',
+    'fsx_smart': 'Smart flat-foot shift: cuts at the revs the next gear needs, so the revs match when the clutch comes up.',
+    'lcpop': 'VW / Audi style launch control: holds the launch revs steady by firing a few cylinders and skipping a few, '
+             'many times a second, with late sparks. The unburnt fuel pops in the exhaust.',
+    'livesw': 'Turn patches on and off, and change some settings, from the Live tab of the apps while the car runs, with no '
+              'reflash.',
+    'multimap': 'Two sets of fuel and timing maps in the file, for 95 and 99 octane fuel. Pick one from the Live tab.',
+    'shiftctl': 'One engine-speed controller for upshift hold, autoblip and anti-stall, in place of rev-match\'s own three: '
+                'smoother blips and holds.',
+    'heatguard': 'A shared time limit for pops, crackle, brap and flames: after 10 s in a row it stops them until the exhaust has '
+                 'had a rest. The rev limiter, launch control and flat shift keep working.',
+    'flames': 'Flames out of the exhaust for cars with NO catalytic converter: on lift-off, and standing still with the '
+              'Show button. Clean blue or long orange. Standing flames need rev-match (it brings the shift controller).',
+}
+EXTRA = {}
+
+# Patches that can't both be in one file: (section key, app variable) twice, and why. Ticking one unticks the other.
+CONFLICTS = [
+    (('lcpop', 'pop_on'), ('fsx_launch', 'fsx_lcen'), 'both run on launch control: launch pops replaces the old launch crackle'),
+    (('flames', 'fl_on'), ('overrun', 'ov_on'), 'both work on lift-off and use the same places in the ECU'),
+]
+TITLES = {'lcpop': 'launch pops', 'fsx_launch': 'launch crackle', 'flames': 'flames', 'overrun': 'overrun crackle'}
+
+
+def what(key, have=None):
+    """what the patch does, plus which patch it can't be used with (only patches in `have`, if given)"""
+    text = EXTRA.get(key) or SECTIONS.get(key) or ''
+    for (a, _), (b, _), why in CONFLICTS:
+        if key in (a, b):
+            other = b if key == a else a
+            if have is not None and other not in have: continue
+            text += f' Can\'t be used together with {TITLES[other]} ({why}).'
+    return text.strip()

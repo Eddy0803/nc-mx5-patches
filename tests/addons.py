@@ -13,9 +13,10 @@ REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 sys.path.insert(0, os.path.join(REPO, 'app'))
 import core                                                    # noqa: E402
 PLAIN = core.patch
-import patchrm, fsplus, lcpop, shiftctl, heatguard, cutchain, livesw, multimap      # noqa: E402
-MODS = (patchrm, fsplus, lcpop, shiftctl, heatguard, cutchain, livesw, multimap)
+import patchrm, fsplus, lcpop, shiftctl, heatguard, flames, cutchain, livesw, multimap      # noqa: E402
+MODS = (patchrm, fsplus, lcpop, shiftctl, flames, heatguard, cutchain, livesw, multimap)
 ST = {m: m.attach_core() for m in MODS}                        # the order the app uses
+FLM = flames
 fails = []
 
 
@@ -24,14 +25,18 @@ def check(name, ok, info=''):
     if not ok: fails.append(name)
 
 
-def build(rom, A, fs=None, pops=False, shift=False, heat=False, chain=False, live=False, maps=False, cut='coil', patches=True):
+def build(rom, A, fs=None, pops=False, shift=False, heat=False, chain=False, live=False, maps=False, cut='coil', patches=True,
+          flames=False, crackle=None):
+    """flames: False / a dict of settings; crackle: the overrun crackle asked for (None: when flames aren't)"""
     want = {fsplus: fs or dict(fsplus.DEFAULTS, BEN=0.0, SMEN=0.0, LCEN=0.0), lcpop: dict(lcpop.DEFAULTS) if pops else False, shiftctl: dict(shiftctl.DEFAULTS) if shift else False,
-            heatguard: dict(heatguard.DEFAULTS) if heat else False, cutchain: chain, livesw: {} if live else False, multimap: maps}
+            heatguard: dict(heatguard.DEFAULTS) if heat else False, cutchain: chain, livesw: {} if live else False, multimap: maps,
+            FLM: flames}
     r = bytearray(rom)
     for m, w in want.items(): ST[m]['want'] = w
     try:
         ig = {'LAUNCH': 4000.0, 'FS': 6500.0}
-        n = core.patch(r, A, *((ig, {'EN': 1.0, 'UPEN': 1.0, 'ASEN': 1.0}, {'EN': 1.0}) if patches else (None,) * 3), obd=True if patches else None, cut=cut)
+        ov = {'EN': 1.0} if (crackle if crackle is not None else flames is False) else None
+        n = core.patch(r, A, *((ig, {'EN': 1.0, 'UPEN': 1.0, 'ASEN': 1.0}, ov) if patches else (None,) * 3), obd=True if patches else None, cut=cut)
     finally:
         for m in want: ST[m]['want'] = None
     return r, n
@@ -41,13 +46,20 @@ def emulate(name, r, A, cut):
     s = core.state(r, A)
     if cut == 'dwell': A = core.dwell_addrs(A)                 # as the app tests such a file
     which = [t for k, t in (('igncut', 'igncut_emu.py'), ('revmatch', 'revemu.py'), ('overrun', 'overrun_emu.py'), ('tc', 'tc_emu.py'), ('obdpid', 'obdpid_emu.py')) if s.get(k)]
-    for t, v in core.emulate(bytes(r), A, which).items():
+    res = core.emulate(bytes(r), A, which)
+    if s.get('flames'): check(f'{name}: flames\' self-test runs on the file', 'flames' in res, sorted(res))
+    for t, v in res.items():
         line, bad = v if isinstance(v, tuple) else (v, [])
         check(f'{name}: {t}', line == 'ALL PASS' and not bad, list(bad)[:3] if line != 'ALL PASS' else '')
 
 
 FS = dict(fsplus.DEFAULTS, BEN=1.0, SMEN=1.0)
+FLB = dict(flames.DEFAULTS, DECAT=1.0)                         # clean blue (show mode asked for: no shift controller here)
+FLO = dict(flames.DEFAULTS, DECAT=1.0, STYLE=1.0, SHEN=1.0)    # long orange with standing flames
 COMBOS = {
+    'flames, clean blue': (dict(flames=FLB), ('flames',)),
+    'flames, long orange + launch pops + shift controller + heat guard': (dict(chain=True, pops=True, shift=True, heat=True, flames=FLO),
+                                                                          ('cutchain', 'lcpop', 'shiftctl', 'heatguard', 'flames')),
     'shift controller': (dict(shift=True), ('shiftctl',)),
     'shift controller, dwell cut': (dict(shift=True, heat=True, cut='dwell'), ('shiftctl', 'heatguard')),
     'per-firing cut': (dict(chain=True), ('cutchain',)),
@@ -56,13 +68,17 @@ COMBOS = {
     'live switches': (dict(chain=True, live=True), ('cutchain', 'livesw')),
     'everything': (dict(fs=FS, pops=True, shift=True, heat=True, chain=True, live=True, maps=True),
                    ('fsx', 'lcpop', 'shiftctl', 'heatguard', 'cutchain', 'livesw', 'multimap'))}
-KEYS = ('fsx', 'lcpop', 'shiftctl', 'heatguard', 'cutchain', 'livesw', 'multimap')
+KEYS = ('fsx', 'lcpop', 'shiftctl', 'heatguard', 'cutchain', 'livesw', 'multimap', 'flames')
 
 
 def lfj1ee(rom, A):
     t0 = time.time()
     base, _ = build(rom, A)
     check('no add-on asked for: none in the file', not any(core.state(base, A).get(k) for k in KEYS))
+    for name, r in (('the file as it came', rom), ('no add-ons', base)):
+        line, bad = flames.selftest(r, A)
+        check(f'flames self-test, {name}', line == 'ALL PASS' and not bad, bad[:3] if bad else '')
+    flames_swap(rom, A)
     for name, (kw, want) in COMBOS.items():
         r, notes = build(rom, A, **kw); s = core.state(r, A)
         check(f'{name}: added, and nothing else', {k for k in KEYS if s.get(k)} == set(want), {k for k in KEYS if s.get(k)} ^ set(want) or '')
@@ -71,14 +87,94 @@ def lfj1ee(rom, A):
         out, _ = build(r, A, cut=kw.get('cut', 'coil')); plain, _ = build(rom, A, cut=kw.get('cut', 'coil'))
         check(f'{name}: taken out, the file without add-ons is back', out == plain, [hex(i) for i in range(len(out)) if out[i] != plain[i]][:4])
         emulate(name, r, A, kw.get('cut'))
+        if (kw.get('chain') or kw.get('shift')) and not kw.get('flames'):    # flames in front of the cut chain (and launch pops),
+            line, bad = flames.selftest(r, A)                   # standing flames through the shift controller
+            check(f'{name}: flames self-test', line == 'ALL PASS' and not bad, bad[:3] if bad else '')
+        if name == 'shift controller':                          # its own self-test with flames' show mode in the file
+            f = bytearray(r)
+            if flames.overrun_in(f, A): patchrm.remove_overrun(f, A)
+            flames.install(f, A, dict(flames.DEFAULTS, DECAT=1.0, SHEN=1.0))
+            line, bad = shiftctl.selftest(f, A)
+            check(f'{name}: shift controller self-test with flames in the file', line == 'ALL PASS' and not bad, bad[:3] if bad else '')
     print(f'      {time.time() - t0:.0f} s')
+
+
+def u32(b, a): return int.from_bytes(b[a:a + 4], 'big')
+
+
+def flames_swap(rom, A):
+    """the overrun crackle and flames: one or the other in a file, swapped by saving"""
+    OV = core.OV
+    N = lambda n: [x.encode('ascii', 'backslashreplace').decode() for x in n]     # (core's notes have arrows: any console)
+    ov, _ = build(rom, A)
+    check('flames swap: a file with the overrun crackle', core.state(ov, A)['overrun'] and core.state(ov, A).get('flames') is None)
+    fl, n = build(ov, A, flames=FLB); s = core.state(fl, A)
+    check('flames swap: saved with flames: flames in, the crackle out', flames.installed(fl, A) and not s['overrun']
+          and isinstance(s.get('flames'), dict) and s['flames']['DECAT'] == 1.0, N(n))
+    check('  the crackle\'s area erased', all(b == 0xFF for b in fl[OV.TBL_START:OV.CODE_END]))
+    check('  says so', any('overrun crackle' in x and 'removed' in x for x in n), N(n))
+    check('  standing flames without the shift controller: saved off, says why', s['flames']['SHEN'] == 0.0
+          and 'Standing flames left off: they need rev-match and the shift controller' in n, N(n))
+    check('  patchrm: the overrun is not there, its removal leaves flames alone', not patchrm.overrun_in(fl, A)
+          and not patchrm.remove_overrun(bytearray(fl), A))
+    d = bytearray(fl); patchrm.strip(d, A, {'overrun', 'rotidle'}, dict(core.state(d, A), overrun=True, rotidle=True))
+    check('  patchrm.strip with "overrun" asked: flames left alone', d == fl, [hex(i) for i in range(len(d)) if d[i] != fl[i]][:4])
+    emulate('flames swap', fl, A, 'coil')
+    again, _ = build(fl, A, flames=FLB); check('flames swap: saving again changes nothing', again == fl)
+    keep = bytearray(fl); core.patch(keep, A, cut=None); check('flames swap: kept when not asked about', keep == fl)
+    # flames asked for but refused: the crackle and the rest of the file exactly as a save without flames
+    keep_ov, _ = build(ov, A, crackle=False)
+    for what, kw in (('decat not ticked', dict(flames={})), ('long orange without the per-firing cut', dict(flames=dict(FLB, STYLE=1.0)))):
+        r, n = build(ov, A, **kw)
+        check(f'flames refused ({what}): the crackle kept, the file as a save without flames', r == keep_ov
+              and core.state(r, A)['overrun'] and not flames.installed(r, A), [hex(i) for i in range(len(r)) if r[i] != keep_ov[i]][:4])
+        check('  says why', any(x.startswith('flames not added') and 'crackle kept' in x for x in n), N(n))
+    e = flames.Emu(fl, A); r = e.request(bytes([1, 0x7A, 0x7B, 0x7C])); p = flames.parse(r)
+    check('flames swap: PIDs 7A-7C answer', sorted(p) == [0x7A, 0x7B, 0x7C] and [len(p[k]) for k in sorted(p)] == [2, 2, 1]
+          and r == b'\x41' + b''.join(bytes([k]) + p[k] for k in (0x7A, 0x7B, 0x7C)), r.hex(' '))
+    nei, n = build(fl, A, flames=False, crackle=False); s = core.state(nei, A)
+    check('flames out, the crackle not asked: neither', not flames.installed(nei, A) and not s['overrun'] and s.get('flames') is None, N(n))
+    check('  the DFCO and spark literals hold the factory values', u32(nei, A['dfco_lit']) == A['dfco_routine'] == 0x45940
+          and u32(nei, OV.spark2_lit(A)) == A['spark2_term'] and bytes(nei[A['spark2_site']:A['spark2_site'] + 8])
+          == bytes.fromhex(A['spark2_orig']), f"{u32(nei, A['dfco_lit']):X} {u32(nei, OV.spark2_lit(A)):X}")
+    plain, _ = build(rom, A, crackle=False)
+    check('  the file without either is back', nei == plain, [hex(i) for i in range(len(nei)) if nei[i] != plain[i]][:4])
+    back, _ = build(fl, A); check('flames out, the crackle asked for: the crackle is back', back == ov and core.state(back, A)['overrun'])
+    for name, src in (('a file with the crackle', ov), ('a file with flames', fl)):
+        r = bytearray(src); ST[FLM]['want'] = FLB
+        try: core.patch(r, A, overrun={'EN': 1.0}); check(f'flames and the crackle both asked ({name}): refused', False)
+        except ValueError as ex: check(f'flames and the crackle both asked ({name}): refused, says why',
+                                       str(ex) == "Flames and the overrun crackle can't be used together", str(ex))
+        finally: ST[FLM]['want'] = None
+        check('  the file is not changed', r == src)
+    # launch pops taken out on their own (not through NC Patcher's order) with flames in front of them: flames go too,
+    # so nothing calls erased flash. (The per-firing cut taken out around it, as NC Patcher does: launch pops' own
+    # removal with the cut still chained leaves the cut's pool pointing at them, with or without flames.)
+    for what, kw in (('clean blue', dict(pops=True, flames=FLB)), ('long orange, per-firing cut', dict(chain=True, pops=True, flames=dict(FLB, STYLE=1.0)))):
+        both, _ = build(rom, A, **kw); d = bytearray(both); cutchain.unchain(d, A)
+        hooked = flames.installed(d, A) and any(lcpop.AREA <= u32(d, a) < lcpop.AREA_END for a in (flames.PREV_FUEL, flames.PREV_CHAIN, flames.PREV_SUP))
+        lcpop.remove(d, A)
+        stray = [hex(a) for a in range(0, len(d), 4) if (lcpop.AREA <= u32(d, a) < lcpop.AREA_END or flames.AREA <= u32(d, a) < flames.AREA_END)
+                 and u32(rom, a) != u32(d, a) and not (lcpop.AREA <= a < lcpop.AREA_END or flames.AREA <= a < flames.AREA_END)]
+        check(f'launch pops removed with flames ({what}) in front: flames out first, nothing points into either area', hooked
+              and not lcpop.installed(d, A) and not flames.installed(d, A) and not stray and u32(d, A['dfco_lit']) == A['dfco_routine'], stray[:4])
+    # NC Flash: the tables, under their own category
+    import tempfile
+    keep_data = core.DATA
+    with tempfile.TemporaryDirectory() as t:
+        core.DATA = t
+        try: x = open(core.defs_source(A), encoding='utf-8').read()
+        finally: core.DATA = keep_data
+    check('flames tables in the NC Flash definitions, category "Exhaust - Flames"', all(
+        f'address="{a:x}"' in x for a in flames.TBL.values()) and x.count('category="Exhaust - Flames"') == len(flames.TBL)
+        and 'Exhaust - Heat Guard' in x and 'Launch Pops' in x)
 
 
 def other(name, rom, A):
     want = dict(igncut={'FS': 5500.0}, revmatch={'EN': 1.0} if core.rev_available(A) else None, overrun={} if core.overrun_available(A) else None,
                 obd=core.obdpid_available(rom, A), cut='dwell')
     a = bytearray(rom); PLAIN(a, A, **want)
-    for m, w in ((fsplus, FS), (lcpop, {}), (shiftctl, {}), (heatguard, {}), (cutchain, True), (livesw, {})): ST[m]['want'] = w
+    for m, w in ((fsplus, FS), (lcpop, {}), (shiftctl, {}), (heatguard, {}), (cutchain, True), (livesw, {}), (flames, FLB)): ST[m]['want'] = w
     try: b = bytearray(rom); core.patch(b, A, **want)
     finally:
         for m in ST: ST[m]['want'] = None if 'want' in ST[m] else None
@@ -87,10 +183,24 @@ def other(name, rom, A):
 
 
 def areas():
-    A = [(m.__name__, m.AREA, m.AREA_END) for m in (fsplus, lcpop, shiftctl, heatguard, livesw, multimap)] + [('99 set', multimap.ALT, multimap.ALT_END), ('cutchain', 0xFB400, 0xFB480)] + \
+    A = [(m.__name__, m.AREA, m.AREA_END) for m in (fsplus, lcpop, shiftctl, heatguard, flames, livesw, multimap)] + [('99 set', multimap.ALT, multimap.ALT_END), ('cutchain', 0xFB400, 0xFB480), ('flat-foot upshift', shiftctl.FT_AREA, shiftctl.FT_END)] + \
         [(k, *v) for k, v in core.RV.LY.FLASH.items()]
     A.sort(key=lambda x: x[1]); bad = [(x, y) for x, y in zip(A, A[1:]) if x[2] > y[1] and not (x[0] in core.RV.LY.FLASH and y[0] in core.RV.LY.FLASH)]
     check('flash areas do not overlap', not bad, bad or '')
+
+
+def free_ids():
+    """flames' PIDs and keep-alive RAM: no other add-on here uses them"""
+    used = set(shiftctl.PIDS) | set(heatguard.PIDS) | set(lcpop.HZ_PIDS) | {lcpop.PID, livesw.PID_OV, livesw.PID_ARM, livesw.PID_STATUS,
+            livesw.cmd_ov(0), livesw.cmd_ov(1)} | {livesw.cmd_switch(n, o) for n in livesw.NAMES for o in (0, 1)} | \
+        {livesw.cmd_lc_rpm(r) for r in livesw.LC_RPMS} | {livesw.cmd_ri_rpm(r) for r in livesw.RI_RPMS} | {livesw.cmd_chop(i) for i in range(1, 6)} | \
+        {livesw.cmd_ov_dur(d) for d in livesw.OV_DURS} | {livesw.cmd_ov_str(p) for p in livesw.OV_STRS} | \
+        {multimap.PID_ARM, multimap.PID_95, multimap.PID_99, multimap.PID_STATUS} | {p for lo, hi in lcpop.OB.RANGES for p in range(lo, hi + 1)}
+    check('flames PIDs are free', not set(flames.PIDS) & used, sorted(hex(p) for p in set(flames.PIDS) & used) or '')
+    ram = [('livesw', livesw.K, livesw.K + 0x40), ('multimap', multimap.REQ, multimap.ACT + 8), ('lcpop', lcpop.S, lcpop.S + 0x20),
+           ('shiftctl', shiftctl.S, shiftctl.S_END), ('heatguard', heatguard.S, heatguard.S_END)]
+    bad = [n for n, lo, hi in ram if lo < flames.S_END and flames.S < hi]
+    check('flames RAM is not another add-on\'s', not bad, bad or '')
 
 
 class FakeElm:
@@ -133,7 +243,7 @@ def elm():
 
 if __name__ == '__main__':
     if len(sys.argv) < 2: sys.exit(__doc__)
-    areas()
+    areas(); free_ids()
     if os.name == 'nt': elm()
     for p in sys.argv[1:]:
         rom = core.read_rom(p); cal, A = core.guess_cal(rom); A, _ = core.with_switches(A)

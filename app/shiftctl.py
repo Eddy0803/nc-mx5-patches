@@ -18,25 +18,38 @@ is felt: the load on the engine is over its idling load by BITE while the clutch
 10 km/h. Then the target is the idle + ASU for as long as that lasts, and one second more. The learned load follows a
 rising load in 0.05 s and lets go over 1 s, 0.1 s above the target. Without a bite it only catches the revs: it starts when
 they will be under ASR 0.15 s ahead, never closer than 50 rpm to the idle. Idle RPM and idling load are learned standing
-still. With the brake on there is no rise and no learned load: only the rpm term. Armed after half a second above ASR, so
-never while cranking.
+still, steady and only once nothing (anti-stall, hold, blip, standing flames) has acted for QUIET (2) s; the learned idle is
+never over the factory's target idle (FFFF7130) + 100, or 1300 if that reads wrong. In those 2 s no new bite is felt and
+the rpm catch uses the revs themselves, no lead: the revs falling back from a flare it gave (throttle shut, more losses at
+higher rpm) look like a bite, and on the car (19 Dec) that ran as a loop with the target climbing. With the brake on there
+is no rise and no learned load: only the rpm term. Armed after half a second above ASR, so never while cranking.
 
 Rules: the clutch delay (CDLY), MaxPedal, MinSpeed, MinDecel, MaxPct (40 % at most), the target cap, the gearing and the
 on / off settings are rev-match's own tables. A hold that meets the brake ends and may become a blip; a blip never becomes
 a hold. Anything else that ends one (pedal, brake released, low speed, time limit) ends it until the next clutch press.
 The downshift on/off switch word (AC5C: the live switches' autoblip) is respected. The 3 brake taps gesture is off.
 
+Standing flames (state 4, only with flames in the file: its version word at 0xE501C): flames writes a request into its
+keep-alive RAM while its Show button runs a show (FFFF3D20 u16 0x5F5F + u16 rpm, FFFF3D28 the timer value when written).
+Every call this takes it only while the request is younger than 0.1 s, standing still (< 1 km/h), clutch down for at least
+the clutch delay (CDLY, as a blip) and 0.5 s, brake on and the real pedal at most MaxPedal (5 % at most); the target is
+that rpm, at most 4000 and MaxRPM, held as a hold (upshift strength), no time limit (flames keeps it), MaxPct and the 40 %
+cap as always. Once the revs have come within 100 rpm of the target, a fall of more than 400 rpm under it ends the show
+(a clutch that bites while its switch still reads down) and no new one starts until the clutch comes up (flags 8; 16 =
+reached). Anything else ends it in that same call, and ends hold and blip for that clutch press too. Flames only flame
+while this is in state 4. Without flames in the file nothing of this ever runs.
+
 Where it hooks in: rev-match leaves through one jump (to the clutch-slip protection) with the outgoing pedal in fr3. That
 literal -> SHIFT here, which goes on to where it pointed. Rev-match's own Enable, anti-stall Enable and 3-tap literals ->
 a zero here, so its old controllers never act while its gear detection and decel estimate keep running. Removal puts all
 back. Time comes from the free-running timer TCNT0 (FFFFF430, 4 MHz: 20 MHz peripheral clock / 5), not from a call count.
 
-PIDs 71-75 for the datalog: 71 state (0 idle, 1 hold, 2 blip, 3 anti-stall), 72 target RPM (u16), 73 pedal asked for (x2),
+PIDs 71-75 for the datalog: 71 state (0 idle, 1 hold, 2 blip, 3 anti-stall, 4 standing flames), 72 target RPM (u16), 73 pedal asked for (x2),
 74 cylinder load % (x2, FFFF6F44, what the spark tables use), 75 fuel multiplier (x100, FFFF7560: 0 = fuel cut).
 
-Flash 0xE6A00-0xE77FF. RAM FFFF3C70-3CCF (behind the launch pops'; the shift part starts again at every clutch release).
+Flash 0xE6A00-0xE77FF. RAM FFFF3C70-3CCF (behind the launch pops'; the shift part starts again at every clutch release; +5C qt, the quiet time).
 """
-import os, struct
+import os, re, struct
 
 import core as _core
 import sh2text
@@ -53,29 +66,54 @@ NAMES_T = ('OFSU', 'OFSD', 'STRU', 'STRD', 'LEADU', 'LEADD', 'STOP', 'TU', 'TD',
            'ASR', 'ASU', 'ASM', 'BITE')
 TBL = {k: TB + 4 * i for i, k in enumerate(NAMES_T)}
 AX_AT, GN_AT = TB + 0x60, TB + 0x78         # 6 + 6 x f32
-CODE = AREA + 0xE0
+CODE = AREA + 0xD0                       # (the gain tables end at +0xD0)
 # A, K, TZ, L0, CA: engine model fitted to a log of an LFJ1EE car (rpm/s per unit of load; load per % throttle at 1000 rpm; ...)
 DEFAULTS = {'OFSU': 0.0, 'OFSD': 0.0, 'STRU': 2.0, 'STRD': 2.5, 'LEADU': 0.15, 'LEADD': 0.05, 'STOP': 0.15, 'TU': 2.5, 'TD': 1.5,
-            'A': 9570.0, 'K': 0.0525, 'TZ': 8.85, 'L0': 0.025, 'CA': 0.225, 'IDLE': 12.3, 'KP': 0.797, 'ASR': 900.0, 'ASU': 150.0, 'ASM': 10.0, 'BITE': 400.0}
+            'A': 9570.0, 'K': 0.0525, 'TZ': 8.85, 'L0': 0.025, 'CA': 0.225, 'IDLE': 12.3, 'KP': 0.797, 'ASR': 900.0, 'ASU': 150.0, 'ASM': 10.0, 'BITE': 400.0,
+            'FTEN': 0.0, 'FTPED': 60.0, 'FTMRG': 150.0, 'FTLEAD': 0.15, 'FTVMIN': 20.0, 'FTMAX': 1.0, 'FTCL': 0.0}
 LIMITS = {'OFSU': (-200.0, 400.0), 'OFSD': (-200.0, 400.0), 'STRU': (0.5, 4.0), 'STRD': (0.5, 5.0), 'LEADU': (0.0, 0.3),
           'LEADD': (0.0, 0.3), 'STOP': (0.0, 0.3), 'TU': (0.3, 3.0), 'TD': (0.3, 3.0), 'A': (4000.0, 20000.0),
           'K': (0.02, 0.15), 'TZ': (0.0, 20.0), 'L0': (-0.1, 0.2), 'CA': (0.05, 0.6), 'IDLE': (0.0, 25.0), 'KP': (0.3, 1.5),
-          'ASR': (600.0, 1100.0), 'ASU': (0.0, 400.0), 'ASM': (2.0, 20.0), 'BITE': (200.0, 3000.0)}
+          'ASR': (600.0, 1100.0), 'ASU': (0.0, 400.0), 'ASM': (2.0, 20.0), 'BITE': (200.0, 3000.0),
+          'FTEN': (0.0, 1.0), 'FTPED': (30.0, 100.0), 'FTMRG': (0.0, 1000.0), 'FTLEAD': (0.0, 0.4), 'FTVMIN': (5.0, 100.0),
+          'FTMAX': (0.2, 2.0), 'FTCL': (0.0, 20.0)}
 NAMES = {'OFSU': 'Upshift: rpm above the next gear', 'OFSD': 'Downshift: rpm above the next gear',
          'STRU': 'Upshift strength', 'STRD': 'Downshift strength', 'STOP': 'Downshift: ease off early (s)',
          'TU': 'Upshift time limit (s)', 'TD': 'Downshift time limit (s)',
-         'ASR': 'Anti-stall: hold above (rpm)', 'ASU': 'Pulling away: revs go up by (rpm)', 'ASM': 'Anti-stall: most pedal (%)'}
+         'ASR': 'Anti-stall: hold above (rpm)', 'ASU': 'Pulling away: revs go up by (rpm)', 'ASM': 'Anti-stall: most pedal (%)',
+         'FTEN': 'Flat-foot upshift: shut the throttle (1 on, 0 off)', 'FTPED': 'Flat-foot upshift: pedal at least (%)',
+         'FTMRG': 'Flat-foot upshift: open again at next gear + (rpm)', 'FTLEAD': 'Flat-foot upshift: open again early by (s)',
+         'FTMAX': 'Flat-foot upshift: shut for at most (s)'}
+# flat-foot upshift: its own block of flash (the main area is full), called from the controller's way out
+FT_AREA, FT_END = 0xE3800, 0xE3C00
+FT_VERSION = 0x53484654                     # 'SHFT'
+FT_NAMES = ('FTEN', 'FTPED', 'FTMRG', 'FTLEAD', 'FTVMIN', 'FTMAX', 'FTCL')
+FT_CODE = FT_AREA + 0x40
+FTS = 0x4D                                  # u8 in the RAM below: 0 clutch up, 3 armed, 1 closing, 2 done this clutch press;
+FT_HOLD = 0.3                               # +1 u8 calls (closing: counts up; after: the cross-check stays relaxed this long)
+FT_HOLDN = max(1, min(127, round(FT_HOLD * 1000 / RV.CALL_MS)))
+TBL.update({k: FT_AREA + 0x10 + 4 * i for i, k in enumerate(FT_NAMES)})
 AX = (-1000.0, -75.0, -25.0, 25.0, 75.0, 500.0)                            # error -> gain
 GN = (1.0, 0.4, 0.2, 0.2, 0.4, 0.4)
 S = 0xFFFF3C70
-#  +0 u8 0x5C  +1 u8 state  +2 u8 flags (1 hold done, 2 blip done, 4 brake seen)  +3 u8 0xA3 (both: set up at a clutch release)
+#  +0 u8 0x5C  +1 u8 state  +2 u8 flags (1 hold done, 2 blip done, 4 brake seen, 8 standing flames ended, 16 their revs reached)  +3 u8 0xA3 (both: set up at a clutch release)
 O = {'tick': 4, 'rpm': 8, 'acc': 0xC, 'lf': 0x10, 'res': 0x14, 'off': 0x18, 'lp': 0x1C, 'pu': 0x20, 'tgt': 0x24, 'el': 0x28,
-     'tm': 0x2C, 'vp': 0x30, 'dv': 0x34, 'log': 0x38, 'asl': 0x3C, 'win': 0x40, 'arm': 0x44, 'idl': 0x48, 'ril': 0x50, 'bst': 0x54, 'rf': 0x58}
+     'tm': 0x2C, 'vp': 0x30, 'dv': 0x34, 'log': 0x38, 'asl': 0x3C, 'win': 0x40, 'arm': 0x44, 'idl': 0x48, 'ril': 0x50, 'bst': 0x54, 'rf': 0x58, 'qt': 0x5C}
 AS_ON = 0x4C                            # u8: anti-stall running
 S_END = S + 0x60
 LOAD, DFCO, TCNT0 = 0xFFFF6F44, 0xFFFF7560, 0xFFFFF430
+IDLT = 0xFFFF7130                       # the factory's target idle RPM (float; what mode $22 DID 096E sends x4)
+QUIET = 2.0                             # s after the controller last acted: no idle learning, no new bite, no rpm lead
 PIDS = (0x71, 0x72, 0x73, 0x74, 0x75)
+# standing flames (app/flames.py, never imported here): its version word in flash, and in its keep-alive RAM the request
+# (u16 0x5F5F + u16 rpm) and the timer value when flames last wrote it. Taken only while younger than 0.1 s
+FL_VER, FL_VERSION = 0xE501C, 0x464C4D31
+FL_REQ, FL_STAMP = 0xFFFF3D20, 0xFFFF3D28
+FL_FRESH, FL_RPM_MAX, FL_PEDAL_MAX = 400000, 4000.0, 5.0   # standing flames: pedal over min(MaxPedal, 5 %) ends it
+FL_DROP, FL_CLUTCH = 400.0, 0.5     # standing flames: over when the revs fall 400 rpm under the target after reaching it
+                                    # (within 100); never before the clutch has been down max(clutch delay, 0.5 s)
 assert not any(a < AREA_END and AREA < e for a, e in LY.FLASH.values()), 'shift controller flash overlaps a public patch'
+assert not any(a < FT_END and FT_AREA < e for a, e in LY.FLASH.values()), 'flat-foot upshift flash overlaps a public patch'
 assert AREA_END <= LP.AREA and LP.S + 0x20 <= S
 assert not any(lo <= p <= hi for p in PIDS for lo, hi in OB.RANGES)
 
@@ -177,6 +215,7 @@ s_fuel:
 {''.join(st(x, 'fr0') for x in ('acc', 'off', 'tgt', 'el', 'tm', 'log', 'asl', 'win', 'arm', 'bst'))}
 {k('C_1000', 'fr0')}
 {st('idl', 'fr0')}
+{st('qt', 'fr0')}                   ; (nothing has acted yet: quiet)
 {k('C_2000', 'fr0')}
 {st('ril', 'fr0')}
 {st('rf', 'fr0')}
@@ -234,8 +273,7 @@ s_ac1:
     nop
     .pool
 s_out:
-    li r1,OLD_CS
-    mov.l @r1,r1
+    li r1,FT_ENTRY              ; the flat-foot upshift block, which goes on to where rev-match's way out pointed
     jmp @r1
     nop
 c_down:
@@ -266,6 +304,109 @@ d_1:
     nop
     .pool
 d_go:
+; ---- standing flames (state 4): flames is in the file and asked less than 0.1 s ago (0x5F5F + rpm), standing still,
+; clutch down (we are here) for at least the clutch delay and 0.5 s, brake on, real pedal at most MaxPedal, and not
+; ended in this clutch press (flags 8: the revs were pulled down). Checked every call: anything else ends it at once
+    mov r3,r0
+    tst #8,r0
+    bf f4_no                    ; ended in this clutch press: not again until the clutch comes up
+    li r1,FL_VER
+    mov.l @r1,r0
+    li r1,FL_VERSION
+    cmp/eq r1,r0
+    bf f4_no
+    li r1,FL_REQ
+    mov.w @r1,r0
+    extu.w r0,r0
+    li r2,0x5F5F
+    cmp/eq r2,r0
+    bf f4_no
+    li r1,FL_STAMP
+    mov.l @r1,r0
+    li r1,TCNT0
+    mov.l @r1,r2
+    sub r0,r2                   ; ticks since flames wrote it
+    li r1,FL_FRESH
+    cmp/hs r1,r2
+    bt f4_no
+    tst r5,r5
+    bt f4_no                    ; brake off
+    fldi1 fr0
+    fcmp/gt fr5,fr0             ; 1 km/h > speed (not a number: no)
+    bf f4_no
+{k('T_PMAX', 'fr0')}
+{most('fr0', 'C_FLPED', 'fr1')}    ; (standing flames only: never more than 5 %, whatever MaxPedal says)
+    fcmp/gt fr9,fr0             ; MaxPedal > real pedal
+    bt f4_p
+    fcmp/eq fr9,fr0             ; or the same (not a number: no)
+    bf f4_no
+f4_p:
+    li r1,T_CDLY                ; the clutch down for at least the clutch delay (as a blip) and 0.5 s
+    mov.w @r1,r0
+    extu.w r0,r0
+    mov #{RV.CD_MAX},r1
+    cmp/hi r1,r0
+    bf f4_cd
+    mov r1,r0
+f4_cd:
+    lds r0,fpul
+    float fpul,fr0
+{k('C_CALL', 'fr1')}
+    fmul fr1,fr0
+{least('fr0', 'C_FLCL', 'fr1')}
+{ld('el', 'fr1')}
+    fcmp/gt fr0,fr1             ; time since the clutch went down > that (not a number: no)
+    bf f4_no
+    mov r6,r0
+    cmp/eq #4,r0
+    bt f4_run
+    mov r3,r0                   ; starting: nothing to compare yet, the revs not reached
+    and #0xEF,r0
+    bra f4_t
+    mov r0,r3
+f4_run:
+{ld('tgt', 'fr1')}
+{k('C_100', 'fr2')}
+    fmov fr1,fr0
+    fsub fr2,fr0
+    fcmp/gt fr4,fr0             ; the last target - 100 > rpm: not there (yet)
+    bt f4_r
+    mov #16,r0
+    or r0,r3                    ; the revs reached the target (flags 16)
+f4_r:
+    mov r3,r0
+    tst #16,r0
+    bt f4_t
+{k('C_FLDROP', 'fr2')}
+    fsub fr2,fr1
+    fcmp/gt fr4,fr1             ; the last target - 400 > rpm, after reaching it: the clutch bites (or something else
+    bf f4_t                     ; holds the engine back): over for this clutch press, the throttle back at once
+    mov #8,r0
+    or r0,r3
+    bra f4_no
+    nop
+f4_t:
+    li r1,FL_REQ+2
+    mov.w @r1,r0
+    extu.w r0,r0
+    lds r0,fpul
+    float fpul,fr11             ; fr11 = the rpm asked for
+{most('fr11', 'C_FLMAX')}
+    fldi0 fr5                   ; it doesn't move
+    mov #4,r6
+    bra d_mx                    ; (no MinSpeed, no clutch delay; MaxRPM still caps it)
+    nop
+f4_no:
+    mov r6,r0
+    cmp/eq #4,r0
+    bf d_go2
+    mov #3,r0                   ; standing flames over: no hold or blip in this clutch press either
+    or r0,r3
+    mov #0,r6
+    bra d_end
+    nop
+    .pool
+d_go2:
 {k('T_PMAX', 'fr0')}
     fcmp/gt fr9,fr0             ; MaxPedal > real pedal
 {go(0, 'd_no')}
@@ -381,6 +522,7 @@ d_tgt:
 {most('fr5', 'ZERO')}
 {least('fr5', 'C_M40')}
     fmul fr8,fr5                ; fr5 = the target's own rate, rpm/s (0 or falling)
+d_mx:
 {k('T_MAXRPM', 'fr0')}
     fcmp/gt fr0,fr11
     bf d_cap
@@ -509,9 +651,12 @@ ctl0:
     add #{AS_ON},r1
     mov #0,r0
     mov.b r0,@r1
-    mov r6,r2
-    add #-1,r2
-    shll2 r2                    ; r2 = 0 upshift, 4 downshift
+    fldi0 fr0
+{st('qt', 'fr0')}                   ; the controller acts: quiet again only QUIET s from now
+    mov r6,r0
+    cmp/eq #2,r0
+    movt r2
+    shll2 r2                    ; r2 = 4 downshift (blip), 0 upshift (hold, standing flames)
 {ld('acc', 'fr6')}
     fsub fr5,fr6                ; fr6 = closing speed
     li r1,T_LEADU
@@ -617,6 +762,8 @@ u_2:
     bra u_4                     ; a blip's time always counts
     nop
 u_3:
+    cmp/eq #4,r0
+    bt u_5                      ; standing flames: flames keeps the time (r0 = state)
     fldi0 fr1
     fcmp/gt fr1,fr10
     bf u_5                      ; a hold's only while it holds
@@ -652,6 +799,18 @@ s_out2:
 as_:
     mov r7,r5
     add #{AS_ON},r5             ; r5 = &running
+    mov.b @r5,r0
+    tst r0,r0
+{ld('qt', 'fr1')}
+    bt a_qt
+    fldi0 fr1                   ; running: not quiet
+a_qt:
+    fadd fr7,fr1
+{least('fr1', 'ZERO')}
+{st('qt', 'fr1')}                   ; qt = seconds since anti-stall, hold, blip or standing flames last acted
+{k('C_QUIET', 'fr0')}
+    fcmp/gt fr0,fr1
+    movt r3                     ; r3 = 1: quiet for QUIET s
 {k('C_300', 'fr0')}
     fcmp/gt fr0,fr4
     bt a_run
@@ -725,9 +884,24 @@ a_b2:
 a_rf:
 {st('rf', 'fr10')}
 {ld('idl', 'fr2')}
+    li r1,IDLT                  ; the learned idle never over the factory's target + 100 (1300 if that reads wrong)
+    fmov.s @r1,fr0
+{k('C_100', 'fr1')}
+    fadd fr1,fr0
+{k('C_600', 'fr1')}
+    fcmp/gt fr1,fr0
+    bt a_c2
+{k('C_1300', 'fr0')}
+a_c2:
+    fcmp/gt fr2,fr0
+    bt a_c3
+    fmov fr0,fr2
+a_c3:
     mov.b @r5,r0
     tst r0,r0
     bf a_i2
+    tst r3,r3
+    bt a_i2                     ; not quiet: its own flares and their fall are not the idle
     fldi1 fr0
     fcmp/gt fr5,fr0             ; standing still and steady: that is the idle (learned over 2 s)
     bf a_i2
@@ -764,6 +938,12 @@ a_i2:                           ; fr2 = idle RPM. Does the clutch bite?
 {least('fr9', 'ZERO')}
     tst r6,r6
     bf a_x0                     ; brake: no
+    mov.b @r5,r0
+    tst r0,r0
+    bf a_x3
+    tst r3,r3
+    bt a_x0                     ; a new bite only when quiet: never its own flare falling back
+a_x3:
 {ld('win', 'fr1')}
     fldi0 fr0
     fcmp/gt fr0,fr1
@@ -816,6 +996,10 @@ a_i4:
     mov.b @r5,r0
     tst r0,r0
     bf a_on
+    tst r3,r3
+    bf a_lead
+    fmov fr4,fr9                ; not quiet yet (its own flare falling): the revs themselves, no lead
+a_lead:
     fcmp/gt fr9,fr11
 {go(0, 'a_no')}
 {k('C_2000', 'fr0')}
@@ -1006,11 +1190,180 @@ q_t1:
 '''
 
 
+def _src_ft():
+    """flat-foot upshift. Clutch pressed with the foot already flat (pedal >= FTPED when the clutch went down), the foot
+    still there, brake off, at least FTVMIN km/h, a gear known with one above it: once the revs are 300 over the next gear
+    up + FTMRG, the pedal sent on is FTCL (the throttle shuts: pumping losses pull the revs down ~3x faster than a spark cut
+    with the throttle open). It opens again when the revs FTLEAD s ahead reach the next gear + FTMRG, after FTMAX s, or
+    as soon as anything else no longer holds (clutch up, pedal lifted, brake). Once per clutch press. The throttle
+    cross-check is relaxed (as for a blip) while it is shut and FT_HOLD s after. The ignition cut keeps reading the real
+    pedal, so the flat shift cut goes on. Off unless FTEN > 0."""
+    n = [0]
+    k = LP._k
+    def go(cond, to):
+        n[0] += 1
+        return f'    {"bf" if cond else "bt"} z{n[0]}\n    bra {to}\n    nop\nz{n[0]}:\n'
+    ld = lambda name, fr: f'    mov #{O[name]},r0\n    fmov.s @(r0,r7),{fr}\n'
+    return f'''
+; =============== FT: from the shift controller's way out. fr3 = outgoing pedal. Uses r0-r2, r5, r7, fr0-fr2, fr4-fr11
+FT:
+    li r7,S
+    mov r7,r5
+    add #{FTS},r5               ; r5 = &state, r5 + 1 = calls
+    li r1,CLUTCH
+    mov.b @r1,r0
+    cmp/eq #1,r0
+    bt f_dn
+    mov.b @r5,r0                ; clutch up: idle again (shut until now: the cross-check stays relaxed a little longer)
+    cmp/eq #1,r0
+    bf f_up
+    mov #{FT_HOLDN},r0
+    mov.b r0,@(1,r5)
+f_up:
+    mov #0,r0
+    mov.b r0,@r5
+    bra f_cnt
+    nop
+f_dn:
+{k('T_FTEN', 'fr0')}
+    fldi0 fr1
+    fcmp/gt fr1,fr0
+{go(0, 'f_cnt')}
+{k('PEDAL', 'fr9')}
+{k('T_FTPED', 'fr0')}
+    fcmp/gt fr0,fr9
+    movt r2                     ; r2 = 1: foot down (over FTPED)
+    mov.b @r5,r0
+    tst r0,r0
+    bf f_st
+    mov #2,r0                   ; first call with the clutch down: armed only if the foot was already flat
+    tst r2,r2
+    bt f_st0
+{ld('el', 'fr0')}
+{k('C_01', 'fr1')}
+    fcmp/gt fr0,fr1             ; 0.1 s > time since the clutch went down
+    bf f_st0
+    mov #3,r0
+f_st0:
+    mov.b r0,@r5
+f_st:
+    cmp/eq #2,r0
+{go(1, 'f_cnt')}
+    tst r2,r2
+{go(1, 'f_end')}                ; foot lifted
+    li r1,T_BRK
+    mov.l @r1,r1
+    mov r1,r0
+    shlr16 r0
+    li r2,0xFFFF
+    cmp/eq r2,r0
+{go(0, 'f_end')}
+    mov.b @r1,r0
+    cmp/eq #1,r0
+{go(1, 'f_end')}                ; brake on: a heel-and-toe downshift, not this
+{k('SPEED', 'fr5')}
+{k('T_FTVMIN', 'fr0')}
+    fcmp/gt fr0,fr5
+{go(0, 'f_end')}
+    li r1,GEAR
+    mov.b @r1,r0
+    extu.b r0,r2
+    mov #1,r1
+    cmp/hs r1,r2
+{go(0, 'f_end')}
+    mov #5,r1
+    cmp/hi r1,r2
+{go(1, 'f_end')}
+    shll2 r2                    ; the gear above: index = gear
+    li r1,T_GR
+    add r1,r2
+    fmov.s @r2,fr11
+{k('T_FD', 'fr0')}
+    fmul fr0,fr11
+{k('T_KC', 'fr0')}
+    fmul fr0,fr11
+    fmul fr5,fr11
+{k('T_FTMRG', 'fr0')}
+    fadd fr0,fr11               ; fr11 = the next gear's rpm + FTMRG
+    fldi0 fr0
+    fcmp/gt fr0,fr11
+{go(0, 'f_end')}
+{k('RPM', 'fr4')}
+    mov.b @r5,r0
+    cmp/eq #1,r0
+    bt f_run
+{k('C_300', 'fr0')}             ; armed: start once the revs are 300 over that
+    fadd fr11,fr0
+    fcmp/gt fr0,fr4
+{go(0, 'f_cnt')}
+    mov #1,r0
+    mov.b r0,@r5
+    mov #0,r0
+    mov.b r0,@(1,r5)
+f_run:
+{ld('acc', 'fr6')}
+{k('T_FTLEAD', 'fr0')}
+    fmul fr0,fr6
+    fadd fr4,fr6                ; the revs FTLEAD s ahead
+    fcmp/gt fr11,fr6
+{go(0, 'f_end')}                ; there: open again
+    mov.b @(1,r5),r0
+    extu.b r0,r0
+    lds r0,fpul
+    float fpul,fr0
+{k('C_CALL', 'fr1')}
+    fmul fr1,fr0
+{k('T_FTMAX', 'fr1')}
+    fcmp/gt fr0,fr1             ; FTMAX > time shut
+{go(0, 'f_end')}
+    mov.b @(1,r5),r0
+    add #1,r0
+    mov.b r0,@(1,r5)
+{k('T_FTCL', 'fr3')}            ; the pedal sent on: shut
+    li r1,FLAG
+    mov #1,r0
+    mov.b r0,@r1
+    bra f_out
+    nop
+    .pool
+f_end:
+    mov.b @r5,r0
+    cmp/eq #1,r0
+    bf f_e2
+    mov #{FT_HOLDN},r0
+    mov.b r0,@(1,r5)
+f_e2:
+    mov #2,r0                   ; done for this clutch press
+    mov.b r0,@r5
+f_cnt:
+    mov.b @r5,r0
+    cmp/eq #1,r0
+    bt f_out
+    mov.b @(1,r5),r0
+    extu.b r0,r0
+    tst r0,r0
+    bt f_out
+    add #-1,r0
+    mov.b r0,@(1,r5)
+    li r1,FLAG
+    mov #1,r0
+    mov.b r0,@r1
+f_out:
+    li r1,OLD_CS
+    mov.l @r1,r1
+    jmp @r1
+    nop
+    .pool
+'''
+
+
 CONSTS = {'C_TICK': 2.5e-7, 'C_10': 10.0, 'C_P100': 100.0, 'C_M100': -100.0, 'C_M40': -40.0, 'C_1P2': 1.2, 'C_HALF': 0.5,
           'C_RES0': 1700.0, 'C_33': 1 / 0.03, 'C_CALL': RV.CALL_MS / 1000, 'C_200': 200.0, 'C_066': 0.066, 'C_800': 800.0,
           'C_3000': 3000.0, 'C_700': 700.0, 'C_001': 0.001, 'C_008': 0.08, 'C_1': 1.0, 'C_01': 0.1, 'C_6': 6.0, 'C_15': 3.0,
           'C_M15': -3.0, 'C_955': 9.55, 'C_40': RV.CAP_PCT, 'C_300': 300.0, 'C_100': 100.0, 'C_2': 2.0, 'C_255': 255.0,
-          'C_30K': 30000.0, 'C_M30K': -30000.0, 'C_2000': 2000.0, 'C_1500': 1500.0, 'C_6000': 6000.0, 'C_20': 20.0, 'C_83': 8.3, 'C_ASL': 0.15, 'C_REL': 10.0, 'C_1000': 1000.0, 'C_1800': 1800.0, 'C_9000': 9000.0, 'C_150': 150.0, 'C_50': 50.0, 'C_HALFK': 500.0}
+          'C_30K': 30000.0, 'C_M30K': -30000.0, 'C_2000': 2000.0, 'C_1500': 1500.0, 'C_6000': 6000.0, 'C_20': 20.0, 'C_83': 8.3, 'C_ASL': 0.15, 'C_REL': 10.0, 'C_1000': 1000.0, 'C_1800': 1800.0, 'C_9000': 9000.0, 'C_150': 150.0, 'C_50': 50.0, 'C_HALFK': 500.0,
+          'C_600': 600.0, 'C_1300': 1300.0, 'C_QUIET': QUIET,
+          'C_FLMAX': FL_RPM_MAX, 'C_FLPED': FL_PEDAL_MAX, 'C_FLDROP': FL_DROP, 'C_FLCL': FL_CLUTCH}
 _CACHE = {}
 
 
@@ -1018,14 +1371,22 @@ def assemble(A=None):
     A = A or AD.LFJ1EE
     if 'c' in _CACHE: return _CACHE['c']
     R = RV.TBL
-    sym = dict(S=S, TCNT0=TCNT0, PEDAL=A['pedal_in'], LOAD=LOAD, DFCO=DFCO, CLUTCH=A['clutch'], OLD_CS=OLD_CS, ZERO=ZERO,
+    sym = dict(S=S, TCNT0=TCNT0, PEDAL=A['pedal_in'], IDLT=IDLT, LOAD=LOAD, DFCO=DFCO, CLUTCH=A['clutch'], OLD_CS=OLD_CS, ZERO=ZERO,
                AS_ON=AS_ON, T_BRK=R['BRK'], T_PMAX=R['PMAX'], T_VMIN=R['VMIN'], T_CDLY=R['CDLY'], T_MINDEC=R['MINDEC'], T_UPEN=R['UPEN'],
                T_EN=R['EN'], T_MAXRPM=R['MAXRPM'], T_MAXPCT=R['MAXPCT'], T_GR=RV.GTBL['GR'], DECEL=RV.RAM_DECEL, SPEED=A['speed'], T_ASEN=R['ASEN'], T_ASVMAX=R['ASVMAX'],
                GEAR=RV.RAM_STATE + 3, FLAG=RV.RAM_FLAG, SW=RV.RAM_SW, SW_ON=RV.SW_ON, AX_AT=AX_AT, GN_AT=GN_AT,
-               PREV_SUP=PREV_SUP, PREV_DATA=PREV_DATA, **{'T_' + k: a for k, a in TBL.items()})
+               PREV_SUP=PREV_SUP, PREV_DATA=PREV_DATA, FL_VER=FL_VER, FL_VERSION=FL_VERSION, FL_REQ=FL_REQ,
+               FL_STAMP=FL_STAMP, FL_FRESH=FL_FRESH, **{'T_' + k: a for k, a in TBL.items()})
     consts = ''.join(f'{k}:\n    .long {u32(struct.pack(">f", v), 0):#x}\n' for k, v in CONSTS.items())
-    code, L = sh2text.assemble(LP._fpu(_src()) + '\n' + consts, CODE, sym)
+    src = re.sub(r'fcmp/eq\s+fr(\d+),\s*fr(\d+)', lambda m: f'.word {0xF004 | int(m[2]) << 8 | int(m[1]) << 4:#x}', _src())
+    fsym = dict(sym, T_FD=RV.GTBL['FD'], T_KC=RV.GTBL['KC'], RPM=A['rpm'])
+    fcon = ''.join(f'{k}:\n    .long {u32(struct.pack(">f", CONSTS[k]), 0):#x}\n' for k in ('C_01', 'C_300', 'C_CALL'))
+    fcode, FL = sh2text.assemble(LP._fpu(_src_ft()) + '\n' + fcon, FT_CODE, fsym)
+    assert FT_CODE + len(fcode) <= FT_END, f'flat-foot code ends 0x{FT_CODE + len(fcode):05X}'
+    sym['FT_ENTRY'] = FL['FT']
+    code, L = sh2text.assemble(LP._fpu(src) + '\n' + consts, CODE, sym)
     assert CODE + len(code) <= AREA_END, f'shift controller code ends 0x{CODE + len(code):05X}'
+    L = dict(L, **{'FT_' + k: v for k, v in FL.items()}); _CACHE['ft'] = fcode
     _CACHE['c'] = (code, L)
     return code, L
 
@@ -1062,6 +1423,7 @@ def install(rom, A, vals=None):
     keep.update(vals or {})
     assert revmatch_in(rom, A), 'the shift controller needs the rev-match patch'
     assert all(b == 0xFF for b in rom[AREA:AREA_END]), f'flash 0x{AREA:05X}-0x{AREA_END - 1:05X} is not empty'
+    assert all(b == 0xFF for b in rom[FT_AREA:FT_END]), f'flash 0x{FT_AREA:05X}-0x{FT_END - 1:05X} is not empty'
     cs, en, tg, sa = (_lit(rom, x) for x in (RV.CS_CODE, RV.TBL['EN'], RV.TBL['TGEN'], RV.TBL['ASEN']))
     sites = OB.find_sites(rom)
     obd = bool(sites) and u32(rom, sites[0]) == OB.CODE
@@ -1072,6 +1434,9 @@ def install(rom, A, vals=None):
         lo, hi = LIMITS[k]; rom[a:a + 4] = struct.pack('>f', max(lo, min(hi, float(keep[k]))))
     rom[AX_AT:AX_AT + 24] = struct.pack('>6f', *AX); rom[GN_AT:GN_AT + 24] = struct.pack('>6f', *GN)
     rom[CODE:CODE + len(code)] = code
+    fcode = _CACHE['ft']
+    rom[FT_AREA:FT_AREA + 4] = struct.pack('>I', FT_VERSION)
+    rom[FT_CODE:FT_CODE + len(fcode)] = fcode
     rom[cs:cs + 4] = struct.pack('>I', L['SHIFT'])
     for at in (en, tg, sa): rom[at:at + 4] = struct.pack('>I', ZERO)
     if obd: rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = struct.pack('>2I', L['SUP'], L['DATA'])
@@ -1091,6 +1456,7 @@ def remove(rom, A=None):
         i = u32(rom, at); rom[i:i + 4] = rom[old:old + 4]
     if u32(rom, PREV_DATA): rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[PREV_SUP:PREV_SUP + 8]
     rom[AREA:AREA_END] = b'\xFF' * (AREA_END - AREA)
+    if len(rom) >= FT_END and u32(rom, FT_AREA) == FT_VERSION: rom[FT_AREA:FT_END] = b'\xFF' * (FT_END - FT_AREA)
     return True
 
 
@@ -1205,10 +1571,12 @@ def drive(e, gear, v0, dec, down, secs=1.6, var=None, jitter=False):
     return out
 
 
-def pull_away(e, bite=70.0, over=0.7, pedal=0.0, brake=0, idle=1000.0, secs=4.0, grade=0.0, switch=0.15, var=None, v0=0.0, noise=0.0):
+def pull_away(e, bite=70.0, over=0.7, pedal=0.0, brake=0, idle=1000.0, secs=4.0, grade=0.0, switch=0.15, var=None, v0=0.0, noise=0.0,
+              disturb=None):
     """the clutch comes up in 1st from a standstill with `pedal` %: its grip rises to `bite` Nm in `over` seconds and on.
     The engine keeps its idle with a slow idle valve. switch: the clutch switch opens that long after the bite
-    starts. grade = extra resistance in Nm at the engine; brake = Nm too. -> [(time, rpm, km/h, pedal, state)]"""
+    starts. grade = extra resistance in Nm at the engine; brake = Nm too. disturb(t) -> (torque factor, extra throttle %):
+    what the factory's own idle does now and then (a rich spell, an idle air step). -> [(time, rpm, km/h, pedal, state)]"""
     v_ = {'k': 1.0, 'c': 1.0, 'a': 1.0, 'drag': 1.0, **(var or {})}; D = DEFAULTS
     g1 = f32(e.rom, RV.GTBL['GR']) * f32(e.rom, RV.GTBL['FD']) * f32(e.rom, RV.GTBL['KC'])
     J = 56.0                                                                # rpm/s per Nm: 0.17 kg m2
@@ -1223,13 +1591,14 @@ def pull_away(e, bite=70.0, over=0.7, pedal=0.0, brake=0, idle=1000.0, secs=4.0,
         u = e.call(rpm=R + rnd.gauss(0, noise), speed=v, pedal=pedal, clutch=cl, brake=int(brake > 0), load=l, fuel=1.0)
         for _ in range(11):
             q = 0.0005
+            tf, dth = disturb(t) if disturb else (1.0, 0.0)
             if u <= 0.5: idl += (idle - R) * 0.004 * q * 10                                       # the factory's idle valve: slow
             idl = max(th_i - 1.5, min(th_i + 2.5, idl))
-            th += (idl + D['KP'] * u - th) * q / 0.035; h.append(th); x = h[-85]
+            th += (idl + dth + D['KP'] * u - th) * q / 0.035; h.append(th); x = h[-85]
             ls = min(1.0, max(0.12, D['L0'] + D['K'] * v_['k'] * (x - D['TZ']) * 1000 / max(R, 400)))
             l += (ls - l) * q / (D['CA'] * v_['c'] * 1000 / max(R, 400))
             cap = 0.0 if te < 0 else bite * min(2.0, te / over)
-            Te = a * l - loss(R) - (max(0.0, 600 - R) * 4)                                        # rpm/s; runs rough below 600
+            Te = a * l * tf - loss(R) - (max(0.0, 600 - R) * 4)                                        # rpm/s; runs rough below 600
             hold_ = grade + brake
             if lock:
                 veh = 15.3; acc = (Te / J - hold_) / (1 / J + 1 / veh); Tc = Te / J - acc / J     # one mass
@@ -1241,7 +1610,7 @@ def pull_away(e, bite=70.0, over=0.7, pedal=0.0, brake=0, idle=1000.0, secs=4.0,
                 v = max(0.0, v + (Tc - hold_) * 15.3 / g1 * q)
                 if cap > 0 and abs(R - v * g1) < 5: lock = True
             t += q
-        out.append((t - 1.0, R, v, u, e.state))
+        out.append((t - 1.0, R, v, u, e.state or 3 * e.stalling))
         if R < 250: break                                                   # stalled
     return out
 
@@ -1307,7 +1676,7 @@ def selftest(rom, A, full=False):
         e.f(RV.TBL['MINDEC'], 0.0); up(gear=4, brake=1); dn(36 + 265, rpm=1500.0, brake=1); a = e.state; dn(15, brake=1, rpm=1500.0)
         check('blip: 1.5 s at most', a == 2 and e.state == 0, f'{a} {e.state}'); e.f(RV.TBL['MINDEC'], 12.0)
         up(); dn(36 + 440, rpm=1500.0); a = e.state; dn(30, rpm=1500.0); check('hold: 2.5 s of holding at most', a == 1 and e.state == 0, f'{a} {e.state}')
-        up(); dn(700, rpm=4500.0); check('  time above the target does not count', e.state == 1)
+        if full: up(); dn(700, rpm=4500.0); check('  time above the target does not count', e.state == 1)
         # ---- bad values
         nan = float('nan')
         for what in ('pedal', 'speed'):
@@ -1335,13 +1704,35 @@ def selftest(rom, A, full=False):
         idle(5, rpm=700.0); hard = idle(1, rpm=700.0, speed=21.0)[0]; check('  over 20 km/h: nothing', hard == 0.0)
         idle(200); a = idle(40, rpm=760.0, load=0.5)[-1]; idle(300); b = idle(40, rpm=760.0, load=0.5, brake=1)[-1]
         check('  brake on: only the rpm part', 0 < b < a, f'{a:.1f} {b:.1f}')
-        e = cur[0] = fresh(); e.f(RV.TBL['ASEN'], 1.0); idle(1500, rpm=780.0)
-        check('  an idle of 780: learned, left alone', max(idle(300, rpm=770.0)) == 0.0, f'{e.rf(S + O["idl"]):.0f}')
+        if full:
+            e = cur[0] = fresh(); e.f(RV.TBL['ASEN'], 1.0); idle(1500, rpm=780.0)
+            check('  an idle of 780: learned, left alone', max(idle(300, rpm=770.0)) == 0.0, f'{e.rf(S + O["idl"]):.0f}')
         e = cur[0] = fresh(); e.f(RV.TBL['ASEN'], 1.0); idle(300); e.f(RV.TBL['ASEN'], 0.0); check('  box off: nothing', max(idle(60, rpm=600.0)) == 0.0)
+        # the car's loop (19 Dec logs): a bite felt standing in neutral, the flare it gives, and the revs falling back with the
+        # throttle shut look like a bite again; the flare's top was learned as the idle, so the target climbed every time
+        e = cur[0] = fresh(); e.f(RV.TBL['ASEN'], 1.0); e.f(IDLT, 1000.0)
+        def ramp(secs, r0, r1, load, clutch=1):
+            n = max(1, round(secs / 0.0055))
+            return [(cur[0].call(rpm=r0 + (r1 - r0) * (i + 1) / n, speed=0.0, pedal=0.0, clutch=clutch, brake=0, load=load, fuel=1.0),
+                     cur[0].stalling, r0 + (r1 - r0) * (i + 1) / n) for i in range(n)]
+        ramp(2.5, 1000, 1000, 0.2)
+        for c in range(5 if full else 1):
+            b_ = ramp(0.2, 1000, 950, 0.34); ramp(0.5, 950, 1950, 0.45); ramp(0.15, 1950, 1950, 0.2)
+            d_ = ramp(1.0, 1950, 950, 0.25); ramp(0.6, 950, 1000, 0.2)
+            check(f'standing in neutral, flare {c + 1}: the bite caught, nothing while the revs fall back', any(x[1] for x in b_) and not any(x[1] for x in d_),
+                  f'{next((round(x[2]) for x in d_ if x[1]), "")}')
+        check('  the flares are not learned as the idle', abs(e.rf(S + O['idl']) - 1000.0) < 20 and e.rf(S + O['tgt']) < 1170,
+              f'{e.rf(S + O["idl"]):.0f} {e.rf(S + O["tgt"]):.0f}')
+        if full:
+            ramp(2.5, 1000, 1000, 0.2); ramp(1.5, 1000, 1000, 0.2, clutch=0)
+            check('  clutch up over a second: a load step is no bite', not any(x[1] for x in ramp(0.3, 1000, 960, 0.34, clutch=0)))
+            ramp(10.0, 1500, 1500, 0.25, clutch=0); check('  learned idle at most the factory target + 100', e.rf(S + O['idl']) < 1110, f'{e.rf(S + O["idl"]):.0f}')
+            e.f(IDLT, 0.0); ramp(10.0, 1500, 1500, 0.25, clutch=0); check('    1300 when that reads wrong', e.rf(S + O['idl']) < 1310, f'{e.rf(S + O["idl"]):.0f}')
         def low(on, **kw):
             x = fresh(); x.f(RV.TBL['ASEN'], float(on)); x.f(RV.TBL['ASVMAX'], 20.0)
             return min(y[1] for y in pull_away(x, **kw) if y[0] > 0)
-        for nm, kw, at in (('pulling away without pedal', dict(bite=60.0, over=0.8), 750), ('uphill', dict(bite=60.0, over=0.8, grade=15.0), 700)) + \
+        for nm, kw, at in (('pulling away without pedal', dict(bite=60.0, over=0.8), 750),) + \
+                (() if not full else (('uphill', dict(bite=60.0, over=0.8, grade=15.0), 700),)) + \
                 (() if not full else (('a quick clutch', dict(bite=90.0, over=0.5), 350), ('3 % pedal', dict(bite=70.0, over=0.7, pedal=3.0), 600),
                                       ('a weak engine', dict(bite=60.0, over=0.8, var=dict(k=0.82, c=1.3, a=0.85, drag=1.2)), 600))):
             a, b = low(1, **kw), low(0, **kw) if full else 0; check(f'  {nm}: revs stay over {at}', a > at and a > b + 100, f'{a:.0f} (without {b:.0f})')
@@ -1351,6 +1742,32 @@ def selftest(rom, A, full=False):
         check('pulling away on the clutch alone: the revs go up and stay up while it pulls', min(mid) > 1040 and max(mid) < 1250 and o[-1][2] > 8,
               f'{min(mid):.0f}..{max(mid):.0f}, {o[-1][2]:.1f} km/h')
         o = slow(brake=8.0); check('  with the brake on they do not', max(y[1] for y in o if y[0] < 2.0) < 1040, f'{max(y[1] for y in o if y[0] < 2.0):.0f}')
+        # ---- flat-foot upshift: the throttle shut while the revs fall to the next gear, open again before it
+        def flat(on=1.0, gear=3, v=80.0, brake=0, late=False, rise=False, secs=1.2):
+            x = cur[0] = fresh(); x.f(TBL['FTEN'], on)
+            up(gear=gear, v=v, n=60, pedal=0.0 if late else 90.0)
+            R, out, nxt = v * k[gear - 1], [], v * k[min(gear, 5)] + DEFAULTS['FTMRG']
+            for i in range(round(secs / 0.0055)):
+                ped = 0.0 if late and i < 20 else 90.0
+                u = x.call(rpm=R, speed=v, pedal=ped, clutch=1, brake=brake, load=0.6, fuel=1.0)
+                out.append((i * 0.0055, R, u, x.flag))
+                R += (0.0 if rise else -2900.0 if u < 1.0 else -1100.0) * 0.0055
+            return out, nxt
+        o, nxt = flat()
+        shut = [y for y in o if y[2] < 1.0]
+        check('flat-foot upshift: the throttle shut at once, cross-check relaxed', o[1][2] < 1.0 and all(y[3] == 1 for y in shut),
+              f'{o[1][2]:.1f}')
+        back = next((y for y in o if y[0] > shut[0][0] and y[2] > 89.0), None)
+        check('  open again before the revs reach the next gear + 150', back is not None and nxt < back[1] < nxt + 600 and back[0] < 0.9,
+              f'{back and round(back[1])} (next {nxt:.0f})')
+        check('  once per clutch press', all(y[2] > 89.0 for y in o if back and y[0] >= back[0]))
+        check('  box off: nothing', min(y[2] for y in flat(0.0)[0]) > 89.0)
+        check('  brake on (heel and toe): nothing', min(y[2] for y in flat(brake=1)[0]) > 89.0)
+        check('  pedal pressed after the clutch (a blip): nothing', min(y[2] for y in flat(late=True)[0][25:]) > 89.0)
+        if full:
+            o, _ = flat(rise=True, secs=1.5); t = [y[0] for y in o if y[2] < 1.0]
+            check('  shut for at most FTMAX', t and t[-1] < DEFAULTS['FTMAX'] + 0.02, f'{t and t[-1]:.2f}')
+            check('  top gear: nothing', min(y[2] for y in flat(gear=6, v=150.0)[0]) > 89.0)
         # ---- rev-match's own part still runs, its old controllers and gesture do not
         e.f(RV.TBL['ASEN'], 0.0); e.f(RV.TBL['TGEN'], 1.0); e.rom[RV.TBL['TWIN']:RV.TBL['TWIN'] + 2] = struct.pack('>H', 364)
         e.switch(True)
@@ -1403,13 +1820,18 @@ CAT = 'Rev Match - Shift Controller'
 _UNIT = {'OFSU': ('rpm', 25), 'OFSD': ('rpm', 25), 'STRU': ('x', 0.1), 'STRD': ('x', 0.1), 'LEADU': ('s', 0.01), 'LEADD': ('s', 0.01),
          'STOP': ('s', 0.01), 'TU': ('s', 0.1), 'TD': ('s', 0.1), 'A': ('rpm/s per load', 100), 'K': ('load per % throttle', 0.001),
          'TZ': ('% throttle', 0.1), 'L0': ('load', 0.005), 'CA': ('s', 0.01), 'IDLE': ('% throttle', 0.1), 'KP': ('% throttle per % pedal', 0.01), 'ASR': ('rpm', 25), 'ASU': ('rpm', 25), 'ASM': ('% pedal', 1),
-         'BITE': ('rpm/s', 50)}
+         'BITE': ('rpm/s', 50),
+         'FTEN': ('on/off', 1), 'FTPED': ('% pedal', 1), 'FTMRG': ('rpm', 25), 'FTLEAD': ('s', 0.01), 'FTVMIN': ('km/h', 1),
+         'FTMAX': ('s', 0.1), 'FTCL': ('% pedal', 0.5)}
 _FULL = {'OFSU': 'Upshift RPM above Next Gear', 'OFSD': 'Downshift RPM above Next Gear', 'STRU': 'Upshift Strength', 'STRD': 'Downshift Strength',
          'LEADU': 'Upshift Look Ahead', 'LEADD': 'Downshift Look Ahead', 'STOP': 'Downshift Ease Off Early', 'TU': 'Upshift Time Limit',
          'TD': 'Downshift Time Limit', 'A': 'Engine Model - RPM per Second per Load', 'K': 'Engine Model - Load per Throttle at 1000 RPM',
          'TZ': 'Engine Model - Throttle with No Load', 'L0': 'Engine Model - Load at That Throttle', 'CA': 'Engine Model - Air Delay at 1000 RPM',
          'IDLE': 'Engine Model - Idle Throttle', 'KP': 'Engine Model - Throttle per Pedal', 'ASR': 'Anti-Stall Holds above RPM', 'ASU': 'Pulling Away - RPM Rise',
-         'ASM': 'Anti-Stall Maximum Pedal', 'BITE': 'Pulling Away - Extra Load that Means the Clutch Bites'}
+         'ASM': 'Anti-Stall Maximum Pedal', 'BITE': 'Pulling Away - Extra Load that Means the Clutch Bites',
+         'FTEN': 'Flat-Foot Upshift - Shut the Throttle (1 = on)', 'FTPED': 'Flat-Foot Upshift - Minimum Pedal',
+         'FTMRG': 'Flat-Foot Upshift - Open Again at Next Gear plus', 'FTLEAD': 'Flat-Foot Upshift - Open Again Early by',
+         'FTVMIN': 'Flat-Foot Upshift - Minimum Speed', 'FTMAX': 'Flat-Foot Upshift - Shut for at Most', 'FTCL': 'Flat-Foot Upshift - Pedal While Shut'}
 SCALINGS = ''.join(f'<scaling name="shc_{k.lower()}" units="{u}" toexpr="x" frexpr="x" format="%0.{0 if i >= 1 else 2 if i >= 0.01 else 4}f" '
                    f'min="{LIMITS[k][0]:g}" max="{LIMITS[k][1]:g}" inc="{i:g}" storagetype="float" endian="big"/>\n' for k, (u, i) in _UNIT.items())
 TABLES = ''.join(f'<table level="4" type="1D" category="{CAT}" swapxy="true" name="Shift Controller - {n} (custom patch)" '
@@ -1434,7 +1856,11 @@ def attach_core():
     def patch(rom, A, *a, **kw):
         had = read_tables(rom) if installed(rom, A) else None
         remove(rom, A)
-        notes = _patch(rom, A, *a, **kw)
+        st['had'] = had                     # add-ons inside (flames' show mode) ask what will be in the file
+        try:
+            notes = _patch(rom, A, *a, **kw)
+        finally:
+            st.pop('had', None)
         want = st['want'] if st['want'] is not None else (had if had else False)
         if want is not False and not revmatch_in(rom, A): want = False
         if want is not False:
