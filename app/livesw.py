@@ -1685,7 +1685,7 @@ def attach(app):
     ttk.Label(fr, text='Switch autoblip, smart flat-foot shift, launch '
                        'control (with its RPM) and overrun crackle (with its time and strength) from the Live switches tab while the car runs. The '
                        'ECU remembers them in keep-alive RAM; a battery disconnect or a flash goes back to this file\'s '
-                       'settings. Not yet tested on a car.', style='Hint.TLabel', wraplength=760).grid(
+                       'settings.', style='Hint.TLabel', wraplength=760).grid(
         row=0, column=0, sticky='w', padx=4, pady=(2, 4))
     _set_defaults, _save = app.set_defaults, app.save_patched
 

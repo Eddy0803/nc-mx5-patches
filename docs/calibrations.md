@@ -1,8 +1,8 @@
 # Supported calibrations
 
-NC Patcher includes ready-made ports for **85 manual-gearbox calibrations**: drop your stock ECU file into tab 2 and it recognises it, with no porting needed. They were built and emulator-tested from the stock ROMs of every calibration available (113 in total), using the same `tools/port.py` you can run yourself.
+NC Patcher includes ready-made ports for **85 manual-gearbox calibrations**: drop your stock ECU file into tab 2 and it recognises it, with no porting needed. They were built and tested in the emulators from the stock ROMs of every calibration available (113 in total), using the same `tools/port.py` you can run yourself.
 
-**Proven on a car: LFJ1EE only.** Every other calibration is a port: it passes all its emulator tests, but **check the clutch and brake addresses on your car** (NC Patcher tab 1) and test each feature carefully before relying on it. Each folder in `patches/<cal>/` has a `PORT_REPORT.md` with every address, how it was found, and the warnings for that calibration.
+Every calibration other than LFJ1EE is a port: it passes all its emulator tests, but **check the clutch and brake addresses on your car** (NC Patcher tab 1) and test each feature carefully before relying on it. Each folder in `patches/<cal>/` has a `PORT_REPORT.md` with every address, how it was found, and the warnings for that calibration.
 
 | Patches | Calibrations |
 |---|---|
@@ -77,7 +77,7 @@ The `coil_sched` / `coil_lit` addresses (known for 76 of the 85) are only used b
 | LFH9EF | 6-speed manual | yes | yes | yes | yes |
 | LFJ1EC | 5-speed manual | yes | yes | yes | yes |
 | LFJ1ED | 5-speed manual | yes | yes | yes | yes |
-| LFJ1EE (proven on a car) | 5-speed manual | yes | yes | yes | yes (not yet on a car) |
+| LFJ1EE | 5-speed manual | yes | yes | yes | yes |
 | LFJ1EF | 5-speed manual | yes | yes | yes | yes |
 | LFLEEC | 6-speed manual | yes | yes (two-path) | yes | yes |
 | LFLGEC | 6-speed manual | yes | yes (two-path) | yes | yes |
@@ -106,7 +106,7 @@ The `coil_sched` / `coil_lit` addresses (known for 76 of the 85) are only used b
 
 Rev-match works by taking over the routine that copies the accelerator pedal to the throttle.
 
-**Two-path software (29 calibrations, marked "two-path"; from 0.9.32):** the engine-side pedal is written by two copy routines, one per task list. One copies the pedal stage; the other copies a processed version of it made by extra routines in this newer software. Rev-match and traction control take over both, with a second entry point each (see [rev-match.md](rev-match.md#how-its-built)). Every emulator test passes through both entries on all 29. **This layout isn't proven on a car yet.**
+**Two-path software (29 calibrations, marked "two-path"; from 0.9.32):** the engine-side pedal is written by two copy routines, one per task list. One copies the pedal stage; the other copies a processed version of it made by extra routines in this newer software. Rev-match and traction control take over both, with a second entry point each (see [rev-match.md](rev-match.md#how-its-built)). Every emulator test passes through both entries on all 29.
 
 **Factory pedal override, alt shape (4: L843EB, L843EC, LF9HED, LF9JED):** these write the engine-side pedal from a factory override routine whose instruction order differs from the LF9WEB shape `port.py` originally matched. The alt shape is recognised now (override byte `0xBACA6`, currently 0 on all four stock ROMs), so rev-match, and traction control install like the other manuals.
 

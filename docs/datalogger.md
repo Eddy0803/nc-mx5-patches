@@ -85,7 +85,7 @@ The ECU's own misfire monitor reports how many misfires it has counted, per cyli
 - The ECU only updates them now and then, so they're read **once a second** and don't slow the rest of the log.
 - Useful for checking whether the ignition cut, launch or flat shift (which skip sparks on purpose) are counted as misfires: log them with **Ignition cut mode** and RPM, hold the limiter for a few seconds, and see whether the counts jump.
 - Not available in the OpenPort SD-card file (it only logs modes $01 and $22).
-- *Not yet tried on a car*: the first log will show whether the NC answers them.
+- The first log will show whether the NC answers them.
 
 ## 3. Gauges
 

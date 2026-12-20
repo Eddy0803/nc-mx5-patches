@@ -2,7 +2,7 @@
 
 Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFGJED ROM and the stock LFJ1EE reference.
 
-**Emulators: ALL PASS.** **Not tested on a car.**
+**Emulators: ALL PASS.**
 
 ## Built
 - `lfgjed_igncut.patch` - ignition-cut limiter, launch control, flat-foot shift
@@ -12,7 +12,7 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFGJED
 - `addresses.json` - the addresses below; `lfgjed_custom_tables.xml` - NC Flash / EcuFlash table definitions
 
 ## Warnings and what you still have to do
-- two-path throttle software: the engine-side pedal 0xFFFF6CF8 is written by two copy routines, one per task list: 0x39E5E copies the pedal stage 0xFFFF6CFC (task literal 0x16b0c), 0x39E68 copies the processed value 0xFFFFA82C (task literal 0x186d4). Rev-match and traction control take over both (a second entry point each), so the throttle request is always max(that path, the rev-match blip). This layout is NOT yet proven on a car: test rev-match carefully. The pedal stage has a factory pedal override (calibration byte 0xC2CA6, currently 0); while it is not 0, both copies run unchanged.
+- two-path throttle software: the engine-side pedal 0xFFFF6CF8 is written by two copy routines, one per task list: 0x39E5E copies the pedal stage 0xFFFF6CFC (task literal 0x16b0c), 0x39E68 copies the processed value 0xFFFFA82C (task literal 0x186d4). Rev-match and traction control take over both (a second entry point each), so the throttle request is always max(that path, the rev-match blip). Test rev-match carefully. The pedal stage has a factory pedal override (calibration byte 0xC2CA6, currently 0); while it is not 0, both copies run unchanged.
 - The clutch and brake addresses come from code similarity: CONFIRM on the car with RAM snapshots before relying on them.
 - rev-match gearing (RPM per km/h) was calculated from this ROM's 6-speed manual ratios and final drive (138.4, 82, 59.5, 42.7, 36.3, 28.6) assuming stock tyre size - check it against a datalog (docs/rev-match.md) if you run different tyres.
 

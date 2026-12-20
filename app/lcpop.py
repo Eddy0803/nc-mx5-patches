@@ -1,5 +1,4 @@
-"""Launch pops (LFJ1EE, and every calibration ported for the Ford-derived extras; the addresses below are LFJ1EE's): launch control that holds like a tuned VW / Audi. The pops work on the car
-(18 Dec 2026); the extra fuel is not yet tested on a car.
+"""Launch pops (LFJ1EE, and every calibration ported for the Ford-derived extras; the addresses below are LFJ1EE's): launch control that holds like a tuned VW / Audi.
 
 The plain launch cut drops every spark above Launch RPM and brings them all back 100 rpm lower: a slow bounce. Near the
 launch RPM this fires a few cylinders, skips a few, over and over, at a set number of pops a second, and picks how many
@@ -1101,8 +1100,7 @@ def attach(app):
         ttk.Entry(fr, textvariable=app.pop_vars[k], width=7).grid(row=i, column=1, sticky='w')
         ttk.Label(fr, text=tip, style='Hint.TLabel').grid(row=i, column=2, sticky='w', padx=4)
     ttk.Label(fr, text='Holds the launch RPM steady by firing a few cylinders and skipping a few, many times a second, with late '
-                       'sparks. The unburnt fuel goes off in the exhaust: hard on the catalytic converter, keep holds short. '
-                       'Pops tested on the car; extra fuel not yet.', style='Hint.TLabel', wraplength=700).grid(
+                       'sparks. The unburnt fuel goes off in the exhaust: hard on the catalytic converter, keep holds short.', style='Hint.TLabel', wraplength=700).grid(
         row=5, column=0, columnspan=3, sticky='w', padx=4, pady=(2, 4))
     _set_defaults, _save = app.set_defaults, app.save_patched
 

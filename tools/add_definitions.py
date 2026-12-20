@@ -56,7 +56,7 @@ RETIRED_TABLES = {
     'TC - Ease Off Rate, level steps per call (255 = full) (custom patch)': 'fe3a2',
     # rev-match up to 0.9.54: one RPM-per-km/h number per gear; now final drive x gear ratio x constant (0xFD000)
     'Rev Match - RPM per km/h, 1st to 6th, 0 = no gear (custom patch)': 'fe328',
-    # rotational idle: withdrawn, it did not work on the car
+    # rotational idle: withdrawn
     'Rotational Idle - Enable (custom patch)': 'ff580',
     'Rotational Idle - Period, cut every N firing events (custom patch)': 'ff584',
     'Rotational Idle - Cylinders per cut (custom patch)': 'ff588',

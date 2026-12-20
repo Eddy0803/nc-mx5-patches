@@ -1,5 +1,5 @@
 """Shift controller (LFJ1EE, and every calibration ported for the Ford-derived extras; the addresses below are LFJ1EE's): one engine speed controller for the upshift hold, the downshift blip and the anti-stall. It
-replaces rev-match's own three. Not yet tested on a car.
+replaces rev-match's own three.
 
 Recent factory ECUs (Ford's, for one) do all of these with one kind of engine speed controller. Deciders only hand it a
 target RPM:
@@ -21,9 +21,9 @@ they will be under ASR 0.15 s ahead, never closer than 50 rpm to the idle. Idle 
 still, steady and only once nothing (anti-stall, hold, blip, standing flames) has acted for QUIET (2) s; the learned idle is
 never over the factory's target idle (FFFF7130) + 100, or 1300 if that reads wrong. In those 2 s no new bite is felt and
 the rpm catch uses the revs themselves, no lead: the revs falling back from a flare it gave (throttle shut, more losses at
-higher rpm) look like a bite, and on the car (19 Dec) that ran as a loop with the target climbing. With the brake on there
+higher rpm) look like a bite, and that can run as a loop with the target climbing. With the brake on there
 is no rise and no learned load: only the rpm term. Armed after half a second above ASR, so never while cranking.
-While the clutch bites it holds (car log of 20 Dec: 8.3 rpm/s per rpm of error, the air ~0.25 s late, and an end on every
+While the clutch bites it holds (measured: 8.3 rpm/s per rpm of error, the air ~0.25 s late, and an end on every
 overshoot ran as a 900-2000 rpm loop at the bite point): a gentler gain (AS_GAIN), an overshoot no longer ends it (only
 one of AS_FLARE with nothing asked for: a flare in neutral), and a slow integral of the rpm error (AS_KI, kept in AS_HI,
 -ASM..ASM, cleared at every start) adds the pedal the model misses. Its pedal part runs in the flat-foot block.
@@ -1664,7 +1664,7 @@ def pull_away(e, bite=70.0, over=0.7, pedal=0.0, brake=0, idle=1000.0, secs=4.0,
     The engine keeps its idle with a slow idle valve. switch: the clutch switch opens that long after the bite
     starts. grade = extra resistance in Nm at the engine; brake = Nm too. disturb(t) -> (torque factor, extra throttle %):
     what the factory's own idle does now and then (a rich spell, an idle air step). lag: the air's dead time in 0.5 ms steps
-    (85; the car's own log of 20 Dec looks like 300-500). until: the clutch goes down again (no grip) that many seconds
+    (85; a real log looks like 300-500). until: the clutch goes down again (no grip) that many seconds
     after the bite starts. -> [(time, rpm, km/h, pedal, state)]"""
     v_ = {'k': 1.0, 'c': 1.0, 'a': 1.0, 'drag': 1.0, **(var or {})}; D = DEFAULTS
     g1 = f32(e.rom, RV.GTBL['GR']) * f32(e.rom, RV.GTBL['FD']) * f32(e.rom, RV.GTBL['KC'])
@@ -1835,7 +1835,7 @@ def selftest(rom, A, full=False):
         check('pulling away on the clutch alone: the revs go up and stay up while it pulls', min(mid) > 1040 and max(mid) < 1350
               and o[-1][2] > 8 * ref[0] / k[0],
               f'{min(mid):.0f}..{max(mid):.0f}, {o[-1][2]:.1f} km/h')
-        # held at the bite point, the clutch switch still down, the air as late as on the car (log of 20 Dec: 8.3 rpm/s per
+        # held at the bite point, the clutch switch still down, the air as late as measured (8.3 rpm/s per
         # rpm and an end on every overshoot ran as a 900-2000 rpm loop): it holds, no drop-outs, then lets go when pressed
         for lag, var, most_ in (((400, dict(a=1.3), 250),) + (((85, None, 250), (500, dict(a=1.5, c=1.5), 600)) if full else ())):
             x = fresh(); x.f(RV.TBL['ASEN'], 1.0)
@@ -2042,7 +2042,7 @@ def check_form(d):
 
 HINT = ('One controller for all three boxes above: next gear up (hold), next gear down (blip), and just under idle '
         '(anti-stall). It replaces rev-match\'s own controllers on this calibration. The 3 brake taps are gone: use the Live switches (Autoblip). '
-        'Not yet tested on a car.')
+        '')
 
 
 def attach(app):

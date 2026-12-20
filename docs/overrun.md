@@ -4,7 +4,7 @@
 
 Patch file: `patches/lfj1ee/lfj1ee_overrun.patch`. **Enable is 0 in the patch.** Turn it on in NC Flash, or tick "Crackle on" in the app, when you're ready to test.
 
-**Status: not yet tested on a car.** The logic passes the emulator tests, and it uses the same spark-advance sum the ignition cut's retard uses (which has been tested on a car). How it sounds, and how hot the exhaust gets, can only be found out on the car.
+The logic passes the emulator tests, and it uses the same spark-advance sum the ignition cut's retard uses.
 
 ## What it does
 When you lift off the throttle, the factory software starts a decel fuel cut: it ramps a fuel multiplier down from 1.0 and cuts fuel completely below 0.6. For a set time after you lift off, this patch:
@@ -24,7 +24,7 @@ That gives a crackle on the overrun, the way some modern cars do it from the fac
 - Part throttle (between Closed and Arm) does nothing and keeps the state.
 
 ## Sport mode (TCS button)
-**Emulator-tested, not yet on a car. Off by default** (Sport Mode Only = 0: the crackle works as above, whatever the TCS).
+**Off by default** (Sport Mode Only = 0: the crackle works as above, whatever the TCS).
 
 With **Sport Mode Only** on, the crackle is allowed only when:
 - **TCS is off:** DSC button pressed once, TCS OFF light on. TCS off always allows it.

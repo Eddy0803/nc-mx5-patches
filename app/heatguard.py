@@ -1,5 +1,5 @@
 """Heat guard (LFJ1EE, and every calibration ported for the Ford-derived extras; the addresses below are LFJ1EE's): one shared allowance, in seconds, for everything that burns fuel late or
-sends it unburnt into the exhaust. Not yet tested on a car.
+sends it unburnt into the exhaust.
 
 It does not guess a catalyst temperature: the factory model (FFFF7768) doesn't see skipped sparks and takes an overrun with
 crackle for a fuel cut, and it is made for the stock exhaust. It only limits how much heat-making there is in a row:
@@ -595,7 +595,7 @@ def check_form(d):
 
 
 HINT = ('Launch pops, brap and flames count in full. Used up = they stop until some is earned back; the rev limiter, launch control '
-        'and flat shift keep working. These are estimates, not a measured catalyst temperature. Not yet tested on a car.')
+        'and flat shift keep working. These are estimates, not a measured catalyst temperature.')
 
 
 class HeatCard:

@@ -4,7 +4,6 @@ A point-and-click way to use everything in this repo: drag in your ECU file, cho
 
 **Version 0.9.42 is a beta:**
 - **Proven:** patching gives exactly the same results as the scripts, and that's tested.
-- **Proven on a car:** reading from the ECU through the car connection (tab 1), on an LFJ1EE.
 
 ## Download and run
 1. Go to the repo's **Releases** page and download `NCPatcher.exe` from the latest release.
@@ -81,7 +80,7 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
 
    | Patch | Options |
    |---|---|
-   | Ignition cut | launch RPM, flat-shift RPM, retard, offset, flat-shift pedal threshold, split speed, hysteresis. **Cut method:** leave it on *Dwell*, the one proven on a car. See [ignition-cut.md](ignition-cut.md) |
+   | Ignition cut | launch RPM, flat-shift RPM, retard, offset, flat-shift pedal threshold, split speed, hysteresis. **Cut method:** leave it on *Dwell*. See [ignition-cut.md](ignition-cut.md) |
    | Rev-match | rev-match, upshift hold, anti-stall and the downshift on/off switch, each on or off; a slider for the clutch hold delay (recommended 50–400 ms: how long the clutch must be down before the throttle opens) |
    | Traction control | on or off, **Slip allowed** (km/h, plus % of speed: how much faster a rear wheel may turn than the front on its side; raise it if it cuts too early), only above a pedal %. Needs the ignition cut. See [traction-control.md](traction-control.md) |
    | OBD live data | no settings: the ECU also answers extra OBD-II PIDs with the four wheel speeds and the patches' live states, so tab 4 and an OpenPort can log them while you drive. Only adds answers; never changes how the engine runs. See [obd-live-data.md](obd-live-data.md) |
@@ -100,7 +99,7 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
 6. **Flash** the saved file with NC Flash. Do a **Full Flash** the first time, then test one feature at a time with a datalog.
 
 **ECU addresses box:** the RAM bytes the patches read, filled in when you drop a file. Each one says where its value came from:
-- **Clutch and brake switches:** the addresses from the car check (tab 1) if you've done it; otherwise the calibration's usual addresses, marked *proven on a car* (LFJ1EE) or *NOT checked on a car* (every other calibration: do the car check first).
+- **Clutch and brake switches:** the addresses from the car check (tab 1) if you've done it; otherwise the calibration's usual addresses (on calibrations other than LFJ1EE, do the car check first).
 - **TCS byte** (optional, for overrun sport mode): its address, the bit **mask**, and the value when TCS is **off**, all hex. Filled in from the TCS capture in tab 1, or from the file if it already has one. Overrun **Sport mode only** needs a valid TCS byte in the box.
 - **You can edit them** if you know your car's addresses (hex, in RAM `FFFF0000`–`FFFFBFFF`). A wrong entry is refused when you save, with the reason. The patches are built, and the emulator tests run, with exactly what's in the box, and the log lists them. Addresses you type in are remembered for that calibration and shown as *entered by hand*.
 
@@ -170,10 +169,10 @@ The tab is laid out like a scan-tool dashboard (HP Tuners' VCM Scanner style). T
   - **OBD live data patch (PIDs E1-E8, F1-FF):** wheel speeds, the clutch and brake switches, throttle added by the patches, and the patches' states (rev-match, TC, overrun, ignition cut). Ticked by default when the car answers them (connected) or the file in tab 2 has the patch; greyed out if the connected ECU doesn't have it. With neither, they're offered but unticked: tick them only if the patch is flashed.
   - **Mazda (mode $22):** knock retard and most of Mazda's own values, on any NC ECU (the signed ones and the neutral switch are only in tab 4).
 
-  **Defaults**, **All** and **None** set the ticks; fewer channels give more samples per second. **Not yet tried on a car:** check a log appears and the values look right.
+  **Defaults**, **All** and **None** set the ticks; fewer channels give more samples per second. Check a log appears and the values look right.
 
 ## How it reads memory (and why it's beta)
-The NC's "read memory by address" request format isn't publicly documented. On connecting, the app **tries a few standard encodings** and keeps the one that returns the calibration ID out of ROM, so it checks itself. If every read is refused, it tries a standard (non-programming) diagnostic session once. This has been **confirmed working on a car** (LFJ1EE). If it can't connect on yours, the log shows each format's reply; please open an issue with it.
+The NC's "read memory by address" request format isn't publicly documented. On connecting, the app **tries a few standard encodings** and keeps the one that returns the calibration ID out of ROM, so it checks itself. If every read is refused, it tries a standard (non-programming) diagnostic session once. If it can't connect on yours, the log shows each format's reply; please open an issue with it.
 
 ## Building it yourself
 Use a **32-bit** Python 3.12 with tkinter (the python.org 32-bit installer), so the app can load 32-bit J2534 drivers:

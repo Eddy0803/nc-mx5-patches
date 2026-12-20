@@ -1,4 +1,4 @@
-"""Flat-shift extras (LFJ1EE, and every calibration ported for the Ford-derived extras), on top of the ignition cut. Not yet tested on a car.
+"""Flat-shift extras (LFJ1EE, and every calibration ported for the Ford-derived extras), on top of the ignition cut.
 
 1) DSG brap: the first N firings after a flat shift starts (clutch in, moving, full pedal) fire normally (no cut) with
    heavy extra spark retard, so they burn late in the exhaust: one fat "brap" per clutch press, like a DSG upshift.
@@ -590,7 +590,7 @@ def attach(app):
         ttk.Entry(fr, textvariable=app.fsx_vars[k], width=7).grid(row=i, column=1, sticky='w')
         ttk.Label(fr, text=tip, style='Hint.TLabel').grid(row=i, column=2, sticky='w', padx=4)
     ttk.Label(fr, text='One brap per clutch press, and none at or above the normal rev limit. Uses the COP ignition cut\'s '
-                       'flat shift. Not yet tested on a car.', style='Hint.TLabel', wraplength=700).grid(
+                       'flat shift.', style='Hint.TLabel', wraplength=700).grid(
         row=3, column=0, columnspan=3, sticky='w', padx=4, pady=(2, 4))
     rv_sec = app.sections.get('revmatch') or app.sections['igncut']
     fr2 = app.make_section('fsx_smart', 'Flat-foot shift, smart: cuts at the next gear\'s RPM - needs rev-match and the ignition cut',
@@ -601,8 +601,8 @@ def attach(app):
         ttk.Label(fr2, text=tip, style='Hint.TLabel').grid(row=i, column=2, sticky='w', padx=4)
     ttk.Label(fr2, text='While flat shifting, the cut point is the next gear\'s RPM at your speed (rev-match\'s gearing table), '
                         'plus the offset. In top gear, if the gear is not known, or if the clutch was already in before you '
-                        'floored it, it cuts at a fixed 6500 rpm (or the file\'s own Flat Shift RPM). Off = no flat-foot shift. '
-                        'Not yet tested on a car.', style='Hint.TLabel', wraplength=700).grid(
+                        'floored it, it cuts at a fixed 6500 rpm (or the file\'s own Flat Shift RPM). Off = no flat-foot shift.'
+                        '', style='Hint.TLabel', wraplength=700).grid(
         row=2, column=0, columnspan=3, sticky='w', padx=4, pady=(2, 4))
 
     # flat-foot shift is always smart here: no Flat-shift RPM box (row 2 of the ignition cut's settings)

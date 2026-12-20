@@ -1,6 +1,5 @@
 """
-The per-firing dwell cut (LFJ1EE, and every calibration with the Ford-derived extras' addresses). Proven on a car in December 2026: launch control held 2900-3000, 3900-4000 and
-2400-2500 rpm, no stall.
+The per-firing dwell cut (LFJ1EE, and every calibration with the Ford-derived extras' addresses).
 
 The COP coil literal 0x1A7C0 is only used by a rare special-mode loop on LFJ1EE, so the cut chain hanging off it
 (fsplus BRAPCOIL -> the ignition cut / TC coil hook at 0xFF400) never ran on the car. This runs that

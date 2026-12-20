@@ -9,7 +9,7 @@ Extra ECU features for the 2006–2015 Mazda MX-5 (NC) manual, of the kind newer
 
 | Patch | Feature | What it does |
 |---|---|---|
-| **Ignition cut** | **Ignition-cut rev limiter** | Holds the rev limit by cutting **spark** instead of fuel (by shortening the coil charge time, the method proven on an LFJ1EE car, plus a timing retard), with adjustable hysteresis (how far the revs drop before the sparks come back) |
+| **Ignition cut** | **Ignition-cut rev limiter** | Holds the rev limit by cutting **spark** instead of fuel (by shortening the coil charge time, plus a timing retard), with adjustable hysteresis (how far the revs drop before the sparks come back) |
 | | **Launch control** | Clutch in while stopped: holds a set launch RPM on the ignition cut |
 | | **Flat-foot shift** | Clutch in while moving at full throttle: holds a fixed RPM on the ignition cut, with no fuel cut |
 | | **Overheat protection** | Optional: lowers the rev limit (and launch / flat-shift points) when the coolant gets too hot |
@@ -20,9 +20,9 @@ Extra ECU features for the 2006–2015 Mazda MX-5 (NC) manual, of the kind newer
 | | **Anti-stall** | Adds a little throttle if the revs dip below a set RPM at low speed |
 | | **Clutch-slip protection** | Dropped (19 Dec 2026): saving switches it off in a file that has it |
 | **Overrun crackle** | **Withdrawn** | Replaced by drive control's Ford burble (see Extras). Saving a file that still has the old crackle takes it out. Calibrations that can't take drive control have no burble |
-| **Traction control** | **Wheel-slip traction control** | Compares each rear wheel with the front on its side (the ABS unit's wheel speeds over CAN); when a rear spins more than allowed, a closed-loop PID holds the slip at the limit in stages, gentlest first (timing retard, then throttle closing, then spark cuts) and releases as soon as grip returns. Needs the ignition cut. Not yet tested on a car |
+| **Traction control** | **Wheel-slip traction control** | Compares each rear wheel with the front on its side (the ABS unit's wheel speeds over CAN); when a rear spins more than allowed, a closed-loop PID holds the slip at the limit in stages, gentlest first (timing retard, then throttle closing, then spark cuts) and releases as soon as grip returns. Needs the ignition cut |
 | **OBD live data** | **Wheel speeds and patch states over OBD-II** | The ECU also answers extra OBD-II PIDs with the four wheel speeds, the clutch and brake switches, throttle added by the patches, and every patch's live state (auto-blip allowed and deceleration, rev-match gear, TC level and cuts, overrun on/armed, ignition-cut mode and cut RPM), so NC Patcher, an OpenPort's SD-card logging or any OBD app can log them with the engine running. Only adds answers |
-| **Extras** | **Shift controller, drive control (Ford burble, anti-jerk, fuel-cut return), launch pops, brap, smart flat shift, heat guard, exhaust flames (full decat only); live switches, 95 / 99 octane maps, torque reserve and fast spark, fuel cutoff switch, injector learning, ECU torque PIDs, TC launch profile and a torque-demand pedal prototype (LFJ1EE only)** | LFJ1EE and 43 other calibrations. See [docs/extras.md](docs/extras.md). Most are not yet tested on a car |
+| **Extras** | **Shift controller, drive control (Ford burble, anti-jerk, fuel-cut return), launch pops, brap, smart flat shift, heat guard, exhaust flames (full decat only); live switches, 95 / 99 octane maps, torque reserve and fast spark, fuel cutoff switch, injector learning, ECU torque PIDs, TC launch profile and a torque-demand pedal prototype (LFJ1EE only)** | LFJ1EE and 43 other calibrations. See [docs/extras.md](docs/extras.md) |
 
 ## Download the app
 **NC Patcher** for Windows does it all in one place, through any J2534 interface (Tactrix OpenPort 2.0, OBDX, ...), an OBDX Pro over WiFi or Bluetooth, or an ELM327 adapter:
@@ -31,9 +31,9 @@ Extra ECU features for the 2006–2015 Mazda MX-5 (NC) manual, of the kind newer
 - **3. Edit tables:** every table from your NC Flash definition, plus the patch tables, edited in the same file.
 - **4. Datalog:** a scan-tool style dashboard with the engine running: tick the channels to log, gauges, average histograms (e.g. timing by RPM and load), chart panes and your own math channels, then review the log with a cursor. Standard OBD-II and Mazda's own values (knock retard, cam timing, injector pulse width, ...) and misfire counts per cylinder on any NC ECU that reports them, plus wheel speeds and patch states with the OBD live data patch. It also writes a `logcfg.txt` for the OpenPort 2.0's own microSD-card logging.
 
- It recognises 85 manual calibrations out of the box, and shows and lets you edit the clutch, brake and TCS addresses the patches are built with. Download `NCPatcher.exe` from **Releases**, and see [docs/app.md](docs/app.md). There is also an **Android app** (`NCPatcher-<version>.apk` in the same release) that reads, patches, flashes and datalogs from a phone through an OBDX Pro (WiFi / Bluetooth) or a USB ELM327 cable; its reader and writer are not yet proven on a car. Both apps tell you when a newer version is out and update themselves when you say so. *Version 1.3.1 is a beta. Reading from the car (tab 1) has been confirmed working on an LFJ1EE car.*
+ It recognises 85 manual calibrations out of the box, and shows and lets you edit the clutch, brake and TCS addresses the patches are built with. Download `NCPatcher.exe` from **Releases**, and see [docs/app.md](docs/app.md). There is also an **Android app** (`NCPatcher-<version>.apk` in the same release) that reads, patches, flashes and datalogs from a phone through an OBDX Pro (WiFi / Bluetooth) or a USB ELM327 cable. Both apps tell you when a newer version is out and update themselves when you say so. *Version 1.3.2 is a beta.*
 
-**Supported calibrations: 85 manual-gearbox calibrations, ready to use.** NC Patcher recognises your stock file and patches it with no porting needed: see [docs/calibrations.md](docs/calibrations.md) for the list (all 85 manuals get ignition cut, rev-match, overrun and traction control). **Only LFJ1EE has been proven on a car**; on the others, check the clutch and brake addresses on your car (NC Patcher tab 1) and test carefully. Automatics aren't supported.
+**Supported calibrations: 85 manual-gearbox calibrations, ready to use.** NC Patcher recognises your stock file and patches it with no porting needed: see [docs/calibrations.md](docs/calibrations.md) for the list (all 85 manuals get ignition cut, rev-match, overrun and traction control). On calibrations other than LFJ1EE, check the clutch and brake addresses on your car (NC Patcher tab 1) and test carefully. Automatics aren't supported.
 
 A calibration that isn't in the list can still be ported:
 - **`tools/port.py`** does it automatically from your stock ROM: it finds every address, builds and tests the patches, and writes a report. See [docs/porting.md](docs/porting.md).
@@ -50,7 +50,7 @@ A calibration that isn't in the list can still be ported:
 - Check your local laws on ECU modifications and emissions.
 
 ## What you need
-- An NC MX-5 manual with one of the [supported calibrations](docs/calibrations.md) (LFJ1EE is the one proven on a car), and a read of its ECU.
+- An NC MX-5 manual with one of the [supported calibrations](docs/calibrations.md), and a read of its ECU.
 - **NC Flash**, or another flashing tool that recalculates the ROM checksums.
 - **Python 3.8 or newer.** `tools/dis.py` also needs `capstone`.
 

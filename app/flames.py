@@ -1,4 +1,4 @@
-"""Exhaust flames (LFJ1EE, and every calibration ported for the Ford-derived extras; the addresses below are LFJ1EE's), for cars with no catalyst at all (full decat). Not yet tested on a car.
+"""Exhaust flames (LFJ1EE, and every calibration ported for the Ford-derived extras; the addresses below are LFJ1EE's), for cars with no catalyst at all (full decat).
 
 Two situations, one style picked in the app:
   lift-off   arm by pressing the pedal past Arm %, then lift to closed throttle: Duration seconds of flames, one burst a lift
@@ -2820,8 +2820,7 @@ HINT = ('Lift-off: press the pedal past "Arm above pedal", then lift off: flames
         'car stopped, in neutral, clutch down and brake on, hold the Show button on the Live switches tab: the revs are held at Show RPM '
         'and it flames in bursts. Clean blue: lambda 1.00 and late spark, no misfires. Long orange: richer and skips sparks; '
         'needs the cut method "Per-firing dwell". The Show button needs OBD live data in the file. At most 10 s of flames '
-        'in a row (then a rest), and hard limits in the ECU code. Only for a car with no catalytic converter. Not yet '
-        'tested on a car.')
+        'in a row (then a rest), and hard limits in the ECU code. Only for a car with no catalytic converter.')
 
 
 def attach(app):

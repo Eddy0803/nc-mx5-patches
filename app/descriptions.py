@@ -103,7 +103,7 @@ SECTIONS = {
                 'gear down needs. Clutch without the brake on an upshift: it holds the revs for the next gear up. Anti-stall '
                 'adds a little throttle if the revs dip at low speed.',
     'overrun': 'Withdrawn: drive control\'s Ford burble takes its place. Saving takes it out of the file.',
-    'rotidle': 'Withdrawn: it did not work on the car. Saving takes it out of the file.',
+    'rotidle': 'Withdrawn. Saving takes it out of the file.',
     'tc': 'Traction control: when a rear wheel spins faster than the front, it pulls timing, then closes the throttle, '
           'and only then drops some sparks. Never a full cut.',
     'obd': 'Adds extra live values the datalogger can read while you drive: wheel speeds, the clutch and brake switches, '

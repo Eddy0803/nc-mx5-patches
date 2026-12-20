@@ -439,7 +439,7 @@ def port(ref, tgt, cal, args, log):
                  f'one per task list: 0x{p1:05X} copies the pedal stage 0x{s1:08X} (task literal {", ".join(hex(x) for x in l1)}), '
                  f'0x{p2:05X} copies the processed value 0x{s2:08X} (task literal {", ".join(hex(x) for x in l2)}). Rev-match '
                  'and traction control take over both (a second entry point each), so the throttle request is always '
-                 'max(that path, the rev-match blip). This layout is NOT yet proven on a car: test rev-match carefully.'
+                 'max(that path, the rev-match blip). Test rev-match carefully.'
                  + (f' The pedal stage has a factory pedal override (calibration byte 0x{ovr:05X}, currently {tgt[ovr]}); '
                     'while it is not 0, both copies run unchanged.' if ovr is not None else ''))
         log(f'two-path pedal: 0x{p1:05X} ({s1:08X}) via {[hex(x) for x in l1]}, 0x{p2:05X} ({s2:08X}) via {[hex(x) for x in l2]}')
@@ -676,7 +676,7 @@ def run_port(ref_path, rom_path, cal, out=None, clutch=None, brake=None, allow_c
     ok = all(v[0] == 'ALL PASS' for v in results.values())
     # ---- report
     R = [f'# Port report: {cal}', '', f'Generated {datetime.date.today()} from a stock {cal} ROM and the stock LFJ1EE reference.',
-         '', f'**Emulators: {"ALL PASS" if ok else "FAILED - do not flash"}.** **Not tested on a car.**', '',
+         '', f'**Emulators: {"ALL PASS" if ok else "FAILED - do not flash"}.**', '',
          '## Built', f'- `{os.path.basename(pi)}` - ignition-cut limiter, launch control, flat-foot shift']
     R.append('- rev-match base: emulator-tested; it goes in with the shift controller (NC Patcher), no .patch file' if pr
              else '- rev-match / shift controller: **not possible** (see warnings)')
@@ -753,8 +753,7 @@ def update_ford(ref_path, rom_path, folder, log=print):
                        'launch pops, flames, heat guard and the per-firing dwell cut are not offered for this calibration. '
                        'Neither is rev-match (downshift blip, upshift hold, anti-stall): it runs only with the shift controller.')
         else:
-            sec.append('Available (shift controller, drive control, launch pops, flames, heat guard, per-firing dwell cut). '
-                       '**Not tested on a car on this calibration.**')
+            sec.append('Available (shift controller, drive control, launch pops, flames, heat guard, per-firing dwell cut).')
             sec += ['', '| Name | LFJ1EE | ' + A['cal'] + ' |', '|---|---|---|']
             sec += [f'| {k} | `0x{REF[k]:X}` | `0x{A[k]:X}` |' for k in AD.FORD_KEYS]
             sec.append(f'| per-firing dwell cut flash | `0xFB400` | `0x{A.get("cutchain_org", 0xFB400):X}` |')

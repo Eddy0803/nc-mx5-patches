@@ -1,4 +1,4 @@
-"""95 / 99 octane maps in one file (LFJ1EE). Not yet tested on a car.
+"""95 / 99 octane maps in one file (LFJ1EE).
 
 Two sets of the 16 fuel and timing tables. The factory tables are the 95 map; the 99 map is a second set in free flash.
 The choice is made on the Live switches tab and kept in keep-alive RAM until it's changed.
@@ -831,7 +831,7 @@ def attach(app):
     ttk.Label(fr, text='Keeps two sets of the fuel and timing tables in the file. The normal tables are the 95 map; the 99 map '
                        'starts as a copy and is under "99 octane map" in 3. Edit tables. Choose the map on the Live switches '
                        'tab; the ECU remembers it until you change it. Use the 99 map only with 99 octane in the '
-                       'tank. Not yet tested on a car.', style='Hint.TLabel', wraplength=740).pack(anchor='w', padx=4, pady=(2, 4))
+                       'tank.', style='Hint.TLabel', wraplength=740).pack(anchor='w', padx=4, pady=(2, 4))
     _set_defaults, _save = app.set_defaults, app.save_patched
 
     def set_defaults(stt=None):

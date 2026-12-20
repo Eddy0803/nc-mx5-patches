@@ -1,4 +1,4 @@
-"""Torque-demand pedal (prototype, LFJ1EE only). Not yet tested on a car. Off by default.
+"""Torque-demand pedal (prototype, LFJ1EE only). Off by default.
 
 Stock LFJ1EE is pedal -> throttle angle: the routine at 0x4057A picks a per-gear "APP to TP Desired" map (pedal x rpm)
 and writes the desired throttle to FFFF7234; later code clamps it between the "APP to TP Desired - Max / Min" maps
@@ -27,7 +27,7 @@ it lowers the pedal, so the demand drops with it.
 
 Flash: code 0xFCB00-0xFCBFF; tables 0xFDE00-0xFDFFF. RAM: FFFFAC9E u8 active, FFFFACE4 f32 demand (Nm).
 tests/addons.py checks no other patch uses them, none are referenced by LFJ1EE factory code.
-The units of FFFF7024 are taken to be the torque model's Nm (its tables run -30..217 Nm); not confirmed on a car:
+The units of FFFF7024 are taken to be the torque model's Nm (its tables run -30..217 Nm); to be checked:
 log FFFF7018 (actual torque) and FFFF7024 to check.
 """
 import os, struct
@@ -416,7 +416,7 @@ def attach(app):
         ttk.Entry(fr, textvariable=app.tqd_vars[k], width=7).grid(row=1, column=2 * c + 1, sticky='w')
     ttk.Label(fr, text='The torque table (Nm vs pedal and rpm) is in NC Flash: "Show the new tables in NC Flash". Off by '
                        'default; 100% pedal is no limit, so full throttle is stock. The throttle never opens past the '
-                       'factory "APP to TP Desired - Max" for that pedal. Not yet tested on a car: log Throttle plate deg, '
+                       'factory "APP to TP Desired - Max" for that pedal. Log Throttle plate deg, '
                        'Pedal %, and the ECU\'s actual torque (FFFF7018) first.',
               style='Hint.TLabel', wraplength=640).grid(row=2, column=0, columnspan=6, sticky='w', padx=4, pady=(2, 4))
     cur = {'DEM': DEFAULTS['DEM']}
@@ -456,4 +456,4 @@ def attach(app):
 
 
 import descriptions as _descriptions                # what this patch does (patch tab, both apps)
-_descriptions.EXTRA['tqd'] = 'Prototype: the pedal asks the ECU for an amount of torque instead of a throttle opening. Not tested on a car; off by default.'
+_descriptions.EXTRA['tqd'] = 'Prototype: the pedal asks the ECU for an amount of torque instead of a throttle opening. Off by default.'

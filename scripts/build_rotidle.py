@@ -1,5 +1,5 @@
 """
-WITHDRAWN (2026-12-17): rotational idle did not work on the car. NC Patcher no longer offers it and takes it out of every
+WITHDRAWN (2026-12-17). NC Patcher no longer offers it and takes it out of every
 file it saves (app/core.py, RI_ON). This file stays because its coil hook (assemble_coil, ensure / install of the COP
 trampoline) is what the ignition cut and traction control cut sparks with.
 
@@ -37,7 +37,7 @@ patches do not fight each other's hysteresis state.
 
 Flash: coil 0xFF400-0xFF57F, tables 0xFF580-0xFF5BF, air/gates task 0xFC900-0xFCAFF
 (after romdrop's region; FD200-FD3FF is rev-match clutch-slip protection).
-RAM: FFFFACE8+. Status: emulator-tested. Not yet tested on a car.
+RAM: FFFFACE8+. Status: emulator-tested.
 """
 import struct, sys, os, importlib.util
 

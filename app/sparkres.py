@@ -1,4 +1,4 @@
-"""Torque reserve and fast spark (LFJ1EE, needs the shift controller). Not yet tested on a car.
+"""Torque reserve and fast spark (LFJ1EE, needs the shift controller).
 
 Air is slow (the throttle and the intake take 0.1-0.3 s), spark acts on the next firing. Recent factory ECUs use both: air
 for the torque that's needed soon, spark (held back from its best) for the torque needed now. This does the same around the
@@ -1050,7 +1050,7 @@ def check_form(d):
 
 HINT = ('Pulling away: clutch down, brake off, a little more air with the spark held back, so the torque is there the moment the '
         'clutch bites. In shifts the spark does the fast part: upshift revs drop quicker, the blip overshoots less. Your own '
-        'accelerator always wins. Not yet tested on a car.')
+        'accelerator always wins.')
 
 
 def attach(app):

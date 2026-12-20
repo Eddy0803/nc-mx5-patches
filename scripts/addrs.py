@@ -118,7 +118,7 @@ def is_cal(rom, A):
 
 
 def dwell(A):
-    """the addresses for a build that cuts by shortening the coil dwell, the method proven on a car. On LFJ1EE the COP coil
+    """the addresses for a build that cuts by shortening the coil dwell. On LFJ1EE the COP coil
     hook never cut: the scheduler call it replaces only runs in a rare mode (car and code, 2026-12-13)"""
     return dict(A, coil_sched=None, coil_lit=None, coil_table=None)
 

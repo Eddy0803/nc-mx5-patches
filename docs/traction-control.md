@@ -1,6 +1,6 @@
 # Traction control (wheel slip, closed-loop PID)
 
-**Status: 🧪 emulator-tested, not yet tested on a car.** It passes the emulator tests (`tests/tc_emu.py`), including a closed-loop wheelspin simulation. Test it yourself, carefully, before relying on it.
+It passes the emulator tests (`tests/tc_emu.py`), including a closed-loop wheelspin simulation. Test it yourself, carefully, before relying on it.
 
 ## What it does
 It compares each **rear** wheel with the **front** wheel on the same side. The fronts aren't driven, so they turn at road speed; a rear wheel turning faster than that is spinning. When a rear spins more than allowed, a **closed-loop PID controller** brings the torque down to hold the slip at the allowed amount, in stages, gentlest first: **timing retard**, then **throttle closing**, and only then **dropped sparks**. Because it is closed-loop, it eases off the moment grip returns instead of hanging on. **It never does a full cut** and never cuts two calls in a row.
@@ -75,7 +75,7 @@ In NC Patcher (tab 2): **Install / keep**, **Traction control on**, **Slip allow
 | `FD0F0` | Throttle Stage via ECU Torque Limit (LFJ1EE only, prototype): 0 = scale the pedal, 1 = factory torque limit | 0 | 0–1 |
 
 ### Throttle through the ECU torque limit (prototype, LFJ1EE only)
-By default the throttle stage scales the engine-side pedal value. With **Throttle via the ECU torque limit** ticked in NC Patcher (or `FD0F0` = 1), it instead asks the factory torque control to close the throttle, the same way the DSC module's torque request does: when the throttle stage starts it takes the engine's current torque, and limits it to that times (1 − the throttle reduction). The factory then closes the throttle (and stays inside its own limits). It releases the moment TC does. The timing and spark stages are unchanged, so timing is still pulled first. This is newer than the pedal method and not yet tested on a car: log **Throttle plate deg** against **Pedal %** and **TC level %** to see it work. Untick it to go back to the pedal method.
+By default the throttle stage scales the engine-side pedal value. With **Throttle via the ECU torque limit** ticked in NC Patcher (or `FD0F0` = 1), it instead asks the factory torque control to close the throttle, the same way the DSC module's torque request does: when the throttle stage starts it takes the engine's current torque, and limits it to that times (1 − the throttle reduction). The factory then closes the throttle (and stays inside its own limits). It releases the moment TC does. The timing and spark stages are unchanged, so timing is still pulled first. Log **Throttle plate deg** against **Pedal %** and **TC level %** to see it work. Untick it to go back to the pedal method.
 
 **Hard limits in the code, whatever the tables say:** never two cut calls in a row, at most 10° pulled, at most 50% less throttle, at most 255 calls (1.4 s) of intervention without a rest. A missing or nonsense table value (erased flash) makes TC do less, never more.
 

@@ -323,6 +323,6 @@ class LogcfgDialog(tk.Toplevel):
         open(p, 'w', encoding='ascii', newline='\r\n').write(txt)
         messagebox.showinfo('NC Patcher', f'Saved {p} ({len(picked)} channels).\n\nCopy it to the ROOT of the OpenPort 2.0\'s microSD '
                                           'card, named exactly logcfg.txt. With the cable plugged in and the ignition on, it logs to '
-                                          'the card by itself. Not yet tried on a car: check a log appears and the values look right.',
+                                          'the card by itself. Check a log appears and the values look right.',
                             parent=self)
         self.destroy()

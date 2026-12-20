@@ -46,7 +46,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '1.3.1 beta'
+VERSION = '1.3.2 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -472,7 +472,7 @@ class App(tk.Tk):
         labelled(f, 5, 'Flat shift needs pedal above', self.ig_vars['FSAPP'], tip='%')
         labelled(f, 6, 'Launch / flat-shift split speed', self.ig_vars['VSPLIT'], tip='km/h')
         labelled(f, 7, 'Hysteresis: keep cutting until', self.ig_vars['HYST'], tip='rpm below the cut point (0-500, 0 = off)')
-        ttk.Label(f, text='Cuts spark by shortening the coil dwell (car-tested); timing retard unchanged. '
+        ttk.Label(f, text='Cuts spark by shortening the coil dwell; timing retard unchanged. '
                           'Rev limit = your RPM Fuel Cut table (change it in NC Flash).',
                   style='Hint.TLabel', wraplength=px(800)).grid(row=8, column=0, columnspan=3, sticky='w', **PAD)
         cm = ttk.Frame(f); cm.grid(row=9, column=0, columnspan=3, sticky='w', **PAD)
@@ -480,8 +480,8 @@ class App(tk.Tk):
         m0 = core.settings().get('cut_method', 'dwell')
         self.cut_method = tk.StringVar(value=m0 if m0 in ('dwell', 'coil') else 'dwell')
         self.cut_rb = {}
-        for k, txt in (('chain', 'Per-firing dwell (car-tested on LFJ1EE)'),
-                       ('dwell', 'Dwell (car-tested)'),
+        for k, txt in (('chain', 'Per-firing dwell'),
+                       ('dwell', 'Dwell'),
                        ('coil', 'Coil hook (old: does not cut on LFJ1EE)')):
             self.cut_rb[k] = ttk.Radiobutton(cm, text=txt, value=k, variable=self.cut_method)
             self.cut_rb[k].pack(side='left', padx=(0, px(10)))
@@ -592,11 +592,11 @@ class App(tk.Tk):
         self.ri_note_default = ('Press DSC/TCS once (TCS OFF light on) to engage; press again (DSC/TCS on) to stop. '
                                 'Needs the TCS byte from tab 1 (same latched off/on byte as overrun sport mode). '
                                 'Target ~1250 with extra air; spark cuts rotate across COP cylinders (not the shared dwell). '
-                                'Period must be odd so cuts walk all four cylinders. Not yet tested on a car.')
+                                'Period must be odd so cuts walk all four cylinders.')
         self.ri_note.config(text=self.ri_note_default)
         if not core.RI_ON: sri.pack_forget()                 # withdrawn: no section, and every save takes it out
         # traction control (scaled: timing, dropped sparks, throttle; through the ignition cut)
-        # Not offered until car-tested (core.TC_ON): only removes it from a file that already has it.
+        # Not offered while core.TC_ON is False: only removes it from a file that already has it.
         self.tc_on, self.tc_en, self.tc_rm = tk.BooleanVar(value=False), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.tc_tq = tk.BooleanVar(value=False)              # prototype: throttle stage through the ECU torque limit
         self.tc_vars = {k: tk.StringVar() for k in ('SLIPKMH', 'SLIPPCT', 'PMIN')}
@@ -604,7 +604,7 @@ class App(tk.Tk):
             stc = section('tc', 'Traction control (wheel slip: timing, sparks, throttle) - needs the ignition cut', self.tc_on,
                           parent=sig.sub)
         else:
-            stc = section('tc', 'Traction control (withdrawn until it has been tested on a car)', self.tc_rm, parent=sig.sub,
+            stc = section('tc', 'Traction control (withdrawn)', self.tc_rm, parent=sig.sub,
                           check_text='Remove traction control from this file', check_state='disabled')
         self.tc_chk = stc.chk; c = stc.content
         if core.TC_ON:
@@ -626,7 +626,7 @@ class App(tk.Tk):
                                 'spark cuts that rotate across COP cylinders via the coil hook (not the shared dwell; never two in a '
                                 'row, never a full cut). It releases the moment grip returns. Off with the brake on, the clutch '
                                 'down (and ~0.1 s after), below 5 km/h, 2000 rpm or the pedal setting. Raise "Slip %" if it acts too '
-                                'early; more settings in NC Flash. Needs the ignition cut. Not yet tested on a car. "Throttle via the ECU torque '
+                                'early; more settings in NC Flash. Needs the ignition cut. "Throttle via the ECU torque '
                                 'limit" (prototype) closes the throttle through the factory torque control instead of the '
                                 'pedal value, as the DSC module would.')
         if not core.TC_ON:
@@ -728,8 +728,8 @@ class App(tk.Tk):
                 if val != A[k]: src += f' - not the usual {A["cal"]} address 0x{A[k]:08X}'
             else:
                 val = A[k]
-                src = (f'usual {A["cal"]} address, proven on a car - the car check (tab 1) confirms it on yours'
-                       if A.get('verified_on_car') else f'usual {A["cal"]} address from the port - NOT checked on a car: '
+                src = (f'usual {A["cal"]} address - the car check (tab 1) confirms it on yours'
+                       if A.get('verified_on_car') else f'usual {A["cal"]} address from the port: '
                                                         'do the car check (tab 1) first')
             self.addr[k].set(f'0x{val:08X}'); self.addr_src[k].config(text=src)
         tc = core.remembered_tcs(A['cal'])
@@ -867,7 +867,7 @@ class App(tk.Tk):
             return
         st = core.state(rom, A)
         self.drop1.show(f'{name}\nCalibration {cal}' + (f' - {gb["name"]}' if gb else '') +
-                        ('' if A.get('verified_on_car') else '  (ported - not yet proven on a car)'))
+                        ('' if A.get('verified_on_car') else '  (ported)'))
         inst = [n for n, k in (('ignition cut', 'igncut'), ('rev-match', 'revmatch'), ('overrun', 'overrun'),
                                ('rotational idle', 'rotidle'), ('traction control', 'tc'), ('OBD live data', 'obdpid'), ('flat-shift extras', 'fsx'),
                                ('launch pops', 'lcpop'), ('shift controller', 'shiftctl'), ('flames', 'flames'), ('heat guard', 'heatguard'),

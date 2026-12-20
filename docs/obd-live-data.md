@@ -80,7 +80,7 @@ The literals are in checksummed code, as with the other patches' hooks: flash wi
 
 It passes on LFJ1EE, LFG3EE, LF9WEB and LFLPEA, alongside all the other patches.
 
-**Not yet tried on a car.** After flashing, start a datalog in tab 4: the log line says whether the patch was found, and the wheel speeds should match the speedo at a steady speed.
+After flashing, start a datalog in tab 4: the log line says whether the patch was found, and the wheel speeds should match the speedo at a steady speed.
 
 ## Command line
 

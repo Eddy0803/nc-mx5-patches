@@ -1,4 +1,4 @@
-"""Fuel cutoff (crank without starting), LFJ1EE. Not yet tested on a car.
+"""Fuel cutoff (crank without starting), LFJ1EE.
 
 A switch in the apps (Live tab) that stops the engine from starting, so it can be cranked: oil priming after an oil
 change, a compression test, checking the starter. While it is on:
@@ -571,7 +571,7 @@ def attach(app):
     ttk.Label(fr, text='A switch on the Live switches tab (and the phone\'s Live tab) that cuts every injector, and the spark '
                        'when the ignition cut uses the per-firing dwell cut, so the engine cranks but does not start: oil '
                        'priming, a compression test. It only switches on with the engine stopped, and is off again at every '
-                       'key-on. The fuel pump still runs. Not yet tested on a car.', style='Hint.TLabel', wraplength=760).grid(
+                       'key-on. The fuel pump still runs.', style='Hint.TLabel', wraplength=760).grid(
         row=0, column=0, sticky='w', padx=4, pady=(2, 4))
     _set_defaults, _save = app.set_defaults, app.save_patched
 

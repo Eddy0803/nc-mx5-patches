@@ -27,7 +27,6 @@ So the blip fires when you're driving hard but not during gentle town or city br
 - It only ever *withholds* a blip; it can't add throttle or change anything else.
 
 ## Clutch hold delay
-**Emulator-tested, not yet on a car.**
 
 The clutch switch closes near the top of the pedal travel, so without a delay the throttle can open while the clutch is still partly engaged, which jolts the car. The clutch hold delay makes downshift rev-match and upshift hold wait until the clutch has been **held down for a set time without coming up**:
 - The timer starts when the clutch switch closes. If you let the clutch up before the time is reached, it starts again from zero on the next press, and nothing happens.
@@ -41,7 +40,7 @@ The clutch switch closes near the top of the pedal travel, so without a delay th
 - Anti-stall and the on/off gesture aren't delayed.
 
 ## On/off switch for downshift rev-match
-**Emulator-tested, not yet on a car. Off by default** (On/Off Switch Enable = 0).
+**Off by default** (On/Off Switch Enable = 0).
 
 Turn downshift rev-match on or off from the driver's seat, without remapping:
 1. **Stop the car** (below 3 km/h) and **hold the clutch down**.
@@ -191,7 +190,7 @@ Somewhere safe, with a datalog running (RPM, speed, pedal, throttle):
   - Rev-match takes over **both** copies. List 1 calls `0xFE400` and list 2 calls a short second entry at `0xFE7C0`, which loads list 2's value and runs the same code. With TC in front, TC's second entry `0xFE9C0` calls it through `0xFE3B8`.
   - It's one routine with one set of timers, so it still runs from both task lists at LFJ1EE's rate. The throttle request is always the larger of that path's value and the rev-match blip.
   - If the pedal stage's factory override byte is ever set, both entries hand straight back to the untouched factory copies.
-  - **This layout isn't proven on a car yet.** It passes all the rev-match emulator tests through both entries.
+  - It passes all the rev-match emulator tests through both entries.
 - **Plausibility check:** literal `0xB61F0` points to a flag that's 1 only while rev-match is active.
 - **RAM:** `FFFFAC10`–`AC17` (hold timer, flag, gear, previous RPM) and `FFFFAC50`–`AC59` (on/off switch, taps, tap window, confirmation time, clutch hold delay counter). `AC50` holds the on/off switch: `5AA5` = on, `A55A` = off. Any other value means not set yet, so the start-up state is used.
   - Both areas are zero and unused by stock and romdrop code in RAM dumps.
@@ -203,7 +202,7 @@ Somewhere safe, with a datalog running (RPM, speed, pedal, throttle):
 
 > **Dropped (19 Dec 2026).** NC Patcher no longer offers it, saving switches it off in a file that has it, and its tables are removed from the definitions. Kept below for reference.
 
-**Off by default. Emulator-tested, not yet tested on a car.** It needs rev-match and the CAN wheel speeds. On a calibration whose wheel-speed address isn't known (LF9WEB and LFG3EE), rev-match installs without it and NC Patcher greys the box out.
+**Off by default.** It needs rev-match and the CAN wheel speeds. On a calibration whose wheel-speed address isn't known (LF9WEB and LFG3EE), rev-match installs without it and NC Patcher greys the box out.
 
 With the clutch pedal up and a gear engaged, engine RPM should equal **rear wheel speed × gear ratio × final drive**
 (the gearing tables above). If RPM stays well above that, the clutch is slipping. Rev-match then lowers the

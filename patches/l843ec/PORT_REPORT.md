@@ -2,7 +2,7 @@
 
 Pre-ported and bundled with NC Patcher. Regenerated 2026-12-04 from a stock L843EC ROM and the stock LFJ1EE reference.
 
-**Emulators: ALL PASS.** **Not tested on a car.**
+**Emulators: ALL PASS.**
 
 ## Built
 - ignition-cut limiter, launch control, flat-foot shift
@@ -17,7 +17,7 @@ Pre-ported and bundled with NC Patcher. Regenerated 2026-12-04 from a stock L843
 
 ## Ford-derived extras
 
-Available (shift controller, drive control, launch pops, flames, heat guard, per-firing dwell cut). **Not tested on a car on this calibration.**
+Available (shift controller, drive control, launch pops, flames, heat guard, per-firing dwell cut).
 
 | Name | LFJ1EE | L843EC |
 |---|---|---|

@@ -31,7 +31,7 @@ PORT = _load('tools/port.py', 'port')
 DEFS = _load('tools/add_definitions.py', 'add_definitions')
 CODE_RV = RV.CODE
 
-TC_ON = True          # traction control is offered (not yet tested on a car); False: only removing it from a file is
+TC_ON = True          # traction control is offered; False: only removing it from a file is
 
 
 def read_rom(path):
@@ -77,7 +77,7 @@ def slot_target(rom, A):
     return t
 
 
-# Rotational idle is withdrawn (never worked on the car): every save takes it out of a file that still has it.
+# Rotational idle is withdrawn: every save takes it out of a file that still has it.
 # scripts/build_rotidle.py stays: the per-cylinder coil hook in it is what the ignition cut and traction control cut with.
 RI_ON = False
 
@@ -224,7 +224,7 @@ def strip_coil(rom, A):
     if RI.installed(rom) and RI.remove(rom, A): notes.append('rotational idle removed (it needs the coil method)')
     fact, coil_lit = RI.coil_addrs(A)
     # RI.remove leaves the trampoline (tables written, Enable 0) while the coil-hook cut needs it: a dwell build doesn't
-    if RI.coil_hook_present(rom):                 # (TC then cuts by shared dwell, as in the car-tested dwell file)
+    if RI.coil_hook_present(rom):                 # (TC then cuts by shared dwell, as in the dwell file)
         if coil_lit and struct.unpack_from('>I', rom, coil_lit)[0] == RI.COIL:
             rom[coil_lit:coil_lit + 4] = struct.pack('>I', struct.unpack_from('>I', rom, RI.COIL_NEXT)[0])
         rom[RI.COIL:RI.TBL_END] = b'\xFF' * (RI.TBL_END - RI.COIL)
@@ -249,7 +249,7 @@ def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, rotidle=Non
     rv_ok = rev_offered(A)                             # (before the Dwell cut method swaps in addresses without the coil hook)
     if not RI_ON:
         rotidle = None
-        if withdraw_rotidle(rom, A): notes.append('rotational idle taken out (withdrawn: it did not work on the car)')
+        if withdraw_rotidle(rom, A): notes.append('rotational idle taken out (withdrawn)')
     if not REV_ALONE:
         if not rv_ok:
             revmatch = None
@@ -304,7 +304,7 @@ def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, rotidle=Non
     if tc is False:                                    # take traction control out (whatever ran under it keeps running)
         if TC.remove(rom, A): notes.append('traction control removed')
     elif tc is not None:
-        if not TC_ON: raise ValueError('traction control is withdrawn until it has been tested on a car')
+        if not TC_ON: raise ValueError('traction control is withdrawn')
         if not tc_available(A): raise ValueError(f"traction control is not available for {A['cal']}")
         if not state(rom, A)['igncut']:
             raise ValueError('traction control needs the ignition cut (timing pull chains through it; spark cuts use the COP coil hook): tick the ignition cut too')

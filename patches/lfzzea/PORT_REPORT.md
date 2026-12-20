@@ -2,7 +2,7 @@
 
 Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFZZEA ROM and the stock LFJ1EE reference.
 
-**Emulators: ALL PASS.** **Not tested on a car.**
+**Emulators: ALL PASS.**
 
 ## Built
 - `lfzzea_igncut.patch` - ignition-cut limiter, launch control, flat-foot shift
@@ -17,7 +17,7 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFZZEA
 
 ## Ford-derived extras
 
-Available (shift controller, drive control, launch pops, flames, heat guard, per-firing dwell cut). **Not tested on a car on this calibration.**
+Available (shift controller, drive control, launch pops, flames, heat guard, per-firing dwell cut).
 
 | Name | LFJ1EE | LFZZEA |
 |---|---|---|

@@ -2,7 +2,7 @@
 
 Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LF5DEG ROM and the stock LFJ1EE reference.
 
-**Emulators: ALL PASS.** **Not tested on a car.**
+**Emulators: ALL PASS.**
 
 ## Built
 - `lf5deg_igncut.patch` - ignition-cut limiter, launch control, flat-foot shift

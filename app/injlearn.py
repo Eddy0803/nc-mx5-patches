@@ -1,4 +1,4 @@
-"""Injector learning (LFJ1EE). Emulator-tested only.
+"""Injector learning (LFJ1EE).
 
 The ECU learns, while you drive in closed loop, how far IPW Base (the injector flow constant) and the Injector
 Battery Offset (dead time) are off; NC Patcher reads what it learned over OBD (engine running or not) and writes
@@ -445,7 +445,7 @@ def attach(app):
                               app.injl_keep, parent=app.sections['obd'].sub).content
         ttk.Label(fr, text='Learns in closed loop while you drive; read and apply it from the Log tab ("Injector '
                            'learning..."), with the engine running or not. Kept through key-off if the ECU keeps its '
-                           'keep-alive memory; a new IPW Base starts it again. Not yet tested on a car.',
+                           'keep-alive memory; a new IPW Base starts it again.',
                   style='Hint.TLabel', wraplength=700).pack(anchor='w', padx=6, pady=(0, 4))
     _set_defaults, _save = app.set_defaults, app.save_patched
     def set_defaults(stt=None):

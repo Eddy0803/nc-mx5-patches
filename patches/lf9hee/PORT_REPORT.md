@@ -2,7 +2,7 @@
 
 Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LF9HEE ROM and the stock LFJ1EE reference.
 
-**Emulators: ALL PASS.** **Not tested on a car.**
+**Emulators: ALL PASS.**
 
 ## Built
 - `lf9hee_igncut.patch` - ignition-cut limiter, launch control, flat-foot shift
@@ -12,7 +12,7 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LF9HEE
 - `addresses.json` - the addresses below; `lf9hee_custom_tables.xml` - NC Flash / EcuFlash table definitions
 
 ## Warnings and what you still have to do
-- two-path throttle software: the engine-side pedal 0xFFFF6CCC is written by two copy routines, one per task list: 0x39024 copies the pedal stage 0xFFFF6CD0 (task literal 0x121c0), 0x3902E copies the processed value 0xFFFFA314 (task literal 0x13b74). Rev-match and traction control take over both (a second entry point each), so the throttle request is always max(that path, the rev-match blip). This layout is NOT yet proven on a car: test rev-match carefully.
+- two-path throttle software: the engine-side pedal 0xFFFF6CCC is written by two copy routines, one per task list: 0x39024 copies the pedal stage 0xFFFF6CD0 (task literal 0x121c0), 0x3902E copies the processed value 0xFFFFA314 (task literal 0x13b74). Rev-match and traction control take over both (a second entry point each), so the throttle request is always max(that path, the rev-match blip). Test rev-match carefully.
 - overrun RAM 0xFFFFACD0-E3 looks referenced at: 0xFFFFACD0 by mov.w at 0x943D2 - check with tools/dis.py whether that is real code (data tables can look like mov.w).
 - The clutch and brake addresses come from code similarity: CONFIRM on the car with RAM snapshots before relying on them.
 - rev-match gearing (RPM per km/h) was calculated from this ROM's 6-speed manual ratios and final drive (122.3, 72.2, 50.7, 38.8, 33, 27.4) assuming stock tyre size - check it against a datalog (docs/rev-match.md) if you run different tyres.

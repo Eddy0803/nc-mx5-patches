@@ -2,7 +2,7 @@
 
 Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFLEEC ROM and the stock LFJ1EE reference.
 
-**Emulators: ALL PASS.** **Not tested on a car.**
+**Emulators: ALL PASS.**
 
 ## Built
 - `lfleec_igncut.patch` - ignition-cut limiter, launch control, flat-foot shift
@@ -12,7 +12,7 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFLEEC
 - `addresses.json` - the addresses below; `lfleec_custom_tables.xml` - NC Flash / EcuFlash table definitions
 
 ## Warnings and what you still have to do
-- two-path throttle software: the engine-side pedal 0xFFFF6D24 is written by two copy routines, one per task list: 0x39F6A copies the pedal stage 0xFFFF6D28 (task literal 0x16b00), 0x39F74 copies the processed value 0xFFFFA8BC (task literal 0x186e0). Rev-match and traction control take over both (a second entry point each), so the throttle request is always max(that path, the rev-match blip). This layout is NOT yet proven on a car: test rev-match carefully. The pedal stage has a factory pedal override (calibration byte 0xC2D22, currently 0); while it is not 0, both copies run unchanged.
+- two-path throttle software: the engine-side pedal 0xFFFF6D24 is written by two copy routines, one per task list: 0x39F6A copies the pedal stage 0xFFFF6D28 (task literal 0x16b00), 0x39F74 copies the processed value 0xFFFFA8BC (task literal 0x186e0). Rev-match and traction control take over both (a second entry point each), so the throttle request is always max(that path, the rev-match blip). Test rev-match carefully. The pedal stage has a factory pedal override (calibration byte 0xC2D22, currently 0); while it is not 0, both copies run unchanged.
 - The clutch and brake addresses come from code similarity: CONFIRM on the car with RAM snapshots before relying on them.
 - rev-match gearing (RPM per km/h) was calculated from this ROM's 6-speed manual ratios and final drive (122.3, 72.2, 50.7, 38.8, 33, 27.4) assuming stock tyre size - check it against a datalog (docs/rev-match.md) if you run different tyres.
 - traction-control RAM 0xFFFFAC40-4C appears to be referenced at: 0xFFFFAC40 by mov.w at 0xA498A - check with tools/dis.py whether that is real code (data tables can look like mov.w).

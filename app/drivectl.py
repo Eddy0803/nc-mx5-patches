@@ -1,5 +1,5 @@
 """Drive control (goes in with the shift controller; LFJ1EE and every calibration ported for the
-Ford-derived extras, the addresses below are LFJ1EE's). Not yet tested on a car.
+Ford-derived extras, the addresses below are LFJ1EE's).
 
 Three things taken from the Ford Fiesta ST's Bosch MG1 (N1B1-14C204-EC), with Ford's own numbers where it has them:
 
@@ -1852,7 +1852,7 @@ HINT = ('Burble: Ford\'s Fiesta ST logic and numbers. It arms on the pedal at sp
         'shift clip); the lowest spark then follows it down. Launch spark target: holding a launch, the spark slides from '
         'normal down to this over the last part of the climb to the launch RPM (default from 1000 rpm under it) and stays '
         'there. '
-        'More settings: the table editor, "Rev Match - Drive Control". Not yet tested on a car.')
+        'More settings: the table editor, "Rev Match - Drive Control".')
 
 
 def attach(app):

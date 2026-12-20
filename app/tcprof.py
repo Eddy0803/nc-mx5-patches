@@ -1,4 +1,4 @@
-"""Traction-control launch profiler (LFJ1EE only). Not yet tested on a car.
+"""Traction-control launch profiler (LFJ1EE only).
 
 A drag-racing style TC profile: for the first seconds after a launch-control launch, the slip traction control allows
 follows a curve against time, instead of the fixed Slip Allowed km/h + % of road speed. Early in the launch the tyres
@@ -573,7 +573,7 @@ def attach(app):
         ttk.Label(fr, text=tip, style='Hint.TLabel').grid(row=r, column=3, columnspan=N - 2, sticky='w', padx=4)
     ttk.Label(fr, text='Starts when you release the clutch on launch control (Launch RPM set). Runs until the last time '
                        'point, the brake, or lifting below TC Min Pedal; shifts do not end it. Between points it is linear. '
-                       'Needs TC and the ignition cut. Not yet tested on a car.',
+                       'Needs TC and the ignition cut.',
               style='Hint.TLabel', wraplength=420).grid(row=6, column=0, columnspan=N + 1, sticky='w', padx=4, pady=(2, 4))
 
     def fill(v, keep=False):

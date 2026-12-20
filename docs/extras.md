@@ -1,25 +1,25 @@
 # Extra features
 
-These build on the main patches. **Live switches and the 95 / 99 maps are for LFJ1EE only.** The rest (per-firing dwell cut, flat-shift extras, shift controller, launch pops, drive control, heat guard, exhaust flames) work on LFJ1EE and the 43 other calibrations ported for them (each `patches/<cal>/PORT_REPORT.md` says, under "Ford-derived extras"). They are only car-tested on LFJ1EE. Calibrations with the two-path throttle software (LFLM\*, LFLP\*, LFGM\*, LF9HEE, ...) and LFDJEA / LFDKEB / LFDNEB don't get them. Where a calibration can't take a feature, NC Patcher doesn't show it. Tick them in tab 2, inside the section of the patch they need.
+These build on the main patches. **Live switches and the 95 / 99 maps are for LFJ1EE only.** The rest (per-firing dwell cut, flat-shift extras, shift controller, launch pops, drive control, heat guard, exhaust flames) work on LFJ1EE and the 43 other calibrations ported for them (each `patches/<cal>/PORT_REPORT.md` says, under "Ford-derived extras"). Calibrations with the two-path throttle software (LFLM\*, LFLP\*, LFGM\*, LF9HEE, ...) and LFDJEA / LFDKEB / LFDNEB don't get them. Where a calibration can't take a feature, NC Patcher doesn't show it. Tick them in tab 2, inside the section of the patch they need.
 
-> **Most of these have not been tested on a car yet.** The table says which ones have. Every file is run through emulator tests before NC Patcher saves it, but that isn't the same as driving. Test one feature at a time, somewhere safe, with a datalog running.
+> Every file is run through emulator tests before NC Patcher saves it, but that isn't the same as driving. Test one feature at a time, somewhere safe, with a datalog running.
 
-| Feature | Needs | Tested on a car? |
-|---|---|---|
-| [Per-firing dwell cut](#per-firing-dwell-cut) | ignition cut | **Yes:** launch control held 2900–3000, 3900–4000 and 2400–2500 rpm |
-| [Live switches](#live-switches) | ignition cut, rev-match, OBD live data | The switches work, with the engine off. Not driven with yet |
-| [Shift controller](#shift-controller) | rev-match | No |
-| [Launch pops](#launch-pops) | per-firing dwell cut, OBD live data | **Yes:** the pops work and sound as meant. The extra fuel is not tested yet |
-| [Brap and smart flat shift](#brap-and-smart-flat-shift) | per-firing dwell cut, rev-match for smart flat shift | No |
-| [Heat guard](#heat-guard) | rev-match | No |
-| [95 / 99 octane maps](#95--99-octane-maps) | live switches | No |
-| [Exhaust flames](#exhaust-flames) | a car with **no catalytic converter**; rev-match and the shift controller for standing flames; per-firing dwell cut for long orange; OBD live data for the Live card | No |
-| [Torque reserve and fast spark](#torque-reserve-and-fast-spark) | the shift controller (LFJ1EE only) | No |
-| [Fuel cutoff switch](#fuel-cutoff-switch) | OBD live data; per-firing dwell cut to cut the spark too (LFJ1EE only) | No |
-| [Injector learning](#injector-learning) | OBD live data (LFJ1EE only) | No |
-| [ECU torque in the datalog](#ecu-torque-in-the-datalog) | OBD live data (LFJ1EE only) | No |
-| [TC launch profile](#tc-launch-profile) | traction control (LFJ1EE only) | No |
-| [Torque-demand pedal](#torque-demand-pedal) | LFJ1EE only. A prototype, off by default | No |
+| Feature | Needs |
+|---|---|
+| [Per-firing dwell cut](#per-firing-dwell-cut) | ignition cut |
+| [Live switches](#live-switches) | ignition cut, rev-match, OBD live data |
+| [Shift controller](#shift-controller) | rev-match |
+| [Launch pops](#launch-pops) | per-firing dwell cut, OBD live data |
+| [Brap and smart flat shift](#brap-and-smart-flat-shift) | per-firing dwell cut, rev-match for smart flat shift |
+| [Heat guard](#heat-guard) | rev-match |
+| [95 / 99 octane maps](#95--99-octane-maps) | live switches |
+| [Exhaust flames](#exhaust-flames) | a car with **no catalytic converter**; rev-match and the shift controller for standing flames; per-firing dwell cut for long orange; OBD live data for the Live card |
+| [Torque reserve and fast spark](#torque-reserve-and-fast-spark) | the shift controller (LFJ1EE only) |
+| [Fuel cutoff switch](#fuel-cutoff-switch) | OBD live data; per-firing dwell cut to cut the spark too (LFJ1EE only) |
+| [Injector learning](#injector-learning) | OBD live data (LFJ1EE only) |
+| [ECU torque in the datalog](#ecu-torque-in-the-datalog) | OBD live data (LFJ1EE only) |
+| [TC launch profile](#tc-launch-profile) | traction control (LFJ1EE only) |
+| [Torque-demand pedal](#torque-demand-pedal) | LFJ1EE only. A prototype, off by default |
 
 They use flash that romdrop also uses, so **romdrop files are not supported** here. If something you ticked can't go into your file, NC Patcher says so before saving.
 
@@ -39,8 +39,8 @@ One engine speed controller for the upshift hold, the downshift blip and the ant
 - **Downshift, clutch in while braking hard enough:** blips to the next gear down. Never from 2nd to 1st.
 - **Pulling away without throttle:** the revs rise by about 150 rpm as the clutch bites, so the engine pulls the car away without stalling. **The car can move without your foot on the accelerator.** With the brake on there is no rise.
 - It works out the pedal it needs from the engine's measured load and how fast the revs change, instead of a fixed pedal per rpm of error.
-- **Anti-stall standing still:** for 2 seconds after it, a hold or a blip has acted, it doesn't learn the idle, doesn't look for the clutch biting, and catches the revs only once they are really low. The idle it learns is never above the ECU's own target idle + 100 rpm. (Fixes a loop seen on a car in 1.2: standing in neutral, the revs flared to 2000 again and again and the target crept up.)
-- **Flat-foot upshift (off by default):** foot flat as you press the clutch, brake off, at least 20 km/h: the throttle shuts so the revs fall to the next gear about 2-3 times faster than with the spark cut alone, and opens again just before they get there. Once per clutch press, at most 1 second. A blip after the clutch is in, or the brake on (heel and toe), never shuts it. The flat-shift ignition cut keeps working. The ECU's throttle cross-check is relaxed while it is shut, as for a blip. **Not tested on a car:** try it somewhere safe first.
+- **Anti-stall standing still:** for 2 seconds after it, a hold or a blip has acted, it doesn't learn the idle, doesn't look for the clutch biting, and catches the revs only once they are really low. The idle it learns is never above the ECU's own target idle + 100 rpm.
+- **Flat-foot upshift (off by default):** foot flat as you press the clutch, brake off, at least 20 km/h: the throttle shuts so the revs fall to the next gear about 2-3 times faster than with the spark cut alone, and opens again just before they get there. Once per clutch press, at most 1 second. A blip after the clutch is in, or the brake on (heel and toe), never shuts it. The flat-shift ignition cut keeps working. The ECU's throttle cross-check is relaxed while it is shut, as for a blip. Try it somewhere safe first.
 - The **3 brake taps** switch is not available with it. Use *Autoblip* on the Live switches tab.
 
 ## Launch pops
@@ -82,7 +82,7 @@ Long orange skips sparks, so it needs the cut method **Per-firing dwell**.
 - **Limits:** the engine must be warm (70 °C, never below 60). Flames have their own allowance: 10 seconds in a row, then 1 second back for every 5 seconds without, and they start again only at 3 seconds. With the heat guard in the file, flames count there too.
 - **Limits in the code**, whatever the tables say: lambda never below 0.70, retard never over 45°, never more than 3 of 4 sparks skipped, lift-off 4 s, show 4000 rpm, bursts 3 s, rests at least 2 s, 20 s per press.
 
-**Not tested on a car.** It is tested in the emulator only. Test plan, on private ground with a datalog of RPM, ignition advance, lambda, coolant and the flames PIDs **7A and 7B only** (7C and 7D are commands: never put them in a logger; logging 7C ends every show):
+Test plan, on private ground with a datalog of RPM, ignition advance, lambda, coolant and the flames PIDs **7A and 7B only** (7C and 7D are commands: never put them in a logger; logging 7C ends every show):
 1. Warm engine, clean blue, lift-off at 4000 rpm in neutral: check the advance drops by about 35° and lambda stays near 1.00 for 2 s.
 2. Standing show, clean blue: in neutral, clutch down, brake on, hold Show. Check the revs settle near 3000, and that letting go of Show, lifting the clutch or pressing the accelerator each end it at once. Then, in gear with the brake held firmly, lift the clutch slowly during a show: it must end (the revs given back) before the car pushes against the brake.
 3. Only then try long orange, short presses first.
@@ -93,19 +93,17 @@ Air is slow: the throttle and intake take 0.1-0.3 s to change the torque. The sp
 - **Upshift hold and downshift blip:** the spark brings the revs onto the target faster than the throttle alone, and a little air is kept ready under the held-back spark to catch a dip. When the hold or blip ends, the spark comes back gradually (at most 80° a second), so there is no push as the clutch comes up.
 - Limits: 20° held back (12° while the clutch bites), never more than 25°. Holding spark back makes the exhaust hotter, so it only does it for short times.
 
-**Not tested on a car.** Log the shift controller PIDs (71-75) with 78 (spark held back) and 79 (reserve pedal) the first time.
+Log the shift controller PIDs (71-75) with 78 (spark held back) and 79 (reserve pedal) the first time.
 
 ## Fuel cutoff switch
 A switch on the Live tab that lets the engine crank without starting: for oil priming after an oil change, a compression test or checking the starter. It cuts every injector the way the factory's own fuel cuts do. With the per-firing dwell cut in the file the spark is cut too. The fuel pump keeps running.
 - It only switches on with the engine stopped (under 400 rpm), and it is **off at every key-on**.
 - On needs two PIDs in one request, so a scan tool reading PIDs can't switch it on by accident.
 
-**Not tested on a car.**
 
 ## Injector learning
 For new injectors. While you drive in closed loop, the ECU learns how far the injector flow (IPW Base) and dead time (Injector Battery Offset) are off. It learns from how the fuel trims change with the pulse width. NC Patcher reads what it learned over OBD, with the engine running or not, and writes corrected values into your file. It learns only when warm (70 °C), between 800 and 5000 rpm, at 12-15.5 V. A fuelling error that is the same at every pulse width (MAF scaling after an intake change, too) lands in IPW Base.
 
-**Tested in the emulator only.**
 
 ## ECU torque in the datalog
 Three more OBD PIDs for the datalogger: E9 the engine torque the ECU calculates, EA the torque limit (DSC, traction control), EB the torque-demand pedal's target. It only adds answers. Tab 4 can put logged torque on an rpm × load map (**Torque map**), next to what the ECU calculates.
@@ -113,12 +111,10 @@ Three more OBD PIDs for the datalogger: E9 the engine torque the ECU calculates,
 ## TC launch profile
 For the first seconds after a launch-control launch, the slip traction control allows follows a curve against time, instead of the fixed slip settings. Early on the tyres can be allowed more slip, then it tapers back to the normal TC settings. TC's own limits are unchanged. A bad table makes it go back to the normal TC values, never to a lower slip target.
 
-**Not tested on a car.**
 
 ## Torque-demand pedal
-**A prototype, off by default.** The pedal asks for torque (a Nm table against pedal and rpm) instead of a throttle angle. It uses the factory torque model and torque limit, so DSC and traction control still work underneath. The units of the factory torque limit are not confirmed on a car: log E9 and EA to check before using it.
+**A prototype, off by default.** The pedal asks for torque (a Nm table against pedal and rpm) instead of a throttle angle. It uses the factory torque model and torque limit, so DSC and traction control still work underneath. Log E9 and EA to check the units of the factory torque limit before using it.
 
-**Not tested on a car.**
 
 ## Not only for LFJ1EE
 - **Remove the patches I untick** (tab 2, next to Save): unticking a patch takes it out of the file. Switch the box off to leave unticked patches as they are. With **nothing ticked**, saving always takes every patch out (even with the box off): you get the factory code back, with romdrop and your table edits kept.

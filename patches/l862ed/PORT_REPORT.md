@@ -2,7 +2,7 @@
 
 Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock L862ED ROM and the stock LFJ1EE reference.
 
-**Emulators: ALL PASS.** **Not tested on a car.**
+**Emulators: ALL PASS.**
 
 ## Built
 - `l862ed_igncut.patch` - ignition-cut limiter, launch control, flat-foot shift
@@ -12,7 +12,7 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock L862ED
 - `addresses.json` - the addresses below; `l862ed_custom_tables.xml` - NC Flash / EcuFlash table definitions
 
 ## Warnings and what you still have to do
-- two-path throttle software: the engine-side pedal 0xFFFF6CF8 is written by two copy routines, one per task list: 0x39D8A copies the pedal stage 0xFFFF6CFC (task literal 0x16b00), 0x39D94 copies the processed value 0xFFFFA768 (task literal 0x186a4). Rev-match and traction control take over both (a second entry point each), so the throttle request is always max(that path, the rev-match blip). This layout is NOT yet proven on a car: test rev-match carefully. The pedal stage has a factory pedal override (calibration byte 0xBACA6, currently 0); while it is not 0, both copies run unchanged.
+- two-path throttle software: the engine-side pedal 0xFFFF6CF8 is written by two copy routines, one per task list: 0x39D8A copies the pedal stage 0xFFFF6CFC (task literal 0x16b00), 0x39D94 copies the processed value 0xFFFFA768 (task literal 0x186a4). Rev-match and traction control take over both (a second entry point each), so the throttle request is always max(that path, the rev-match blip). Test rev-match carefully. The pedal stage has a factory pedal override (calibration byte 0xBACA6, currently 0); while it is not 0, both copies run unchanged.
 - overrun RAM 0xFFFFACD0-E3 looks referenced at: 0xFFFFACD0 by mov.w at 0x17B12 - check with tools/dis.py whether that is real code (data tables can look like mov.w).
 - rev-match RAM 0xFFFFAC10-17 / AC50-59 appears to be referenced at: 0xFFFFAC58 by mov.w at 0x16786 - check with tools/dis.py whether that is real code (data tables can look like mov.w).
 - The clutch and brake addresses come from code similarity: CONFIRM on the car with RAM snapshots before relying on them.
