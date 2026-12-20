@@ -38,6 +38,7 @@ import dashboard                  # noqa: E402  tab 4: datalog (channels, gauges
 import elm327, obdxwin            # noqa: E402  ELM327 adapters, OBDX over WiFi / Bluetooth
 import patchrm, fsplus, vdyno, lcpop, shiftctl, heatguard, cutchain, livesw, multimap          # noqa: E402  add-on features
 import flames                     # noqa: E402  exhaust flames (full decat)
+import tcprof, tqdemand, tqlog, tqmap, injlearn, sparkres, crankcut   # noqa: E402  TC launch profile, torque, injectors, fuel cutoff
 import updatebar                  # noqa: E402  auto-update (the public exe)
 try:
     import dragdrop               # noqa: E402
@@ -45,7 +46,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '1.3 beta'
+VERSION = '1.3.1 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -270,7 +271,7 @@ def autowrap(label, container, margin=16):
 
 
 # the sections of features made for LFJ1EE only
-ADDON_SECTIONS = ('fsx_brap', 'fsx_smart', 'lcpop', 'shiftctl', 'flames', 'heatguard', 'livesw', 'multimap')
+ADDON_SECTIONS = ('fsx_brap', 'fsx_smart', 'lcpop', 'shiftctl', 'flames', 'heatguard', 'livesw', 'multimap', 'crankcut')
 
 
 class Section(ttk.Frame):
@@ -1182,12 +1183,16 @@ class App(tk.Tk):
         obdxwin.install(self); elm327.install(self)
         patchrm.attach(self)                                   # first: innermost
         fsplus.attach(self)
+        tcprof.attach(self)                                    # TC launch profile
+        tqdemand.attach(self)                                  # torque-demand pedal
+        tqlog.attach(self); tqmap.attach(self); injlearn.attach(self)   # ECU torque PIDs, torque map, injector learning
         vdyno.attach(self)
         lcpop.attach(self)                                     # launch pops (before cutchain)
         shiftctl.attach(self)
         flames.attach(self)                                    # after shiftctl, before heatguard
         heatguard.attach(self)
         cutchain.attach(self)                                  # before livesw
+        sparkres.attach(self)                                  # torque reserve and fast spark (after cutchain)
         try:                                                   # drive control (Ford burble, anti-jerk, fuel-cut return)
             import drivectl
             drivectl.attach(self)
@@ -1198,7 +1203,9 @@ class App(tk.Tk):
         livesw.attach(self)                                    # after every patch above
         lcpop.attach_live(self); heatguard.attach_live(self)
         flames.attach_live(self)
+        if drivectl: drivectl.attach_live(self)
         multimap.attach(self)                                  # outside livesw
+        crankcut.attach(self); crankcut.attach_live(self)      # fuel cutoff switch (outermost)
         self.patch_notes()
         w = min(px(1300), int(self.winfo_screenwidth() * 0.95))        # more tabs: keep the buttons at the top right clear of them
         self.geometry(f'{w}x{min(px(800), int(self.winfo_screenheight() * 0.9))}')

@@ -18,16 +18,27 @@ Three things taken from the Ford Fiesta ST's Bosch MG1 (N1B1-14C204-EC), with Fo
                    Normal 0.4 up to 1500 rpm -> 0.01 at 3000), ramped in at TRDN and out at TRUP per second, for at most
                    MAXT (0.5 s up to 4000 rpm, falling to 0.25 s at 6000). Then the factory fuel cut. Not under BMIN
                    rpm, under BECT coolant, or while the shift controller blips or catches a stall (its upshift hold
-                   may burble, as Ford's upshifts do). Torque ratio -> degrees with the
-                   curve the torque reserve uses, scaled so ratio 0.01 = BRMAX degrees (default 29.3, as the
-                   torque reserve's 56 u / (1 + 0.9 u)): BRMAX x 1.91 u / (1 + 0.9 u), u = 1 - ratio. BRMAX up to 60.
+                   may burble, as Ford's upshifts do). The spark aims at an absolute target, as Ford's: torque ratio
+                   0.01 = BTGT degrees before TDC (default -20, Ford's lowest spark). Between: retard = (spark without us - BTGT) x 1.91 u / (1 + 0.9 u),
+                   u = 1 - ratio (the torque reserve's curve). 'Spark without us' comes from the factory spark sum's
+                   own RAM (base - every retard + the two adders, our own retard taken back out), never under 0.
+  Lowest spark     the factory clips the final spark at -13.5 (two flash values, the same on every NC calibration); Ford
+                   clips at -20 (spksaf_sa_min_s). Drive control writes SFLOOR (default -20) into both and puts Mazda's
+                   back when it comes out. It is for the whole engine: every retard can now go that low. With the
+                   flat-shift target on, the clip is the lower of the two (Ford: -25 in a shift's torque cut,
+                   spksaf_sa_min_tq_s).
+  Flat shift spark while the ignition cut's flat shift is on (its latch set, clutch down, at or over its split speed):
+                   enough retard on top of the cut's own (and the brap's) to put the spark on FSTGT (default -25).
+  Launch spark     clutch down, under the ignition cut's split speed, pedal at least LCPED, its Launch RPM set (the live
+                   switches' copy counts): from LCRAMP rpm under the Launch RPM the spark slides from normal down to LCTGT
+                   (default -25), there from the Launch RPM up. On top of the cut's and the launch pops' own retard.
                    Ford's catalyst temperature limit (850 C) is the heat guard here: the burble uses the overrun
                    crackle's state block, so the heat guard counts and stops it, and the F1 F2 E3 E4 log values work.
 
 Hooks: the fuel-cut task's literal (whatever it calls now is called first), the second spark term's load (as the overrun
 crackle; chained if something is there), the mode $01 PID routines. Removing it puts them back.
 
-PIDs: 61 spark held back (x4), 62 status (1 anti-jerk, 2 fuel-cut return, 4 burble armed, 8 burble),
+PIDs: 61 spark held back (x4), 62 status (1 anti-jerk, 2 fuel-cut return, 4 burble armed, 8 burble, 16 flat shift spark, 32 launch spark),
 65 switches (burble mode | anti-jerk << 2 | fuel-cut return << 3 | 0x80). 63 and 64 (the old lean guard's) answer 0.
 Commands (answer as 65): 66-69 burble off / Normal / Sport / Track, 6A 6B anti-jerk off / on, 6C 6D fuel-cut return
 off / on (6E does nothing now).
@@ -45,14 +56,16 @@ import shiftctl as SH
 
 FX, AD, LY, OB, RV = LP.FX, LP.AD, LP.LY, LP.OB, SH.RV
 OV = FX._load('scripts/build_overrun.py', 'build_overrun')
+IG = FX._load('scripts/build_igncut.py', 'build_igncut')
 
 AREA, AREA_END = 0xE4000, 0xE5000
 VER, PREV_DFCO, PREV_SPARK, PREV_SUP, PREV_DATA, OWN_SITE = (AREA + 4 * i for i in range(6))
-VERSION = 0x44525633                        # 'DRV3'
-OLD_VERSIONS = (0x44525631, 0x44525632)    # DRV1: its four packed burble tables are not carried over;
-                                            # DRV1 / DRV2: BRMAX's slot held the lean guard switch, so BRMAX starts at its default
+VERSION = 0x44525635                        # 'DRV5'
+OLD_VERSIONS = (0x44525631, 0x44525632, 0x44525633, 0x44525634)   # DRV1: its four packed burble tables are not carried over;
+                                            # DRV1-3: BTGT's slot held the lean guard switch / degrees of retard: BTGT starts at its default
+                                            # DRV1-4: the flat shift slots held the lean guard's: FSEN / FSTGT start at theirs
 SCALARS = ('FREN', 'FRMAX', 'FRT', 'FRCUT', 'FRPED', 'AJEN', 'AJK', 'AJMAX', 'AJUP', 'AJDN', 'AJV', 'AJGMAX', 'AJCOLD',
-           'BRMAX', None, None, None, None, 'BMODE',       # (unused slots: kept so nothing moves)
+           'BTGT', 'SFLOOR', 'FSEN', 'FSTGT', None, 'BMODE',       # (unused slots: kept so nothing moves)
             'BRATE', 'BSTART', 'BMIN', 'BECT', 'TRDN', 'TRUP')
 ARRAYS = {'FRG': 6, 'AJP': 6, 'AJW': 3, 'ARMR': 3, 'ARMP': 3, 'LAMX': 4, 'LAM': 4, 'CLNX': 5, 'CLN': 5, 'CLSX': 5, 'CLS': 5,
           'MAXTX': 16, 'MAXT': 16}
@@ -61,15 +74,20 @@ TBL = {k: AREA + 0x40 + 4 * i for i, k in enumerate(SCALARS) if k}
 assert TBL['BMODE'] == AREA + 0x88               # the heat guard reads it there
 ARR, _a = {}, AREA + 0x40 + 4 * len(SCALARS)
 for _k, _n in ARRAYS.items(): ARR[_k] = _a; _a += 4 * _n
+LC_KEYS = ('LCEN', 'LCTGT', 'LCRAMP', 'LCPED')              # after the arrays (erased in older files: their defaults)
+for _i, _k in enumerate(LC_KEYS): TBL[_k] = _a + 4 * _i
+_a += 4 * len(LC_KEYS)
 CODE = AREA + 0x200
 assert _a <= CODE
 DEFAULTS = {'FREN': 1.0, 'FRMAX': 10.0, 'FRT': 0.3, 'FRCUT': 0.3, 'FRPED': 20.0,
             'AJEN': 1.0, 'AJK': 0.25, 'AJMAX': 8.0, 'AJUP': 10.0, 'AJDN': -50.0, 'AJV': 6.0, 'AJGMAX': 3.0, 'AJCOLD': 60.0,
-            'BRMAX': round(56 * 0.99 / 1.891, 3),
+            'BTGT': -20.0, 'SFLOOR': -20.0, 'FSEN': 1.0, 'FSTGT': -25.0,
+            'LCEN': 1.0, 'LCTGT': -25.0, 'LCRAMP': 1000.0, 'LCPED': 50.0,
             'BMODE': 2.0, 'BRATE': -50.0, 'BSTART': 5.0, 'BMIN': 1000.0, 'BECT': 70.0, 'TRDN': 10.0, 'TRUP': 100.0}
 LIMITS = {'FREN': (0, 1), 'FRMAX': (0, 15), 'FRT': (0.05, 1), 'FRCUT': (0.05, 5), 'FRPED': (0, 100),
           'AJEN': (0, 1), 'AJK': (0, 0.5), 'AJMAX': (0, 12), 'AJUP': (1, 500), 'AJDN': (-500, -1), 'AJV': (0, 50),
-          'AJGMAX': (1, 6), 'AJCOLD': (-40, 120), 'BRMAX': (0, 60),
+          'AJGMAX': (1, 6), 'AJCOLD': (-40, 120), 'BTGT': (-30, 40), 'SFLOOR': (-30, -13.5), 'FSEN': (0, 1), 'FSTGT': (-30, 40),
+          'LCEN': (0, 1), 'LCTGT': (-30, 40), 'LCRAMP': (100, 4000), 'LCPED': (0, 100),
           'BMODE': (0, 3), 'BRATE': (-1000, -1), 'BSTART': (0.5, 50),
           'BMIN': (600, 6000), 'BECT': (-40, 120), 'TRDN': (0.5, 1000), 'TRUP': (0.5, 1000)}
 #   Ford, point for point: fnol_burblerpm_norm + fnol_burble_lam, fntr_clip_burble_normal / _sport, mVcDtcTc_t_MaxBurble (_r)
@@ -88,9 +106,9 @@ D = 0xFFFF3D40
 #  +0 u8 0xD7  +1 u8 burble mode 0-3  +2 u8 switches (1 anti-jerk, 2 fuel-cut return)  +3 u8 0x2B  +4 u32 timer
 #  +8 u8 unused (0)  +9 u8 status  +A u8 burble phase (0, 1 armed, 2 armed + fast lift seen, 3 burbling)
 O = {'pp': 0x0C, 'pr': 0x10, 'lp': 0x14, 'y1': 0x18, 'y2': 0x1C, 'aw': 0x20, 'ajr': 0x24, 'frr': 0x28, 'tot': 0x2C, 'ct': 0x30,
-     'lt': 0x34, 'lw': 0x38, 'be': 0x3C, 'tr': 0x40, 'brr': 0x44}
+     'lt': 0x34, 'lw': 0x38, 'be': 0x3C, 'tr': 0x40, 'brr': 0x44, 'used': 0x54, 'fsr': 0x58, 'lcr': 0x5C}
 D_DUMMY = 0x48                              # 12 bytes written in place of the overrun block while the burble is off
-D_LEN = 0x54
+D_LEN = 0x60                                # (+0x54 f32: what the spark hook added at its last call; +0x58 flat shift retard)
 D_END = D + D_LEN
 SIG, SIG2 = 0xD7, 0x2B
 PIDS = tuple(range(0x61, 0x6F))
@@ -98,8 +116,11 @@ PID_RET, PID_STAT, PID_LEANS, PID_WORST, PID_SW = PIDS[:5]
 CMD_AJ, CMD_FR, CMD_RESET = (0x6A, 0x6B), (0x6C, 0x6D), 0x6E
 LAMM, LAMW = 0xFFFF6E34, 0xFFFF7880         # lambda measured (PID 34's source), lambda asked for (PID 44's source)
 GEAR = LY.RAM_REVMATCH[0] + 3               # rev-match's remembered gear (0 = none)
-KR = 1.891 / 0.99                           # 1 / (u / (1 + 0.9 u)) at u = 0.99: BRMAX lands at ratio 0.01
-RET_CAP = 60.0                              # what the spark hook adds, all together (BRMAX's top)
+KR = 1.891 / 0.99                           # 1 / (u / (1 + 0.9 u)) at u = 0.99: the target is reached at ratio 0.01
+SPK_PTRS = AREA + 0x18                      # 4 pointers to the factory spark sum's RAM (base, all retard, adder 1, adder 2)
+LA_SLOT = AREA + 0x38                       # where the ignition cut's literal for its Launch RPM is (0: no launch target)
+FLOOR_SAVE = AREA + 0x28                    # the factory's lowest-spark clips: address 1, Mazda's value, address 2, Mazda's value
+RET_CAP = 60.0                              # what the spark hook adds, all together, at most
 assert not any(a < AREA_END and AREA < e for a, e in LY.FLASH.values()), 'flash overlaps a public patch'
 assert D >= 0xFFFF3D40 and not any(lo <= p <= hi for p in PIDS for lo, hi in OB.RANGES) and all(p & 0x1F for p in PIDS)
 
@@ -603,11 +624,16 @@ e_ts:
     fmul fr2,fr0
     fldi1 fr3
     fadd fr3,fr0
-{k('T_BRMAX', 'fr3')}
+    bsr S0
+    nop
+{k('T_BTGT', 'fr1')}
+    fsub fr1,fr3                ; degrees over the target
+{least('fr3', 'ZERO', 'fr1')}
+{most('fr3', 'C_CAP', 'fr1')}
 {k('C_KR', 'fr1')}
     fmul fr1,fr3
     fmul fr3,fr2
-    fdiv fr0,fr2                ; degrees = BRMAX x 1.91 u / (1 + 0.9 u): BRMAX at ratio 0.01
+    fdiv fr0,fr2                ; degrees = (spark - BTGT) x 1.91 u / (1 + 0.9 u): the target at ratio 0.01
 {least('fr2', 'ZERO')}
 {most('fr2', 'C_CAP')}
 {st('brr', 'fr2')}
@@ -616,8 +642,81 @@ e_ts:
     bra f_0
     nop
     .pool
-; ---- what the spark hook adds; status
+; ---- flat shift: the ignition cut's flat shift on -> enough retard to put the spark on FSTGT
 f_0:
+    fldi0 fr5
+{k('T_FSEN', 'fr0')}
+    fcmp/gt fr5,fr0
+    bf x_set
+    li r1,LATCH
+    mov.b @r1,r0
+    tst r0,r0
+    bt x_set
+    li r1,CLUTCH
+    mov.b @r1,r0
+    tst r0,r0
+    bt x_set
+{k('SPEED', 'fr1')}
+{k('IG_SPLIT', 'fr0')}
+    fcmp/gt fr1,fr0             ; under the split speed: launch, not a flat shift
+    bt x_set
+    bsr S0                      ; fr3 = the spark without our retard (the cut's and the brap's are in it)
+    nop
+{k('T_FSTGT', 'fr1')}
+    fsub fr1,fr3                ; degrees over the target
+    fmov fr3,fr5
+{least('fr5', 'ZERO', 'fr1')}
+{most('fr5', 'C_CAP', 'fr1')}
+x_set:
+{st('fsr', 'fr5')}
+; ---- launch: from LCRAMP under the Launch RPM the spark slides down to LCTGT
+    fldi0 fr5
+{k('T_LCEN', 'fr0')}
+    fcmp/gt fr5,fr0
+    bf l_set
+    li r1,LA_SLOT
+    mov.l @r1,r1
+    tst r1,r1
+    bt l_set
+    mov.l @r1,r1
+    fmov.s @r1,fr6              ; fr6 = Launch RPM
+    fcmp/gt fr5,fr6
+    bf l_set
+{k('C_12000', 'fr0')}
+    fcmp/gt fr6,fr0             ; (not a number / silly: no)
+    bf l_set
+    li r1,CLUTCH
+    mov.b @r1,r0
+    tst r0,r0
+    bt l_set
+{k('SPEED', 'fr1')}
+{k('IG_SPLIT', 'fr0')}
+    fcmp/gt fr1,fr0             ; split speed over the speed: a launch
+    bf l_set
+{k('PEDAL', 'fr1')}
+{k('T_LCPED', 'fr0')}
+    fcmp/gt fr1,fr0
+    bt l_set
+{k('RPM', 'fr2')}
+{k('T_LCRAMP', 'fr4')}
+    fmov fr6,fr1
+    fsub fr4,fr1
+    fsub fr1,fr2                ; rpm - (Launch RPM - ramp)
+    fcmp/gt fr5,fr2
+    bf l_set
+    fdiv fr4,fr2
+{most('fr2', 'C_1', 'fr1')}
+    bsr S0
+    nop
+{k('T_LCTGT', 'fr1')}
+    fsub fr1,fr3                ; degrees over the target
+{least('fr3', 'ZERO', 'fr1')}
+    fmul fr2,fr3                ; x the share of the ramp
+{most('fr3', 'C_CAP', 'fr1')}
+    fmov fr3,fr5
+l_set:
+{st('lcr', 'fr5')}
+; ---- what the spark hook adds; status
 {ld('ajr', 'fr1')}
 {ld('frr', 'fr2')}
     fadd fr2,fr1
@@ -626,6 +725,16 @@ f_0:
     bf f_1
     fmov fr3,fr1
 f_1:
+{ld('fsr', 'fr3')}
+    fcmp/gt fr1,fr3
+    bf f_1b
+    fmov fr3,fr1
+f_1b:
+{ld('lcr', 'fr3')}
+    fcmp/gt fr1,fr3
+    bf f_1c
+    fmov fr3,fr1
+f_1c:
 {least('fr1', 'ZERO')}
 {most('fr1', 'C_CAP')}
 {st('tot', 'fr1')}
@@ -643,6 +752,18 @@ g_1:
     mov #2,r0
     or r0,r2
 g_2:
+{ld('fsr', 'fr1')}
+    fcmp/gt fr3,fr1
+    bf g_2b
+    mov #16,r0
+    or r0,r2
+g_2b:
+{ld('lcr', 'fr1')}
+    fcmp/gt fr3,fr1
+    bf g_2c
+    mov #32,r0
+    or r0,r2
+g_2c:
     mov.b @(10,r7),r0
     tst r0,r0
     bt g_4
@@ -666,6 +787,26 @@ t_out:
 
 ; =============== LINN (fr4 = x, r1 -> axis, r4 -> values, r5 = 4 x (points - 1)) -> fr0: the first value up to the first
 ; axis point, the last from the last, a straight line between two points. Uses r0, fr0-fr3
+S0:                             ; -> fr3 = the spark without our retard: base - all retard + what we added + the adders. r1, fr1
+    li r1,P_BASE
+    mov.l @r1,r1
+    fmov.s @r1,fr3
+    li r1,P_RET
+    mov.l @r1,r1
+    fmov.s @r1,fr1
+    fsub fr1,fr3
+    li r1,P_AD1
+    mov.l @r1,r1
+    fmov.s @r1,fr1
+    fadd fr1,fr3
+    li r1,P_AD2
+    mov.l @r1,r1
+    fmov.s @r1,fr1
+    fadd fr1,fr3
+    li r1,P_USED
+    fmov.s @r1,fr1
+    rts
+    fadd fr1,fr3
 LINN:
     mov #0,r0
     fmov.s @(r0,r1),fr1
@@ -730,12 +871,19 @@ s_add:
     fmov.s @(r0,r1),fr0
     fldi0 fr1
     fcmp/gt fr1,fr0
-    bf s_out
-    li r1,C_CAP
-    fmov.s @r1,fr1
+    bf s_none
+    li r3,C_CAP
+    fmov.s @r3,fr1
     fcmp/gt fr1,fr0
-    bt s_out                    ; more than the cap: not ours
+    bt s_none                   ; more than the cap: not ours
     fadd fr0,fr3
+    bra s_used
+    nop
+s_none:
+    fldi0 fr0
+s_used:
+    mov #{O['used']},r0
+    fmov.s fr0,@(r0,r1)         ; what was added, for the burble's 'spark without us'
 s_out:
     rts
     nop
@@ -900,7 +1048,9 @@ def assemble(A=None):
     sym = dict(D=D, SS=SH.S, TCNT0=SH.TCNT0, RPM=A['rpm'], SPEED=A['speed'], PEDAL=A.get('igncut_pedal') or A['pedal_in'],
                DFCO=A['dfco_mult'], LOAD=SH.ram(A)[0], CLUTCH=A['clutch'], ECT=A['ect'], GEAR=GEAR, OVS=OV.RAM_STATE, LAMM=lamm,
                LAMW=lamw, TERM2=A['spark2_term'], PREV_DFCO=PREV_DFCO, PREV_SPARK=PREV_SPARK, PREV_SUP=PREV_SUP,
-               PREV_DATA=PREV_DATA, **{'T_' + k: a for k, a in {**TBL, **ARR}.items()})
+               PREV_DATA=PREV_DATA, P_BASE=SPK_PTRS, P_RET=SPK_PTRS + 4, P_AD1=SPK_PTRS + 8, P_AD2=SPK_PTRS + 12,
+               P_USED=D + O['used'], LA_SLOT=LA_SLOT, LATCH=IG.RAM_LATCH, IG_SPLIT=IG.TBL['VSPLIT'],
+               **{'T_' + k: a for k, a in {**TBL, **ARR}.items()})
     key = tuple(sorted(sym.items()))                       # (the addresses differ per calibration and file)
     if key in _CACHE: return _CACHE[key]
     consts = ''.join(f'{k}:\n    .long {u32(struct.pack(">f", v), 0):#x}\n' for k, v in CONSTS.items())
@@ -911,6 +1061,31 @@ def assemble(A=None):
 
 
 # ---------------------------------------------------------------- install / remove
+def spark_ram(rom, A):
+    """-> (base, all retard, adder 1, adder 2) RAM of the factory spark sum, or None. Found from the second term's literal
+    pool: all retard is its literal + 0x0C, base + 0x3C, base - retard + 0x40; the routine that adds the last to the two
+    adders is the only other literal of that value close by (the same layout on all 44 ported calibrations)"""
+    L = OV.spark2_lit(A)
+    if not L or L + 0x44 > len(rom): return None
+    ret, base, pre = u32(rom, L + 0x0C), u32(rom, L + 0x3C), u32(rom, L + 0x40)
+    xs = [a for a in range(max(8, L - 0x800), min(len(rom) - 4, L + 0x800), 4) if a != L + 0x40 and u32(rom, a) == pre]
+    if len(xs) != 1: return None
+    out = (base, ret, u32(rom, xs[0] - 8), u32(rom, xs[0] - 4))
+    return out if all(0xFFFF0000 <= v < 0xFFFFC000 for v in out + (pre,)) and len(set(out)) == 4 else None
+
+
+def spark_floors(rom, A):
+    """-> the two flash addresses of the factory's lowest final spark (-13.5 on every NC calibration), or None. Literals 0x14
+    and 0x20 before the one spark_ram finds (LFJ1EE: 0xCE210 normal, 0xCE218 in another mode)"""
+    L = OV.spark2_lit(A)
+    if not spark_ram(rom, A): return None
+    pre = u32(rom, L + 0x40)
+    x = [a for a in range(max(8, L - 0x800), min(len(rom) - 4, L + 0x800), 4) if a != L + 0x40 and u32(rom, a) == pre][0]
+    out = (u32(rom, x - 0x14), u32(rom, x - 0x20))
+    ok = all(0x1000 <= a < len(rom) - 4 and not (AREA <= a < AREA_END) and -40.0 <= f32(rom, a) <= 0.0 for a in out)
+    return out if ok and out[0] != out[1] else None
+
+
 def installed(rom, A=None):
     return len(rom) >= AREA_END and u32(rom, VER) in (VERSION,) + OLD_VERSIONS
 
@@ -920,7 +1095,8 @@ def read_tables(rom):
     for k, a in TBL.items():
         v = f32(rom, a); lo, hi = LIMITS[k]
         out[k] = v if v == v and lo - 1e-6 <= v <= hi + 1e-6 else DEFAULTS[k]
-    if u32(rom, VER) in OLD_VERSIONS: out['BRMAX'] = DEFAULTS['BRMAX']        # its slot held the lean guard switch
+    if u32(rom, VER) in OLD_VERSIONS:                       # these slots held other things
+        for k_ in (('BTGT', 'SFLOOR') if u32(rom, VER) != 0x44525634 else ()) + ('FSEN', 'FSTGT'): out[k_] = DEFAULTS[k_]
     old = u32(rom, VER) == 0x44525631                       # DRV1: its burble tables were packed differently, elsewhere
     for k, a in ARR.items():
         v = [f32(rom, a + 4 * i) for i in range(ARRAYS[k])]
@@ -961,15 +1137,32 @@ def install(rom, A, vals=None):
     own = cur == orig
     assert not own or u32(rom, sl) == A['spark2_term'], 'the spark code (second term) holds something unexpected'
     sites = OB.find_sites(rom); obd = bool(sites) and u32(rom, sites[0]) == OB.CODE
+    try: ig = _core.is_this_igncut(rom, A)
+    except Exception: ig = False
+    if not ig: keep['FSEN'] = keep['LCEN'] = 0.0     # no ignition cut: its latch is not ours to trust, nothing to follow
+    la = 0
+    if ig:
+        try: la = LP._lit(rom, FX._ig_la(rom))
+        except Exception: la = 0
+    if not la: keep['LCEN'] = 0.0
+    sr, fl = spark_ram(rom, A), spark_floors(rom, A)
+    assert sr and fl, 'drive control: the spark sum of this file is not where it should be'
     code, L = assemble(A)
     rom[AREA:AREA + 24] = struct.pack('>6I', VERSION, u32(rom, dl), 0 if own else u32(rom, sl),
                                       *(struct.unpack_from('>2I', rom, OB.ORIG_SUP) if obd else (0, 0)), int(own))
+    rom[SPK_PTRS:SPK_PTRS + 16] = struct.pack('>4I', *sr)
+    rom[LA_SLOT:LA_SLOT + 4] = struct.pack('>I', la)
+    rom[FLOOR_SAVE:FLOOR_SAVE + 16] = struct.pack('>IfIf', fl[0], f32(rom, fl[0]), fl[1], f32(rom, fl[1]))
     for k, ad in TBL.items():
         lo, hi = LIMITS[k]; rom[ad:ad + 4] = struct.pack('>f', max(lo, min(hi, float(keep[k]))))
     for k, ad in ARR.items():
         for i, (lo, hi) in enumerate(ARR_LIMITS[k]):
             rom[ad + 4 * i:ad + 4 * i + 4] = struct.pack('>f', max(lo, min(hi, float(keep[k][i]))))
     rom[CODE:CODE + len(code)] = code
+    lo = f32(rom, TBL['SFLOOR'])                                               # the whole engine's lowest spark: the
+    for en, tg in (('FSEN', 'FSTGT'), ('LCEN', 'LCTGT')):                      # flat shift's / launch's if lower
+        if f32(rom, TBL[en]) > 0: lo = min(lo, max(LIMITS['SFLOOR'][0], f32(rom, TBL[tg])))
+    for a in fl: rom[a:a + 4] = struct.pack('>f', lo)
     rom[dl:dl + 4] = struct.pack('>I', L['TASK'])
     if own: rom[site:site + 8] = hook
     rom[sl:sl + 4] = struct.pack('>I', L['SPK'])
@@ -978,7 +1171,7 @@ def install(rom, A, vals=None):
     v = read_tables(rom)
     on = lambda k: v[k] > 0
     parts = (['fuel-cut return'] if on('FREN') else []) + (['anti-jerk'] if on('AJEN') else []) \
-        + [f'Ford burble {MODES[int(v["BMODE"])]}' + (f' ({v["BRMAX"]:g} deg max)' if int(v['BMODE']) and abs(v['BRMAX'] - DEFAULTS['BRMAX']) > 0.05 else '')]
+        + [f'Ford burble {MODES[int(v["BMODE"])]}' + (f' (spark to {v["BTGT"]:g} deg)' if int(v['BMODE']) and abs(v['BTGT'] - DEFAULTS['BTGT']) > 0.05 else '')]
     return notes + ['drive control: ' + ', '.join(parts) + ('' if obd else '; no log values or switches (needs OBD live data)')]
 
 
@@ -993,6 +1186,9 @@ def remove(rom, A=None):
     else:
         rom[sl:sl + 4] = rom[PREV_SPARK:PREV_SPARK + 4]
     if u32(rom, PREV_DATA): rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[PREV_SUP:PREV_SUP + 8]
+    if u32(rom, VER) == VERSION:                                       # Mazda's lowest spark back
+        for a, v in (struct.unpack_from('>If', rom, FLOOR_SAVE), struct.unpack_from('>If', rom, FLOOR_SAVE + 8)):
+            if 0x1000 <= a < len(rom) - 4 and -40.0 <= v <= 0.0: rom[a:a + 4] = struct.pack('>f', v)
     rom[AREA:AREA_END] = b'\xFF' * (AREA_END - AREA)
     _heat_bit(rom, A)
     return True
@@ -1045,7 +1241,9 @@ class Emu:
         for p in (PREV_DATA, PREV_SUP):                 # a file without OBD live data: the PID routines are there, not hooked
             if not u32(self.rom, p): self.rom[p:p + 4] = struct.pack('>I', 0xDEAD4)
         self.ram[SH.S - 0xFFFF0000] = 0x5C
-        self.set(rpm=800, speed=0, pedal=0, clutch=0, fuel=1.0, load=0.2, ect=90.0, gear=0, lamw=1.0, lamm=1.0, shift=0)
+        self.sr = struct.unpack_from('>4I', self.rom, SPK_PTRS)      # the factory spark sum (spark() plays it: no other retard)
+        self.set(rpm=800, speed=0, pedal=0, clutch=0, fuel=1.0, load=0.2, ect=90.0, gear=0, lamw=1.0, lamm=1.0, shift=0,
+                 base=30.0, ad1=0.0, ad2=0.0)
 
     def f(self, a, v):
         d = struct.pack('>f', v)
@@ -1061,6 +1259,10 @@ class Emu:
         lamm, lamw = lam(A)
         for k, a in (('rpm', A['rpm']), ('speed', A['speed']), ('pedal', A.get('igncut_pedal') or A['pedal_in']), ('load', SH.ram(A)[0]),
                      ('fuel', A['dfco_mult']), ('ect', A['ect']), ('lamw', lamw), ('lamm', lamm)):
+            if kw.get(k) is not None: self.f(a, kw[k])
+        if kw.get('lrpm') is not None and u32(self.rom, LA_SLOT):
+            self.f(u32(self.rom, u32(self.rom, LA_SLOT)), kw['lrpm'])
+        for k, a in zip(('base', 'ad1', 'ad2'), (self.sr[0], self.sr[2], self.sr[3]) if hasattr(self, 'sr') else ()):
             if kw.get(k) is not None: self.f(a, kw[k])
         for k, a in (('clutch', A['clutch']), ('gear', GEAR), ('shift', SH.S + 1)):
             if kw.get(k) is not None: self.ram[a - 0xFFFF0000] = kw[k]
@@ -1087,7 +1289,13 @@ class Emu:
         self.f(self.A['spark2_term'], term)
         c, _ = self._run(self.L['SPK'])
         assert not c.tr - {0, 1, 3} and not c.tf - {0, 1, 3}, (c.tr, c.tf)
+        self.f(self.sr[1], c.fr[3])                                 # all retard = the terms (only this one here)
         return c.fr[3]
+
+    @property
+    def final(self):
+        """the spark the factory sum gives now: base - all retard + the adders"""
+        return self.rf(self.sr[0]) - self.rf(self.sr[1]) + self.rf(self.sr[2]) + self.rf(self.sr[3])
 
     def ask(self, pid):
         prev = u32(self.rom, PREV_DATA) or 0xDEAD4
@@ -1155,6 +1363,10 @@ def selftest(rom, A, full=False):
         out = [k for k in TBL if not (raw[k] == raw[k] and LIMITS[k][0] - 1e-6 <= raw[k] <= LIMITS[k][1] + 1e-6)] + \
               [k for k in ARR if not all(x == x and lo - 1e-6 <= x <= hi + 1e-6 for x, (lo, hi) in zip(raw[k], ARR_LIMITS[k]))]
         check('the file\'s tables are in range', not out, ', '.join(f'{_AN[k][0] if k in _AN else k}' for k in out))
+        fl = spark_floors(rom, A); sv = struct.unpack_from('>IfIf', rom, FLOOR_SAVE)
+        want_lo = min([raw['SFLOOR']] + [max(-30.0, raw[t]) for e_, t in (('FSEN', 'FSTGT'), ('LCEN', 'LCTGT')) if raw[e_] > 0])
+        check('the lowest spark is the file\'s table (or the flat shift\'s, if lower), Mazda\'s kept', fl and all(abs(f32(rom, a) - want_lo) < 1e-4 for a in fl)
+              and (sv[0], sv[2]) == fl and all(-40 <= x <= 0 for x in (sv[1], sv[3])), f'{fl} {sv}')
         rom = bytearray(rom)
         for k, a in TBL.items(): struct.pack_into('>f', rom, a, DEFAULTS[k])
         for k, a in ARR.items():
@@ -1225,16 +1437,52 @@ def selftest(rom, A, full=False):
             check('  steady cruise: nothing', max(r) == 0)
             e = fresh(mode=0); r = [e.call(rpm=2000.0 + 1500 * i * e.dt, speed=20.0, pedal=60.0, gear=1, load=0.8) for i in range(150)]
             check('  a clean pull in 1st (1500 rpm/s, no bounce): under 2 deg after the start', max(r[40:]) < 2.0, f'{max(r[40:]):.2f}')
+        # ---- flat shift spark target
+        def fsh(e, n=5, latch=1, clutch=1, speed=60.0, **kw):
+            e.ram[IG.RAM_LATCH - 0xFFFF0000] = latch
+            return run(e, n, rpm=6500.0, speed=speed, pedal=90.0, gear=3, clutch=clutch, load=0.9, **kw)
+        e = fresh(); struct.pack_into('>f', e.rom, IG.TBL['VSPLIT'], 10.0); r = fsh(e)
+        check('flat shift: the spark lands on the target (-25)', abs(e.final - T['FSTGT']) < 0.05 and abs(r[-1] - 50.0) < 0.05
+              and e.status & 16, f'{e.final:.2f} {r[-1]:.2f} {e.status}')
+        r = fsh(e, latch=0); check('  cut over: spark back at once', r[0] == 0 and not e.status & 16, r[:2])
+        e = fresh(); struct.pack_into('>f', e.rom, IG.TBL['VSPLIT'], 10.0)
+        fs0 = lambda e_: e_.v('fsr') == 0 and not e_.status & 16          # (anti-jerk may answer the pedal jump: not this)
+        fsh(e, clutch=0); check('  clutch up (the limiter): nothing', fs0(e))
+        fsh(e, speed=5.0); check('  under the split speed (launch): nothing', fs0(e))
+        e2 = fresh(FSEN=0.0); struct.pack_into('>f', e2.rom, IG.TBL['VSPLIT'], 10.0); fsh(e2); check('  switched off: nothing', fs0(e2))
+        e2 = fresh(FSTGT=30.0); struct.pack_into('>f', e2.rom, IG.TBL['VSPLIT'], 10.0); fsh(e2); check('  a target over the spark: nothing', fs0(e2))
+        e2 = fresh(); struct.pack_into('>f', e2.rom, IG.TBL['VSPLIT'], 10.0); r = fsh(e2, base=40.0, ad1=-3.0)
+        check('  the factory moves its spark: still on the target', abs(e2.final - T['FSTGT']) < 0.05, f'{e2.final:.2f}')
+        # ---- launch spark target
+        if u32(rom, LA_SLOT):
+            def lc(e, rpm, n=4, **kw):
+                e.ram[IG.RAM_LATCH - 0xFFFF0000] = 0
+                kw = {'lrpm': 4000.0, 'speed': 0.0, 'pedal': 80.0, 'clutch': 1, **kw}
+                return run(e, n, rpm=rpm, gear=1, load=0.3, **kw)
+            def lcf(**tb):
+                e_ = fresh(**tb); struct.pack_into('>f', e_.rom, IG.TBL['VSPLIT'], 10.0); return e_
+            e = lcf(); lc(e, 4000.0)
+            check('launch: at the launch RPM the spark is on the target (-25)', abs(e.final - T['LCTGT']) < 0.05 and e.status & 32, f'{e.final:.2f}')
+            lc(e, 3500.0); check('  half way up the ramp (500 under): half way down', abs(e.final - (25.0 + T['LCTGT']) / 2) < 0.05, f'{e.final:.2f}')
+            lc(e, 2900.0); check('  under the ramp: nothing', e.v('lcr') == 0 and not e.status & 32)
+            lc(e, 4300.0); check('  over the launch RPM: on the target', abs(e.final - T['LCTGT']) < 0.05)
+            e = lcf(LCRAMP=2000.0); lc(e, 3500.0); check('  ramp 2000: 500 under = three quarters down', abs(e.final - (25.0 + 3 * T['LCTGT']) / 4) < 0.05, f'{e.final:.2f}')
+            e = lcf(); lc(e, 4000.0, clutch=0); check('  clutch up: nothing', e.v('lcr') == 0)
+            e = lcf(); lc(e, 4000.0, speed=20.0); check('  over the split speed: nothing', e.v('lcr') == 0)
+            e = lcf(); lc(e, 4000.0, pedal=30.0); check('  under its pedal: nothing', e.v('lcr') == 0)
+            e = lcf(); lc(e, 4000.0, lrpm=0.0); check('  no launch RPM set: nothing', e.v('lcr') == 0)
+            e = lcf(LCEN=0.0); lc(e, 4000.0); check('  switched off: nothing', e.v('lcr') == 0)
+            e = lcf(); lc(e, 4000.0, base=38.0, ad2=2.0); check('  the factory moves its spark: still on the target', abs(e.final - T['LCTGT']) < 0.05)
         # ---- burble
         def lift(e, rpm=4500.0, top=60.0, secs=0.05, hold=1.2, to=0.0, **kw):
-            """on the pedal, then off it in `secs` -> [(t since the pedal was under 5 %, retard, fuel, phase)]"""
+            """on the pedal, then off it in `secs` -> [(t since the pedal was under 5 %, retard, fuel, phase, final spark)]"""
             c = dict(rpm=rpm, speed=70.0, gear=3, load=0.5, **kw); run(e, 40, pedal=top, fuel=1.0, **c)
             n = max(1, round(secs / e.dt)); out = []; t = None
             for i in range(n + round(hold / e.dt)):
                 p = max(to, top - (top - to) * (i + 1) / n); e.set(fuel=0.0 if p < 2 else 1.0)      # the factory wants its cut
                 r = e.call(pedal=p, **c)
                 if t is None and p < T['BSTART']: t = 0.0
-                if t is not None: out.append((t, r, e.fuel, e.phase)); t += e.dt
+                if t is not None: out.append((t, r, e.fuel, e.phase, e.final)); t += e.dt
             return out
         def length(o): return sum(e_.dt for e_, x in ((e, x) for x in o) if x[3] == 3)
         e = fresh(); o = lift(e, 4500.0); on = [x for x in o if x[3] == 3]
@@ -1247,11 +1495,20 @@ def selftest(rom, A, full=False):
         check('burble, Sport, fast lift at 4500: starts under 5 % pedal', o[0][3] == 3 and len(on) > 5, o[:2])
         check('  lasts Ford\'s time for 4500 rpm (0.44 s)', mt(4500) == 0.44 and abs(len(on) * e.dt - 0.44) <= 2 * e.dt, f'{len(on) * e.dt:.2f}')
         check('  fuel on at lambda 1.0 (over 4000 rpm)', all(abs(x[2] - 1.0) < 1e-4 for x in on), on[3][2])
-        e2 = fresh(BRMAX=45.0); o2 = [x for x in lift(e2, 4500.0) if x[3] == 3]
-        check('  Burble Max Retard 45: ratio 0.01 = 45 deg', o2 and abs(o2[-1][1] - 45.0) < 0.05, o2[-1][1] if o2 else None)
-        e2 = fresh(BRMAX=60.0, CLS=[0.2] * 5); o2 = [x for x in lift(e2, 4500.0) if x[3] == 3]
-        check('  60 and ratio 0.2: 60 x 1.91 x 0.8 / 1.72 = 53 deg', o2 and abs(o2[-1][1] - 60 * KR * 0.8 / 1.72) < 0.05, o2[-1][1] if o2 else None)
-        check('  spark ramps in at 10 /s to ratio 0.01 = 29 deg', 0 < on[0][1] < on[3][1] < on[-1][1] and abs(on[-1][1] - 56 * 0.99 / 1.891) < 0.05
+        check('  ratio 0.01: the spark lands on the target (-20)', abs(on[-1][4] - T['BTGT']) < 0.05 and abs(on[-1][1] - 45.0) < 0.05,
+              f'{on[-1][4]:.2f} {on[-1][1]:.2f}')
+        e2 = fresh(BTGT=5.0); o2 = [x for x in lift(e2, 4500.0) if x[3] == 3]
+        check('  target 5: 20 deg back from 25', o2 and abs(o2[-1][4] - 5.0) < 0.05 and abs(o2[-1][1] - 20.0) < 0.05, o2[-1] if o2 else None)
+        e2 = fresh(BTGT=0.0, CLS=[0.2] * 5); o2 = [x for x in lift(e2, 4500.0) if x[3] == 3]
+        check('  target 0 and ratio 0.2: 25 x 1.91 x 0.8 / 1.72', o2 and abs(o2[-1][1] - 25 * KR * 0.8 / 1.72) < 0.05, o2[-1][1] if o2 else None)
+        e2 = fresh(BTGT=30.0); o2 = lift(e2, 4500.0); o3 = [x for x in o2 if x[3] == 3]
+        check('  a target over the spark: nothing held back, fuel still on', o3 and max(x[1] for x in o3) == 0 and o3[-1][2] > 0.9, o3[-1] if o3 else None)
+        e2 = fresh(); o2 = lift(e2, 4500.0, hold=0.2, base=40.0, ad1=2.0, ad2=-1.0)
+        check('  the factory moves its spark and adders: still on the target', o2[-1][3] == 3 and abs(o2[-1][4] - T['BTGT']) < 0.05, o2[-1])
+        e2 = fresh(); lift(e2, 4500.0, hold=0.2); e2.set(base=float('nan'))
+        r2 = [e2.call(rpm=4500.0, speed=70.0, gear=3, pedal=0.0, fuel=0.0) for _ in range(3)]
+        check('  the spark sum unreadable (NaN): 0-60 deg', all(0 <= x <= RET_CAP for x in r2), r2)
+        check('  spark ramps in at 10 /s to ratio 0.01', 0 < on[0][1] < on[3][1] < on[-1][1] and abs(on[-1][1] - 45.0) < 0.05
               and abs(on[-1][1] - on[0][1]) > 15, f'{on[0][1]:.1f} {on[-1][1]:.1f}')
         after = o[len(on):]
         check('  then the factory fuel cut, spark back within 3 calls', all(x[2] == 0 for x in after) and all(x[1] == 0 for x in after[3:]) and e.phase == 0)
@@ -1275,7 +1532,7 @@ def selftest(rom, A, full=False):
             e = fresh(mode=1); o = lift(e, 7100.0, top=95.0); on = [x for x in o if x[3] == 3]
             check('  Normal at 7100 rpm and 95 %: yes, Ford\'s Normal spark (ratio 0.01 over 3000)', len(on) > 5 and on[-1][1] > 25)
             e = fresh(mode=1, ARMR=[1200.0, 2000.0, 3000.0], ARMP=[30.0, 30.0, 30.0]); o = lift(e, 1400.0); on = [x for x in o if x[3] == 3]
-            check('  Normal\'s spark at 1400 rpm: ratio 0.4 = 22 deg', on and abs(on[-1][1] - 56 * 0.6 / 1.54) < 0.05, on[-1][1] if on else None)
+            check('  Normal\'s spark at 1400 rpm: ratio 0.4 = 45 x 1.91 x 0.6 / 1.54', on and abs(on[-1][1] - 45.0 * KR * 0.6 / 1.54) < 0.05, on[-1][1] if on else None)
             e = fresh(mode=0); o = lift(e, 4500.0); check('  Off: no', all(x[3] == 0 and x[1] == 0 for x in o) and e.ov == {'left': 0, 'armed': 0, 'on': False, 'ret': 0})
             e = fresh(); o = lift(e, 4500.0, ect=60.0); check('  coolant under 70: no', all(x[3] != 3 for x in o))
             e = fresh(); o = lift(e, 4500.0, shift=1); check('  in the upshift hold: yes, as on the Ford', any(x[3] == 3 for x in o))
@@ -1310,7 +1567,8 @@ def selftest(rom, A, full=False):
         check('removal puts every pointer back', not installed(c, A) and u32(c, A['dfco_lit']) == u32(rom, PREV_DFCO)
               and all(b == 0xFF for b in c[AREA:AREA_END])
               and (bytes(c[A['spark2_site']:A['spark2_site'] + 8]) == bytes.fromhex(A['spark2_orig']) if u32(rom, OWN_SITE)
-                   else u32(c, OV.spark2_lit(A)) == u32(rom, PREV_SPARK)))
+                   else u32(c, OV.spark2_lit(A)) == u32(rom, PREV_SPARK))
+              and all(abs(f32(c, a) - v) < 1e-6 for a, v in ((sv[0], sv[1]), (sv[2], sv[3]))))
     except Exception as ex:
         import traceback
         fails.append(f'FAIL  self-test raised {type(ex).__name__}: {ex} ({traceback.format_exc().splitlines()[-3].strip()})')
@@ -1330,7 +1588,12 @@ _TN = {'FREN': ('Fuel-Cut Return On', '0/1', 1), 'FRMAX': ('Fuel-Cut Return Spar
        'AJEN': ('Anti-Jerk On', '0/1', 1), 'AJK': ('Anti-Jerk Gain', 'deg/rpm', 0.01), 'AJMAX': ('Anti-Jerk Most Spark', 'deg', 1),
        'AJUP': ('Anti-Jerk Pedal Rate Up', '%/s', 1), 'AJDN': ('Anti-Jerk Pedal Rate Down', '%/s', 1), 'AJV': ('Anti-Jerk Over', 'km/h', 1),
        'AJGMAX': ('Anti-Jerk Up to Gear', 'gear', 1), 'AJCOLD': ('Anti-Jerk Half under Coolant', 'C', 1),
-       'BRMAX': ('Burble Max Retard (at torque ratio 0.01)', 'deg', 0.5),
+       'BTGT': ('Burble Spark Target (deg before TDC, at torque ratio 0.01)', 'deg', 0.5),
+       'SFLOOR': ('Lowest Final Spark, Whole Engine (Ford -20, Mazda -13.5)', 'deg', 0.5),
+       'FSEN': ('Flat Shift Spark Target On', '0/1', 1),
+       'FSTGT': ('Flat Shift Spark Target (deg before TDC)', 'deg', 0.5),
+       'LCEN': ('Launch Spark Target On', '0/1', 1), 'LCTGT': ('Launch Spark Target (deg before TDC)', 'deg', 0.5),
+       'LCRAMP': ('Launch Spark Ramp from below Launch RPM', 'rpm', 50), 'LCPED': ('Launch Spark Target Pedal at least', '%', 1),
        'BMODE': ('Burble Mode (0 Off 1 Normal 2 Sport 3 Track)', 'mode', 1), 'BRATE': ('Burble Fast Lift Pedal Rate', '%/s', 1),
        'BSTART': ('Burble Starts under Pedal', '%', 0.5), 'BMIN': ('Burble Minimum', 'rpm', 100), 'BECT': ('Burble Minimum Coolant', 'C', 1),
        'TRDN': ('Burble Torque Ratio Ramp In', '/s', 1), 'TRUP': ('Burble Torque Ratio Ramp Out', '/s', 1)}
@@ -1357,9 +1620,12 @@ TABLES = ''.join(f'<table level="4" type="1D" category="{CAT}" swapxy="true" nam
               for k, (n, _, _) in _AN.items() if k in AXIS_OF)
 NAMES = {'MODE': 'Burble (Ford)', 'AJ': 'Anti-jerk', 'AJMAX': 'Anti-jerk: most spark held back (deg)', 'FR': 'Smooth fuel-cut return',
          'FRMAX': 'Fuel-cut return: spark held back at the start (deg)',
-         'BRMAX': 'Burble: most spark retard (deg)'}
+         'BTGT': 'Burble: spark target (deg before TDC)', 'FS': 'Flat shift spark target (with the ignition cut\'s flat shift)',
+         'FSTGT': 'Flat shift: spark target (deg before TDC)', 'LC': 'Launch spark target (with the launch control)',
+         'LCTGT': 'Launch: spark target (deg before TDC)', 'LCRAMP': 'Launch: slide down from this far under the launch RPM (rpm)'}
 FORM_DEFAULTS = {'MODE': 'Sport', 'AJ': True, 'AJMAX': DEFAULTS['AJMAX'], 'FR': True, 'FRMAX': DEFAULTS['FRMAX'],
-                 'BRMAX': round(DEFAULTS['BRMAX'], 1)}
+                 'BTGT': round(DEFAULTS['BTGT'], 1), 'FS': True, 'FSTGT': round(DEFAULTS['FSTGT'], 1),
+                 'LC': True, 'LCTGT': round(DEFAULTS['LCTGT'], 1), 'LCRAMP': round(DEFAULTS['LCRAMP'])}
 _CORE_ST = None
 _HAVE = {'on': False}
 
@@ -1368,15 +1634,19 @@ def form_of(v):
     """the tables (read_tables) -> what the apps show"""
     v = v or DEFAULTS
     return {'MODE': MODES[int(v['BMODE']) & 3], 'AJ': v['AJEN'] > 0, 'AJMAX': round(v['AJMAX'], 2), 'FR': v['FREN'] > 0,
-            'FRMAX': round(v['FRMAX'], 2), 'BRMAX': round(v['BRMAX'], 1)}
+            'FRMAX': round(v['FRMAX'], 2), 'BTGT': round(v['BTGT'], 1),
+            'FS': v.get('FSEN', DEFAULTS['FSEN']) > 0, 'FSTGT': round(v.get('FSTGT', DEFAULTS['FSTGT']), 1),
+            'LC': v.get('LCEN', DEFAULTS['LCEN']) > 0, 'LCTGT': round(v.get('LCTGT', DEFAULTS['LCTGT']), 1),
+            'LCRAMP': round(v.get('LCRAMP', DEFAULTS['LCRAMP']))}
 
 
 def check_form(d):
     """what the apps show -> table values. ValueError with the reason if one is wrong"""
     m = d.get('MODE', 'Sport')
     if m not in MODES: raise ValueError(f'Drive control: the burble mode must be one of {", ".join(MODES)}')
-    out = {'BMODE': float(MODES.index(m)), 'AJEN': float(bool(d.get('AJ'))), 'FREN': float(bool(d.get('FR')))}
-    for k in ('AJMAX', 'FRMAX', 'BRMAX'):
+    out = {'BMODE': float(MODES.index(m)), 'AJEN': float(bool(d.get('AJ'))), 'FREN': float(bool(d.get('FR'))),
+           'FSEN': float(bool(d.get('FS', FORM_DEFAULTS['FS']))), 'LCEN': float(bool(d.get('LC', FORM_DEFAULTS['LC'])))}
+    for k in ('AJMAX', 'FRMAX', 'BTGT') + tuple(k_ for k_ in ('FSTGT', 'LCTGT', 'LCRAMP') if k_ in d):
         lo, hi = LIMITS[k]
         try: v = float(str(d[k]).replace(',', '.'))
         except (KeyError, ValueError): raise ValueError(f'Drive control: {NAMES[k]} must be a number')
@@ -1521,7 +1791,7 @@ def status_text(s, err=None):
     if err: return f'Error: {err}'
     if not s: return 'Not in this file'
     if s.get('wait'): return 'Waiting for the ECU (it sets up on the first engine task after power-up).'
-    now = [n for b, n in ((8, 'burbling'), (4, 'burble armed'), (1, 'anti-jerk working'), (2, 'easing the fuel back in')) if s['bits'] & b]
+    now = [n for b, n in ((8, 'burbling'), (4, 'burble armed'), (16, 'flat shift spark'), (32, 'launch spark'), (1, 'anti-jerk working'), (2, 'easing the fuel back in')) if s['bits'] & b]
     return f'Burble {MODES[s["mode"]]}.' + (' ' + ', '.join(now).capitalize() + '.' if now else '')
 
 
@@ -1575,8 +1845,13 @@ HINT = ('Burble: Ford\'s Fiesta ST logic and numbers. It arms on the pedal at sp
         'over 30 % pedal; Normal only over 7000 rpm and 90 %), a fast lift to under 5 % pedal starts it, and it lasts at most '
         '0.5 s (0.25 s at 6000 rpm) before the normal fuel cut. It takes the place of the overrun crackle. Anti-jerk holds a '
         'little spark back while the driveline bounces after a quick pedal move in 1st to 3rd. Fuel-cut return brings the '
-        'torque back as a ramp when the fuel comes on after coasting. Most spark retard: Ford\'s torque ratio 0.01 is 29 deg '
-        'here; set up to 60. '
+        'torque back as a ramp when the fuel comes on after coasting. Spark target: where the burble takes the spark at Ford\'s '
+        'torque ratio 0.01, in degrees before TDC (Ford: -20). Drive control also lowers the engine\'s lowest spark from '
+        'Mazda\'s -13.5 to Ford\'s -20 (table "Lowest Final Spark"); taking drive control out puts Mazda\'s back. '
+        'Flat shift spark target: during the ignition cut\'s flat shift the spark is taken to this (default -25, Ford\'s '
+        'shift clip); the lowest spark then follows it down. Launch spark target: holding a launch, the spark slides from '
+        'normal down to this over the last part of the climb to the launch RPM (default from 1000 rpm under it) and stays '
+        'there. '
         'More settings: the table editor, "Rev Match - Drive Control". Not yet tested on a car.')
 
 
@@ -1592,19 +1867,22 @@ def attach(app):
     app.drv_on = tk.BooleanVar(value=False)
     app.dep_rules = getattr(app, 'dep_rules', []) + [('drv_on', 'drivectl', ('rv_on',))]      # patchrm greys it out without rev-match
     app.drv_mode = tk.StringVar(value=FORM_DEFAULTS['MODE'])
-    app.drv_flags = {k: tk.BooleanVar(value=True) for k in ('AJ', 'FR')}
-    app.drv_vars = {k: tk.StringVar(value=f'{FORM_DEFAULTS[k]:g}') for k in ('AJMAX', 'FRMAX', 'BRMAX')}
+    app.drv_flags = {k: tk.BooleanVar(value=True) for k in ('AJ', 'FR', 'FS', 'LC')}
+    app.drv_vars = {k: tk.StringVar(value=f'{FORM_DEFAULTS[k]:g}') for k in ('AJMAX', 'FRMAX', 'BTGT', 'FSTGT', 'LCTGT', 'LCRAMP')}
     fr = app.make_section('drivectl', 'Drive control: Ford burble, anti-jerk, smooth fuel-cut return (needs the shift controller)',
                           app.drv_on, parent=app.sections['revmatch'].sub).content
     ttk.Label(fr, text=NAMES['MODE']).grid(row=0, column=0, sticky='w', padx=4)
     ttk.Combobox(fr, textvariable=app.drv_mode, values=MODES, state='readonly', width=8).grid(row=0, column=1, sticky='w')
     ttk.Label(fr, text='replaces the overrun crackle; also on the Live switches tab', style='Hint.TLabel').grid(row=0, column=2, sticky='w', padx=4)
-    for i, (flag, k) in enumerate((('MODE', 'BRMAX'), ('AJ', 'AJMAX'), ('FR', 'FRMAX')), 0):
+    for i, (flag, k) in enumerate((('MODE', 'BTGT'), ('AJ', 'AJMAX'), ('FR', 'FRMAX'), ('FS', 'FSTGT'), ('LC', 'LCTGT')), 0):
         if i: ttk.Checkbutton(fr, text=NAMES[flag], variable=app.drv_flags[flag]).grid(row=2 * i + 1, column=0, columnspan=3, sticky='w', padx=4)
         ttk.Label(fr, text='    ' + NAMES[k].split(': ')[1]).grid(row=2 * i + 2, column=0, sticky='w', padx=4)
         ttk.Entry(fr, textvariable=app.drv_vars[k], width=7).grid(row=2 * i + 2, column=1, sticky='w')
         ttk.Label(fr, text=f'{LIMITS[k][0]:g} to {LIMITS[k][1]:g}', style='Hint.TLabel').grid(row=2 * i + 2, column=2, sticky='w', padx=4)
-    ttk.Label(fr, text=HINT, style='Hint.TLabel', wraplength=700).grid(row=7, column=0, columnspan=3, sticky='w', padx=4, pady=(2, 4))
+    ttk.Label(fr, text='    ' + NAMES['LCRAMP'].split(': ')[1]).grid(row=11, column=0, sticky='w', padx=4)
+    ttk.Entry(fr, textvariable=app.drv_vars['LCRAMP'], width=7).grid(row=11, column=1, sticky='w')
+    ttk.Label(fr, text=f"{LIMITS['LCRAMP'][0]:g} to {LIMITS['LCRAMP'][1]:g}", style='Hint.TLabel').grid(row=11, column=2, sticky='w', padx=4)
+    ttk.Label(fr, text=HINT, style='Hint.TLabel', wraplength=700).grid(row=12, column=0, columnspan=3, sticky='w', padx=4, pady=(2, 4))
     _set_defaults, _save = app.set_defaults, app.save_patched
 
     def form():

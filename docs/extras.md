@@ -14,6 +14,12 @@ These build on the main patches. **Live switches and the 95 / 99 maps are for LF
 | [Heat guard](#heat-guard) | rev-match | No |
 | [95 / 99 octane maps](#95--99-octane-maps) | live switches | No |
 | [Exhaust flames](#exhaust-flames) | a car with **no catalytic converter**; rev-match and the shift controller for standing flames; per-firing dwell cut for long orange; OBD live data for the Live card | No |
+| [Torque reserve and fast spark](#torque-reserve-and-fast-spark) | the shift controller (LFJ1EE only) | No |
+| [Fuel cutoff switch](#fuel-cutoff-switch) | OBD live data; per-firing dwell cut to cut the spark too (LFJ1EE only) | No |
+| [Injector learning](#injector-learning) | OBD live data (LFJ1EE only) | No |
+| [ECU torque in the datalog](#ecu-torque-in-the-datalog) | OBD live data (LFJ1EE only) | No |
+| [TC launch profile](#tc-launch-profile) | traction control (LFJ1EE only) | No |
+| [Torque-demand pedal](#torque-demand-pedal) | LFJ1EE only. A prototype, off by default | No |
 
 They use flash that romdrop also uses, so **romdrop files are not supported** here. If something you ticked can't go into your file, NC Patcher says so before saving.
 
@@ -81,6 +87,39 @@ Long orange skips sparks, so it needs the cut method **Per-firing dwell**.
 2. Standing show, clean blue: in neutral, clutch down, brake on, hold Show. Check the revs settle near 3000, and that letting go of Show, lifting the clutch or pressing the accelerator each end it at once. Then, in gear with the brake held firmly, lift the clutch slowly during a show: it must end (the revs given back) before the car pushes against the brake.
 3. Only then try long orange, short presses first.
 
+## Torque reserve and fast spark
+Air is slow: the throttle and intake take 0.1-0.3 s to change the torque. The spark acts on the next firing. This uses both around the shift controller, like recent factory ECUs:
+- **Pulling away** (clutch down, brake off, below 10 km/h, no accelerator): a little more air, with the spark held back so the revs stay at idle. As the clutch bites and the revs sag, the spark comes back at once. It ends when the clutch has bitten, or fades out after 8 s.
+- **Upshift hold and downshift blip:** the spark brings the revs onto the target faster than the throttle alone, and a little air is kept ready under the held-back spark to catch a dip. When the hold or blip ends, the spark comes back gradually (at most 80° a second), so there is no push as the clutch comes up.
+- Limits: 20° held back (12° while the clutch bites), never more than 25°. Holding spark back makes the exhaust hotter, so it only does it for short times.
+
+**Not tested on a car.** Log the shift controller PIDs (71-75) with 78 (spark held back) and 79 (reserve pedal) the first time.
+
+## Fuel cutoff switch
+A switch on the Live tab that lets the engine crank without starting: for oil priming after an oil change, a compression test or checking the starter. It cuts every injector the way the factory's own fuel cuts do. With the per-firing dwell cut in the file the spark is cut too. The fuel pump keeps running.
+- It only switches on with the engine stopped (under 400 rpm), and it is **off at every key-on**.
+- On needs two PIDs in one request, so a scan tool reading PIDs can't switch it on by accident.
+
+**Not tested on a car.**
+
+## Injector learning
+For new injectors. While you drive in closed loop, the ECU learns how far the injector flow (IPW Base) and dead time (Injector Battery Offset) are off. It learns from how the fuel trims change with the pulse width. NC Patcher reads what it learned over OBD, with the engine running or not, and writes corrected values into your file. It learns only when warm (70 °C), between 800 and 5000 rpm, at 12-15.5 V. A fuelling error that is the same at every pulse width (MAF scaling after an intake change, too) lands in IPW Base.
+
+**Tested in the emulator only.**
+
+## ECU torque in the datalog
+Three more OBD PIDs for the datalogger: E9 the engine torque the ECU calculates, EA the torque limit (DSC, traction control), EB the torque-demand pedal's target. It only adds answers. Tab 4 can put logged torque on an rpm × load map (**Torque map**), next to what the ECU calculates.
+
+## TC launch profile
+For the first seconds after a launch-control launch, the slip traction control allows follows a curve against time, instead of the fixed slip settings. Early on the tyres can be allowed more slip, then it tapers back to the normal TC settings. TC's own limits are unchanged. A bad table makes it go back to the normal TC values, never to a lower slip target.
+
+**Not tested on a car.**
+
+## Torque-demand pedal
+**A prototype, off by default.** The pedal asks for torque (a Nm table against pedal and rpm) instead of a throttle angle. It uses the factory torque model and torque limit, so DSC and traction control still work underneath. The units of the factory torque limit are not confirmed on a car: log E9 and EA to check before using it.
+
+**Not tested on a car.**
+
 ## Not only for LFJ1EE
 - **Remove the patches I untick** (tab 2, next to Save): unticking a patch takes it out of the file. Switch the box off to leave unticked patches as they are. With **nothing ticked**, saving always takes every patch out (even with the box off): you get the factory code back, with romdrop and your table edits kept.
 - **Virtual dyno** (tab 4): works out torque and power from a full-throttle pull in one gear. The shape is good. The level depends on the weight, drag and losses you type in.
@@ -97,5 +136,11 @@ Long orange skips sparks, so it needs the cut method **Per-firing dwell**.
 | Heat guard | `E6600`–`E69FF` | `FFFF3CD0`–`3CDF` | `76` `77` |
 | Brap, smart flat shift | `FD400`–`FD7FF` | `FFFFAC90`–`AC99`, `ACC4`–`ACC7` | |
 | Exhaust flames | `E5000`–`E5BFF` | `FFFF3D00`–`3D3F` | `7A`–`7D` |
+| Torque reserve and fast spark | `E5C00`–`E65FF` | `FFFF3CE0`–`3CFF` | `78` `79` |
+| Fuel cutoff switch | `E3400`–`E37FF` | `FFFFAC80`–`AC85` | `6F` `70` `7E` |
+| Injector learning | `FB000`–`FB3FF` | `FFFFAC9F`, `FFFF2BAA`–`2BFF` | `EC` `ED` |
+| ECU torque in the datalog | `FD020`–`FD0EF` | | `E9`–`EB` |
+| TC launch profile | `FCC00`–`FCFFF` | `FFFFAC9A`–`AC9D`, `ACF4`–`ACFF` | |
+| Torque-demand pedal | `FCB00`–`FCBFF`, `FDE00`–`FDFFF` | `FFFFAC9E`, `ACE4`–`ACE7` | |
 
-The code and its self-tests are in `app/` (`cutchain.py`, `livesw.py`, `multimap.py`, `lcpop.py`, `shiftctl.py`, `heatguard.py`, `fsplus.py`, `flames.py`). `python tests/addons.py stock.bin` builds every combination and tests it.
+The code and its self-tests are in `app/` (`cutchain.py`, `livesw.py`, `multimap.py`, `lcpop.py`, `shiftctl.py`, `heatguard.py`, `fsplus.py`, `flames.py`, `sparkres.py`, `crankcut.py`, `injlearn.py`, `tqlog.py`, `tqmap.py`, `tcprof.py`, `tqdemand.py`). `python tests/addons.py stock.bin` builds every combination and tests it; `python tests/addons_extra.py stock.bin` does the same for the last six.
