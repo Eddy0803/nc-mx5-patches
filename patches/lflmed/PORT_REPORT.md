@@ -7,7 +7,7 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFLMED
 ## Built
 - `lflmed_igncut.patch` - ignition-cut limiter, launch control, flat-foot shift
 - `lflmed_downshift_revmatch.patch` - rev-match, upshift hold, anti-stall
-- `lflmed_overrun.patch` - timed overrun crackle
+- overrun crackle: withdrawn 19 Dec 2026 (drive control's Ford burble takes its place; the patch file is gone)
 - traction control: available (installed with NC Patcher or `scripts/build_tc.py`; no .patch file)
 - `addresses.json` - the addresses below; `lflmed_custom_tables.xml` - NC Flash / EcuFlash table definitions
 
@@ -16,7 +16,10 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFLMED
 - rev-match RAM 0xFFFFAC10-17 / AC50-59 appears to be referenced at: 0xFFFFAC50 by mov.w at 0xA47B2 - check with tools/dis.py whether that is real code (data tables can look like mov.w).
 - The clutch and brake addresses come from code similarity: CONFIRM on the car with RAM snapshots before relying on them.
 - rev-match gearing (RPM per km/h) was calculated from this ROM's 6-speed manual ratios and final drive (138.4, 82, 59.5, 42.7, 36.3, 28.6) assuming stock tyre size - check it against a datalog (docs/rev-match.md) if you run different tyres.
-- overrun crackle: its duration is counted in calls of the decel fuel-cut task, assumed 90 per second (table "Overrun - Task calls per second"). Time a burst on the car and correct that table if it is off.
+
+## Ford-derived extras
+
+**Not available**: two-path throttle software (the shift controller takes over one pedal path only). The shift controller, drive control (Ford burble, anti-jerk, fuel-cut return), launch pops, flames, heat guard and the per-firing dwell cut are not offered for this calibration. Neither is rev-match (downshift blip, upshift hold, anti-stall): it runs only with the shift controller.
 
 ## Addresses
 | Name | LFJ1EE | LFLMED | How found |
@@ -63,10 +66,9 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFLMED
 ## Next steps
 1. Confirm the clutch and brake addresses on the car (RAM snapshots).
 2. Set your gearing in the rev-match RPM-per-km/h table.
-3. Overrun crackle is off by default: enable it and set Strength in NC Flash (docs/overrun.md).
-4. Add the table definitions to NC Flash / EcuFlash.
-5. Apply the patches to your ROM.
-6. Full Flash, then test one feature at a time with a datalog (docs/ignition-cut.md, docs/rev-match.md).
+3. Add the table definitions to NC Flash / EcuFlash.
+4. Apply the patches to your ROM.
+5. Full Flash, then test one feature at a time with a datalog (docs/ignition-cut.md, docs/rev-match.md).
 
 ## Review of the RAM warnings
 - rev-match RAM 0xFFFFAC50 "referenced by mov.w at 0xA47B2": checked by hand - that location is inside a table of 32-bit ROM addresses (data), so the "mov.w" is the low half of a stored address, not an instruction; the word it "loads" is the low half of the ROM address 0x000DAC50, not the RAM byte. Not a real reference.

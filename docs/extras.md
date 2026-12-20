@@ -1,6 +1,6 @@
-# Extra features (LFJ1EE)
+# Extra features
 
-These build on the main patches and are for **LFJ1EE only**. On other calibrations NC Patcher doesn't show them. Tick them in tab 2, inside the section of the patch they need.
+These build on the main patches. **Live switches and the 95 / 99 maps are for LFJ1EE only.** The rest (per-firing dwell cut, flat-shift extras, shift controller, launch pops, drive control, heat guard, exhaust flames) work on LFJ1EE and the 43 other calibrations ported for them (each `patches/<cal>/PORT_REPORT.md` says, under "Ford-derived extras"). They are only car-tested on LFJ1EE. Calibrations with the two-path throttle software (LFLM\*, LFLP\*, LFGM\*, LF9HEE, ...) and LFDJEA / LFDKEB / LFDNEB don't get them. Where a calibration can't take a feature, NC Patcher doesn't show it. Tick them in tab 2, inside the section of the patch they need.
 
 > **Most of these have not been tested on a car yet.** The table says which ones have. Every file is run through emulator tests before NC Patcher saves it, but that isn't the same as driving. Test one feature at a time, somewhere safe, with a datalog running.
 
@@ -18,12 +18,12 @@ These build on the main patches and are for **LFJ1EE only**. On other calibratio
 They use flash that romdrop also uses, so **romdrop files are not supported** here. If something you ticked can't go into your file, NC Patcher says so before saving.
 
 ## Per-firing dwell cut
-Choose **Per-firing dwell** under **Cut method** in the ignition cut's section. The plain *Dwell* method shortens the coil charge time for all cylinders together. This one decides again for every firing, so single sparks can be dropped. Brap, launch crackle and launch pops need it.
+Choose **Per-firing dwell** under **Cut method** in the ignition cut's section. The plain *Dwell* method shortens the coil charge time for all cylinders together. This one decides again for every firing, so single sparks can be dropped. Brap and launch pops need it.
 
 ## Live switches
 Adds a **Live switches** tab. With the car connected and the engine running you can:
-- switch autoblip, smart flat shift, launch control and overrun crackle on and off;
-- set the launch RPM, and how long and how strong the overrun crackle is.
+- switch autoblip, smart flat shift and launch control on and off;
+- set the launch RPM.
 
 The ECU remembers the choice when you switch the ignition off. A battery disconnect or a flash goes back to the settings in the file. Amber means the change waits until that feature is idle; autoblip changes when the clutch is up.
 
@@ -47,7 +47,7 @@ While it holds, it adds 10 % fuel (adjustable, 0-25 %), so the mixture runs a li
 - **Smart flat shift:** the cut follows the RPM the next gear needs at your speed, instead of a fixed RPM.
 
 ## Heat guard
-Pops, crackle and brap send heat and unburnt fuel into the **catalytic converter**. The heat guard gives them a shared allowance: 10 seconds in a row, then one second back for every 5 seconds of normal running. When it's used up they stop until some is back. The rev limiter, launch control and flat shift keep working. Overrun crackle counts half.
+Pops, burble and brap send heat and unburnt fuel into the **catalytic converter**. The heat guard gives them a shared allowance: 10 seconds in a row, then one second back for every 5 seconds of normal running. When it's used up they stop until some is back. The rev limiter, launch control and flat shift keep working. The Ford burble (drive control) counts half.
 
 It is on by default. The numbers are estimates. It does **not** measure the catalyst's temperature, and it can't promise that the catalyst is safe.
 
@@ -59,7 +59,7 @@ Keeps two sets of the 16 fuel and timing tables in one file. The normal tables a
 
 > Flames out of the exhaust are not allowed on public roads in the UK (and many other places). Use them for shows and on private ground. Keep the tips clear of anything that can burn.
 
-**Can't be used together with the overrun crackle:** both work on lift-off and use the same places in the ECU. Ticking one unticks the other. Cars with a catalyst keep the overrun crackle.
+The old overrun crackle (withdrawn) used the same places in the ECU: saving takes it out of a file that still has it.
 
 Two styles, switchable on the Live tab without a reflash:
 | | Clean blue | Long orange |
@@ -89,7 +89,7 @@ Long orange skips sparks, so it needs the cut method **Per-firing dwell**.
 ## Addresses
 | Feature | Flash | RAM | OBD PIDs (mode $01) |
 |---|---|---|---|
-| Per-firing dwell cut | `FB400`–`FB47F` | `FFFFACF2` | |
+| Per-firing dwell cut | `FB400`–`FB47F` (`E3C00`–`E3C7F` on calibrations with factory data at `FB400`) | `FFFFACF2` | |
 | Live switches | `FB480`–`FBBFF` | `FFFF3C00`–`3C31` | `81`–`9B`, `A1`–`B5`, `C1`–`CC`, `DE` |
 | 95 / 99 maps | `FBC00`–`FBFFF`, `E8000`–`EAFFF` | `FFFF3C40`–`3C4B` | `CD` `CF` `D8` `D9` |
 | Launch pops | `E7800`–`E7FFF` | `FFFF3C50`–`3C6F` | `9C`–`9F` `B6` `BF` `EE`–`F0` |

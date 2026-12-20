@@ -25,13 +25,9 @@ def _fmt(kind, addr, n):
 FORMATS = ('A4S2', 'U14', 'U24', 'A4S1', 'A3S1', 'A3S2')
 SESSIONS = (b'\x10\x81', b'\x10\x03')                # default (KWP) / extended (UDS) - never a programming session
 
-# Security access level 1 (service 0x27, sub-functions 01/02) on this ECU's diagnostic security is static, traced
-# from the firmware: the seed is always the same 3 bytes and only one 3-byte key is ever accepted. That is the
-# level a scan tool uses for live diagnostics with the engine running - it is NOT the flashing unlock (a separate,
-# seed-based security reached only after a *programming* session, which this app never sends; see SESSIONS above).
-# The 6 bytes below (seed + key) are kept XORed against a fixed pad rather than as plain hex literals, so they
-# aren't a bare string in the source or the built exe. This is obfuscation, not real secrecy: anyone who
-# disassembles NC Patcher can recover the pair, same as they could by tracing the ROM this came from.
+# Security access level 1 (0x27 01/02) is static on this ECU (traced from the firmware): one fixed seed, one key.
+# It is the live-diagnostics level, NOT the flashing unlock (that needs a programming session, never sent here).
+# Seed + key are XORed against a pad so they aren't a bare string in the exe: obfuscation, not secrecy.
 _SEC_PAD = b'NCPatcherTC'
 _SEC_BLOB = bytes((0x1B, 0xE9, 0x05, 0x2C, 0xD8, 0xAE))
 

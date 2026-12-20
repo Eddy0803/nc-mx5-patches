@@ -7,7 +7,7 @@ usage:
   python igncut_emu.py                  # synthetic LFJ1EE (COP path)
   python igncut_emu.py rom_with_igncut.bin [addresses.json]
 """
-import sys, struct, os, importlib.util
+import sys, struct, os
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.normpath(os.path.join(here, '..'))
@@ -169,8 +169,8 @@ c = run(D, 5400, vss=60.0, clutch=0, pedal=100.0, fs=5300); check('clutch up at 
 c = run(D, 5400, vss=60.0, clutch=1, pedal=100.0, fs=0.0); check('flat shift off (0) -> no cut', RB(LATCH, 1)[0] == 0)
 c = run(D, 4600, vss=60.0, clutch=1, pedal=100.0, launch=4500, fs=0.0); check('launch RPM not used when moving', RB(LATCH, 1)[0] == 0)
 c = run(D, 5400, vss=5.0, clutch=1, pedal=100.0, fs=5300); check('flat shift RPM not used when stationary', RB(LATCH, 1)[0] == 0)
-# TC spark drops: with COP they are coil skips (pending AC4E), so AC4B doesn't cut here; without coil addresses AC4B
-# cuts through shared dwell, as up to 0.9.65
+# TC spark drops: with COP they are coil skips (pending AC4E), so AC4B doesn't cut here; without coil addresses
+# AC4B cuts through shared dwell
 c = run(D, 2500, tcflag=1, tc=None); check('TC flag ignored when TC tables erased', c.T == 0)
 c = run(D, 2500, tcflag=0, tc=1.0); check('TC Enable on, flag clear: no cut', c.T == 0)
 if IG.coil_available(A):
@@ -221,7 +221,7 @@ if A.get('ect'):
     c = run(R, 5900, term=0.0, oh=1.0, ect=125.0); check('  caller registers preserved with overheat active (retard path)',
                                                           c.fr[2] == 113.0 and c.fr[4] == 115.0 and c.fr[13] == 124.0 and c.r[4] == 0x1234)
     c = run(D, 5900, oh=1.0, ect=125.0); check('  caller registers preserved (dwell path)', c.fr[4] == 115.0 and c.fr[13] == 124.0 and c.r[4] == 0x1234)
-# hysteresis (0.9.57): once cutting, carry on until RPM falls Hysteresis below the cut point (latch FFFFAC58)
+# hysteresis: once cutting, carry on until RPM falls Hysteresis below the cut point (latch FFFFAC58)
 if bytes(rom[0xFE200:0xFE2FC]).find(struct.pack('>I', LATCH)) >= 0:
     lat = lambda: ram[LATCH - 0xFFFF0000]
     c = run(D, 6750); check('hysteresis: cutting sets the latch', lat() == 1)

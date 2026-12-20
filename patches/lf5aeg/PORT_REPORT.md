@@ -7,14 +7,31 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LF5AEG
 ## Built
 - `lf5aeg_igncut.patch` - ignition-cut limiter, launch control, flat-foot shift
 - `lf5aeg_downshift_revmatch.patch` - rev-match, upshift hold, anti-stall
-- `lf5aeg_overrun.patch` - timed overrun crackle
+- overrun crackle: withdrawn 19 Dec 2026 (drive control's Ford burble takes its place; the patch file is gone)
 - traction control: available (installed with NC Patcher or `scripts/build_tc.py`; no .patch file)
 - `addresses.json` - the addresses below; `lf5aeg_custom_tables.xml` - NC Flash / EcuFlash table definitions
 
 ## Warnings and what you still have to do
 - The clutch and brake addresses come from code similarity: CONFIRM on the car with RAM snapshots before relying on them.
 - rev-match gearing (RPM per km/h) was calculated from this ROM's 5-speed manual ratios and final drive (113.8, 68.5, 48.3, 36.3, 29.5, 0) assuming stock tyre size - check it against a datalog (docs/rev-match.md) if you run different tyres.
-- overrun crackle: its duration is counted in calls of the decel fuel-cut task, assumed 90 per second (table "Overrun - Task calls per second"). Time a burst on the car and correct that table if it is off.
+
+## Ford-derived extras
+
+Available (shift controller, drive control, launch pops, flames, heat guard, per-firing dwell cut). **Not tested on a car on this calibration.**
+
+| Name | LFJ1EE | LF5AEG |
+|---|---|---|
+| eng_load | `0xFFFF6F44` | `0xFFFF6F54` |
+| idle_target | `0xFFFF7130` | `0xFFFF713C` |
+| lambda_meas | `0xFFFF6E34` | `0xFFFF6E44` |
+| lambda_want | `0xFFFF7880` | `0xFFFF7898` |
+| fuel_gmul | `0xFFFF745C` | `0xFFFF7470` |
+| dwell_ram | `0xFFFF4D98` | `0xFFFF4D98` |
+| fuel_lit | `0x17C04` | `0x17E70` |
+| fuel_fn | `0x42D26` | `0x4384E` |
+| sched_lit | `0x19E44` | `0x1A108` |
+| sched | `0x9E4E` | `0x9E52` |
+| per-firing dwell cut flash | `0xFB400` | `0xFB400` |
 
 ## Addresses
 | Name | LFJ1EE | LF5AEG | How found |
@@ -55,7 +72,6 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LF5AEG
 ## Next steps
 1. Confirm the clutch and brake addresses on the car (RAM snapshots).
 2. Set your gearing in the rev-match RPM-per-km/h table.
-3. Overrun crackle is off by default: enable it and set Strength in NC Flash (docs/overrun.md).
-4. Add the table definitions to NC Flash / EcuFlash.
-5. Apply the patches to your ROM.
-6. Full Flash, then test one feature at a time with a datalog (docs/ignition-cut.md, docs/rev-match.md).
+3. Add the table definitions to NC Flash / EcuFlash.
+4. Apply the patches to your ROM.
+5. Full Flash, then test one feature at a time with a datalog (docs/ignition-cut.md, docs/rev-match.md).

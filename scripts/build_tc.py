@@ -95,7 +95,6 @@ LIMITS = {'EN': (0.0, 1.0), 'SLIPKMH': (0.0, 30.0), 'SLIPPCT': (5.0, 20.0), 'VMI
           'KP': (0.1, 5.0), 'KI': (0.0, 2.0), 'KD': (0.0, 5.0)}              # = the NC Flash scalings' ranges
 V2_KEEP = ('EN', 'SLIPKMH', 'SLIPPCT', 'VMIN', 'PMIN', 'RPMMIN', 'LOCK')
 V1_DEFAULTS = {'PMIN': 40.0, 'RPMMIN': 2000.0}     # a v1 value different from these was set by the user: kept on upgrade
-STALE_CALLS = 100
 RAM_STATE = LY.RAM_TC[0]
 RAM_ITERM, RAM_EPREV = RAM_STATE + 0x10, RAM_STATE + 0x14   # PID state: integral term (0..1), previous error (both f32)
 RAM = LY.RAM_TC
@@ -156,7 +155,7 @@ def assemble_spark(A=None):
     a.L('STRET'); a.lit('movl', 1, 'P_TRET'); W(0xF318); W(0xF032)    # fr0 *= Timing Pull
     W(0xF38D); W(0xF035); a.br('bf', 'SDONE')         # > 0 (NaN -> nothing)
     a.lit('mova', 0, 'C_CAPT'); W(0xF308); W(0xF035); a.br('bf', 'SOK'); W(0xF03C)   # cap 10 deg
-    a.L('SOK'); W(0xF100)                             # fr1 += pull (the term is a retard: car log 2026-12-14)
+    a.L('SOK'); W(0xF100)                             # fr1 += pull (the term is a retard)
     a.L('SDONE'); W(0x000B); W(0x0009)
     # ---- exits of SCALE (placed before it so its short branches reach them)
     a.L('SEND'); W(0x4F26); W(0x000B); W(0x0009)      # lds.l @r15+,pr ; rts (returns from TC's task call)

@@ -33,14 +33,25 @@ LFJ1EE = {
     # rev-match default gearing (5-speed, 4.10 final drive, stock tyres)
     'gears': [113.8, 68.5, 48.3, 36.3, 29.5, 0.0], 'gearbox': '5MT',
     # CAN 0x4B0 receive buffer (from the ABS unit): 4 x u16 wheel speeds FL, FR, RL, RR, each km/h * 100 + 10000.
-    # The factory code only uses the rear two; NC Patcher shows all four live (tab 1).
+    # The factory code only uses the rear two; NC Patcher shows all four live.
     'wheel_speeds': 0xFFFF6A80,
+    # the Ford-derived extras (fsplus, per-firing dwell cut, launch pops, shift controller, drive control, flames):
+    # engine load (f32), the factory's target idle RPM (f32), lambda measured / asked for (f32), the global fuel multiplier
+    # (f32, set by fuel_fn just before the pulse widths use it), the coil charge time (u16 x 4 us), the fuel loop's
+    # literal that calls fuel_fn, and the per-firing coil scheduler (r4 = cylinder) with its task literal
+    'eng_load': 0xFFFF6F44, 'idle_target': 0xFFFF7130, 'lambda_meas': 0xFFFF6E34, 'lambda_want': 0xFFFF7880,
+    'fuel_gmul': 0xFFFF745C, 'dwell_ram': 0xFFFF4D98, 'fuel_lit': 0x17C04, 'fuel_fn': 0x42D26,
+    'sched_lit': 0x19E44, 'sched': 0x9E4E,
     'verified_on_car': True,
 }
 OPTIONAL = ('igncut_pedal', 'pedal_copy', 'crosscheck_lit', 'pedal_override',   # may be absent / None in a port
             'ect', 'dfco_routine', 'dfco_lit', 'dfco_mult', 'spark2_site', 'spark2_term', 'wheel_speeds',
             'pedal_copy2', 'pedal_copy2_orig', 'pedal_in2', 'task_literals2',
-            'coil_sched', 'coil_lit', 'coil_table')
+            'coil_sched', 'coil_lit', 'coil_table',
+            'eng_load', 'idle_target', 'lambda_meas', 'lambda_want', 'fuel_gmul', 'dwell_ram', 'fuel_lit', 'fuel_fn',
+            'sched_lit', 'sched', 'cutchain_org')
+FORD_KEYS = ('eng_load', 'idle_target', 'lambda_meas', 'lambda_want', 'fuel_gmul', 'dwell_ram', 'fuel_lit', 'fuel_fn',
+             'sched_lit', 'sched')          # all needed by the Ford-derived extras (cutchain_org: optional, default 0xFB400)
 # Two-path throttle software (LFLM**, LFLP**, LFG***, LFF*ED, ... - 29 calibrations): the engine-side pedal is written by two
 # plain copy routines, one per task list: pedal_copy (task_literals) copies pedal_in (the pedal stage, sensor or factory
 # override), pedal_copy2 (task_literals2) copies pedal_in2 (a processed version of it). Rev-match and traction control then
@@ -50,7 +61,7 @@ OPTIONAL = ('igncut_pedal', 'pedal_copy', 'crosscheck_lit', 'pedal_override',   
 HEX_KEYS = ('id_offset', 'rpm', 'speed', 'pedal_in', 'pedal_out', 'clutch', 'brake', 'dwell_flag', 'spark_term',
             'cruise_flag', 'fuel_cut_rpm', 'factory_short_dwell', 'dwell_site', 'spark_site', 'pedal_copy', 'crosscheck_lit',
             'pedal_override', 'ect', 'dfco_routine', 'dfco_lit', 'dfco_mult', 'spark2_site', 'spark2_term', 'wheel_speeds',
-            'pedal_copy2', 'pedal_in2', 'coil_sched', 'coil_lit', 'coil_table')
+            'pedal_copy2', 'pedal_in2', 'coil_sched', 'coil_lit', 'coil_table') + FORD_KEYS + ('cutchain_org',)
 
 
 def to_json(A):
@@ -80,13 +91,26 @@ def known():
     if folder and os.path.isdir(folder):
         for c in sorted(os.listdir(folder)):
             q = os.path.join(folder, c, 'addresses.json')
-            if os.path.exists(q): out.append(from_json(open(q, encoding='utf-8').read()))
+            if os.path.exists(q):
+                A = from_json(open(q, encoding='utf-8').read())
+                b = os.path.join(PATCHES, c.lower(), 'addresses.json')     # a port made before some keys existed: the
+                if os.path.exists(b):                                      # bundled port of the same calibration fills them
+                    B = from_json(open(b, encoding='utf-8').read())
+                    if B.get('cal', '').upper() == A.get('cal', '').upper() and B.get('id_offset') == A.get('id_offset'):
+                        for k in ('coil_sched', 'coil_lit', 'coil_table') + FORD_KEYS + ('cutchain_org',):
+                            if A.get(k) is None and B.get(k) is not None: A[k] = B[k]
+                out.append(A)
     if os.path.isdir(PATCHES):
         for c in sorted(os.listdir(PATCHES)):
             p = os.path.join(PATCHES, c, 'addresses.json')
             if os.path.exists(p) and c.upper() != 'LFJ1EE':
                 out.append(from_json(open(p, encoding='utf-8').read()))
     return out
+
+
+def ford_ok(A):
+    """the calibration has every address the Ford-derived extras need (tools/port.py found them)"""
+    return bool(A) and all(A.get(k) for k in FORD_KEYS)
 
 
 def is_cal(rom, A):

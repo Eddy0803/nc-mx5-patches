@@ -52,7 +52,7 @@ spec = importlib.util.spec_from_file_location('layout', os.path.join(here, 'layo
 LY = importlib.util.module_from_spec(spec); spec.loader.exec_module(LY)
 
 (TBL_START, CODE_END), CODE = LY.OVERRUN, 0xFF080
-OLD_BASE = 0xFE800                # 0.9.7-0.9.10 kept the overrun at 0xFE800-0xFEBFF (moved: clashed with romdrop-era add-ons)
+OLD_BASE = 0xFE800                # where early versions kept the overrun (moved: clashed with romdrop-era add-ons)
 TBL = {'EN': 0xFF000, 'STR': 0xFF004, 'DUR': 0xFF008, 'RMIN': 0xFF00C, 'RMAX': 0xFF010, 'VMIN': 0xFF014,
        'TMIN': 0xFF018, 'ARM': 0xFF01C, 'CLOSED': 0xFF020, 'RETLO': 0xFF024, 'RETHI': 0xFF028,
        'CLV': 0xFF02C, 'RATE': 0xFF034,              # 0xFF030-0xFF033 unused
@@ -184,7 +184,7 @@ def assemble(A=None):
     W(0xE008); W(0xF016)                               # fr0 = retard  (fmov.s @(r0,r1),fr0)
     W(0xF18D); W(0xF015); a.br('bf', 'SDONE')          # retard > 0   (NaN fails)
     a.lit('movl', 1, 'C_RETCAP_P'); W(0xF118); W(0xF015); a.br('bt', 'SDONE')         # retard > cap -> ignore (garbage)
-    W(0xF300)                                          # fr3 += retard (the term is a retard: car log 2026-12-14)
+    W(0xF300)                                          # fr3 += retard (the term is a retard)
     a.L('SDONE'); W(0x000B); W(0x0009)
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([('P_FDFCO', P(A['dfco_routine'])), ('P_STATE', P(RAM_STATE)), ('P_EN', P(TBL['EN'])),

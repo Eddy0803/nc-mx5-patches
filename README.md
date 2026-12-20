@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Disclaimer:** Any changes made to your ECU or vehicle using these patches are the sole responsibility of the user. These patches were made with the assistance of Claude Code and Cursor. While I have checked their work with my own knowledge of previous years ECU tuning other platforms, their results may not always be perfect. 
 
-**Ignition-cut limiter · launch control · flat shift · rev-match · overrun crackle · traction control · OBD live data · table editor · datalogger** for the 2006–2015 Mazda MX-5 (NC).
+**Ignition-cut limiter · launch control · flat shift · rev-match · Ford burble · traction control · OBD live data · table editor · datalogger** for the 2006–2015 Mazda MX-5 (NC).
 
 Extra ECU features for the 2006–2015 Mazda MX-5 (NC) manual, of the kind newer cars and aftermarket ECUs have. They patch the factory ECU software directly, so they work on a **stock** ROM. Everything is set with tables in NC Flash or EcuFlash.
 
@@ -13,17 +13,16 @@ Extra ECU features for the 2006–2015 Mazda MX-5 (NC) manual, of the kind newer
 | | **Launch control** | Clutch in while stopped: holds a set launch RPM on the ignition cut |
 | | **Flat-foot shift** | Clutch in while moving at full throttle: holds a fixed RPM on the ignition cut, with no fuel cut |
 | | **Overheat protection** | Optional: lowers the rev limit (and launch / flat-shift points) when the coolant gets too hot |
-| **Rev-match** | **Downshift rev-match** | Clutch + brake: the ECU blips the throttle and holds the RPM the next gear down needs |
+| **Rev-match** | **Downshift rev-match** | Clutch + brake: the ECU blips the throttle and holds the RPM the next gear down needs. Done by the shift controller (Ford logic) since 19 Dec 2026: NC Patcher offers rev-match only together with it, on the 44 calibrations that take it |
 | | **Upshift hold** ("dashpot") | Clutch without brake: holds the next gear up's RPM so the revs don't drop too far |
 | | **On/off switch** | Stopped, clutch down, 3 brake taps: turns downshift rev-match on or off without remapping (the revs confirm it) |
 | | **Clutch hold delay** | Downshift rev-match and upshift hold wait until the clutch has been down for a set time (NC Patcher slider 50–400 ms; NC Flash 0–500 ms), so the throttle doesn't open while the clutch is still biting |
 | | **Anti-stall** | Adds a little throttle if the revs dip below a set RPM at low speed |
-| | **Clutch-slip protection** | Optional, off by default: if RPM runs ahead of the rear wheels with the clutch up (a slipping clutch), it eases the throttle until it grips again and counts slip events (not yet tested on a car) |
-| **Overrun crackle** | **Timed overrun crackle** | After a lift-off, a set time of heavily retarded combustion that crackles in the exhaust. Fuel follows a lambda-vs-RPM table (stock Ford burble values by default, adjustable 0.8–1.2 in NC Patcher or NC Flash); Strength sets the spark from mild to aggressive |
-| | **Sport mode** | Optional: crackle only with TCS off, or after pressing the DSC button twice quickly (needs the TCS byte, found on the car with NC Patcher) |
+| | **Clutch-slip protection** | Dropped (19 Dec 2026): saving switches it off in a file that has it |
+| **Overrun crackle** | **Withdrawn** | Replaced by drive control's Ford burble (see Extras). Saving a file that still has the old crackle takes it out. Calibrations that can't take drive control have no burble |
 | **Traction control** | **Wheel-slip traction control** | Compares each rear wheel with the front on its side (the ABS unit's wheel speeds over CAN); when a rear spins more than allowed, a closed-loop PID holds the slip at the limit in stages, gentlest first (timing retard, then throttle closing, then spark cuts) and releases as soon as grip returns. Needs the ignition cut. Not yet tested on a car |
 | **OBD live data** | **Wheel speeds and patch states over OBD-II** | The ECU also answers extra OBD-II PIDs with the four wheel speeds, the clutch and brake switches, throttle added by the patches, and every patch's live state (auto-blip allowed and deceleration, rev-match gear, TC level and cuts, overrun on/armed, ignition-cut mode and cut RPM), so NC Patcher, an OpenPort's SD-card logging or any OBD app can log them with the engine running. Only adds answers |
-| **Extras, LFJ1EE only** | **Live switches, shift controller, launch pops, brap, smart flat shift, 95 / 99 octane maps, heat guard, exhaust flames (full decat only)** | See [docs/extras.md](docs/extras.md). Most are not yet tested on a car |
+| **Extras** | **Shift controller, drive control (Ford burble, anti-jerk, fuel-cut return), launch pops, brap, smart flat shift, heat guard, exhaust flames (full decat only); live switches and 95 / 99 octane maps (LFJ1EE only)** | LFJ1EE and 43 other calibrations. See [docs/extras.md](docs/extras.md). Most are not yet tested on a car |
 
 ## Download the app
 **NC Patcher** for Windows does it all in one place, through any J2534 interface (Tactrix OpenPort 2.0, OBDX, ...), an OBDX Pro over WiFi or Bluetooth, or an ELM327 adapter:
@@ -60,10 +59,8 @@ Full instructions: [docs/installing.md](docs/installing.md).
 
 ```
 python scripts/apply_patch.py stock.bin patches/lfj1ee/lfj1ee_igncut.patch
-python scripts/apply_patch.py "stock - igncut.bin" patches/lfj1ee/lfj1ee_downshift_revmatch.patch
-python scripts/apply_patch.py "stock - igncut - revmatch.bin" patches/lfj1ee/lfj1ee_overrun.patch
-python scripts/upgrade_igncut.py "stock - igncut - revmatch - overrun.bin" LAUNCH=4500 FS=5300 OHEN=1
-python scripts/build_tc.py "stock - igncut - revmatch - overrun - igncut.bin" EN=1   # traction control (optional; no .patch file)
+python scripts/upgrade_igncut.py "stock - igncut.bin" LAUNCH=4500 FS=5300 OHEN=1
+python scripts/build_tc.py "stock - igncut - igncut.bin" EN=1   # traction control (optional; no .patch file)
 python tools/add_definitions.py "%APPDATA%\NCFlash\metadata\lfj1ee.xml"   # makes the new tables show up in NC Flash
 # then reopen NC Flash, check the tables, Save ROM As, and do a Full Flash
 ```
@@ -80,9 +77,9 @@ The patches are independent: use any of them, in any order (traction control nee
 - [Seeing and changing the settings in NC Flash / EcuFlash](docs/ncflash-ecuflash.md)
 - [Ignition-cut limiter, launch control and flat-foot shift](docs/ignition-cut.md)
 - [Downshift rev-match, upshift hold and anti-stall](docs/rev-match.md)
-- [Timed overrun crackle](docs/overrun.md)
+- [Timed overrun crackle (withdrawn)](docs/overrun.md)
 - [Traction control](docs/traction-control.md)
-- [Extra features for LFJ1EE, virtual dyno, more adapters](docs/extras.md)
+- [Extra features, virtual dyno, more adapters](docs/extras.md)
 - [OBD live data (wheel speeds and patch states while driving)](docs/obd-live-data.md)
 - [Using the patches with romdrop](docs/romdrop.md)
 - [Porting to your ECU automatically (tools/port.py)](docs/porting.md)
@@ -92,7 +89,7 @@ The patches are independent: use any of them, in any order (traction control nee
 | Folder | Contents |
 |---|---|
 | `patches/<cal>/` | Patch files: 1 MB each, a 6-byte calibration ID, then an XOR delta against the stock ROM. Ported calibrations also have `addresses.json` and `PORT_REPORT.md`. |
-| `scripts/` | `apply_patch.py` applies or removes a patch. `upgrade_igncut.py` / `upgrade_revmatch.py` / `upgrade_overrun.py` install a patch or change its settings and keep your values. `build_tc.py` installs, updates or removes traction control, `build_rotidle.py` holds the per-cylinder COP coil hook that the ignition cut and TC cut with, and `build_obdpid.py` the OBD live data PIDs. `build_*.py` show exactly how each patch is assembled (`sh_asm.py` is the tiny assembler they use). `layout.py` is the map of where every patch lives (flash, RAM, and the addresses one patch uses to reach another); the other scripts take their addresses from it. |
+| `scripts/` | `apply_patch.py` applies or removes a patch. `upgrade_igncut.py` installs the ignition cut or changes its settings and keeps your values (rev-match and the overrun crackle are no longer separate patches: NC Patcher builds the shift controller). `build_tc.py` installs, updates or removes traction control, `build_rotidle.py` holds the per-cylinder COP coil hook that the ignition cut and TC cut with, and `build_obdpid.py` the OBD live data PIDs. `build_*.py` show exactly how each patch is assembled (`sh_asm.py` is the tiny assembler they use). `layout.py` is the map of where every patch lives (flash, RAM, and the addresses one patch uses to reach another); the other scripts take their addresses from it. |
 | `app/` | The NC Patcher Windows app (GUI, J2534, build script) |
 | `ncflash/` | Table definitions for NC Flash / EcuFlash |
 | `tests/` | `run_all.py <rom.bin> ...` installs every patch the calibration supports (in memory) and runs every emulator on it. They share one SH-2E emulator, `sh2emu.py`, and run the patch code from your ROM: `igncut_emu.py`, `revemu.py` (includes closed-loop downshift, upshift and stall simulations), `overrun_emu.py`, `rotidle_emu.py` (the COP coil hook; synthetic ROM, no stock dump needed), `tc_emu.py` (includes a closed-loop wheelspin simulation) and `obdpid_emu.py` |
@@ -102,4 +99,4 @@ The patches are independent: use any of them, in any order (traction control nee
 If you'd like to offer support, it can be done at [ko-fi.com/eddy0803](https://ko-fi.com/eddy0803). No payment is required to use these patches or to get support with them.
 
 ## Licence
-GPL-3.0, see [LICENSE](LICENSE). This covers the code and docs in this repository only. Mazda's ECU software, NC Flash and EcuFlash belong to their respective owners.
+All rights reserved: free to use, not to copy, change, take apart or sell. See [LICENSE](LICENSE); other people's parts are in [NOTICE.md](NOTICE.md). Releases up to 1.2.2 beta stay under the GPL-3.0 they were published with. Mazda's ECU software, NC Flash and EcuFlash belong to their respective owners.

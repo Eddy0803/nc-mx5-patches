@@ -12,15 +12,13 @@ Install Python 3.8+ and run these from the repo folder. Each command writes a ne
 
 ```
 python scripts/apply_patch.py stock.bin patches/lfj1ee/lfj1ee_igncut.patch
-python scripts/apply_patch.py "stock - igncut.bin" patches/lfj1ee/lfj1ee_downshift_revmatch.patch
-python scripts/apply_patch.py "stock - igncut - revmatch.bin" patches/lfj1ee/lfj1ee_overrun.patch
 ```
 
 Use any patch on its own, or several in any order.
 
 **Traction control** (optional, needs the ignition cut) has no `.patch` file, because it shares the task slot with rev-match. Install it with NC Patcher or with:
 ```
-python scripts/build_tc.py "stock - igncut - revmatch - overrun.bin" EN=1
+python scripts/build_tc.py "stock - igncut.bin" EN=1
 ```
 See [traction-control.md](traction-control.md).
 
@@ -30,9 +28,7 @@ See [traction-control.md](traction-control.md).
 Either edit the tables in NC Flash (step 4), or set them with the scripts. These write another new file and keep every value you don't give:
 
 ```
-python scripts/upgrade_igncut.py "stock - igncut - revmatch - overrun.bin" LAUNCH=4500 FS=5300 OHEN=1
-python scripts/upgrade_revmatch.py "stock - igncut - revmatch - overrun - igncut.bin" EN=1 UPEN=1
-python scripts/upgrade_overrun.py "stock - igncut - revmatch - overrun - igncut - revmatch.bin" EN=1 STR=0
+python scripts/upgrade_igncut.py "stock - igncut.bin" LAUNCH=4500 FS=5300 OHEN=1
 ```
 
 **Patch defaults:**
@@ -40,7 +36,7 @@ python scripts/upgrade_overrun.py "stock - igncut - revmatch - overrun - igncut 
 - **Launch control and flat-foot shift:** off (RPM 0).
 - **Overheat protection** (part of the ignition cut): off. When on: the rev limit drops above 110 °C coolant, to 5000 rpm at 120 °C.
 - **Rev-match, upshift hold and anti-stall:** all off. When on: 30% max throttle (code limit 40%), 1.5 s max hold, 150 ms clutch hold delay (recommended 50–400 ms, code limit 0–500 ms), from 15 km/h. See [rev-match.md](rev-match.md#safety-limits-and-why-theyre-set-where-they-are) for why.
-- **Overrun crackle:** off.
+- **Overrun crackle:** withdrawn 19 Dec 2026: drive control's Ford burble takes its place.
 - **Traction control:** off. When on: cuts while a rear wheel turns more than 3 km/h + 10% faster than the front on its side, only above 20% pedal, 5 km/h and 2,000 rpm; never with the brake on, the clutch down (or 0.1 s after), or stale wheel-speed data.
 
 Run any script with no arguments to see every option. They're described in [ignition-cut.md](ignition-cut.md), [rev-match.md](rev-match.md) and [overrun.md](overrun.md).

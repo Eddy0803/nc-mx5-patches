@@ -110,8 +110,8 @@ def parse_breaks(text):
 
 
 # ---------------------------------------------------------------- units (display only)
-# A channel's values are always logged, saved and calculated in its own unit (the one in its name); only what you see
-# (list, gauges, charts, histogram labels and cells, ranges you type) is shown in the unit you pick.
+# A channel is always logged, saved and calculated in its own unit (the one in its name); only what you see
+# uses the unit you pick.
 # quantity: [(unit, a, b)], shown = own value * a + b; the first is the channel's own unit
 QTY = {'speed': [('km/h', 1, 0), ('mph', 1 / 1.609344, 0), ('m/s', 1 / 3.6, 0)],
        'temp': [('°C', 1, 0), ('°F', 1.8, 32), ('K', 1, 273.15)],
@@ -365,7 +365,7 @@ class Dashboard:
             t.insert('', 'end', iid='g:' + g, text=g, open=open_state.get('g:' + g, g not in (LOG_GROUP, MAZDA_GROUP, MISFIRE_GROUP)), tags=('group',))
             for n in names:
                 parent, sub = 'g:' + g, self.chans[n].sub
-                if sub:                                # Mazda values: one sub-group per kind (knock, cam timing, ...)
+                if sub:
                     parent = f'g:{g}/{sub}'
                     if not t.exists(parent): t.insert('g:' + g, 'end', iid=parent, text=sub, open=sub == 'Knock', tags=('group',))
                 t.insert(parent, 'end', iid='c:' + n, text=self.tree_text(n), values=('-',))
@@ -784,7 +784,7 @@ class Dashboard:
 
     def chart_motion(self, e):
         if self.mode != 'log' or not self.ts: return
-        if e.type == tk.EventType.Motion and not (e.state & 0x100): return    # move the cursor by dragging / clicking
+        if e.type == tk.EventType.Motion and not (e.state & 0x100): return
         LW = self.px(170); W = self.cc.winfo_width(); t0, t1 = self.window()
         if e.x < LW: return
         self.cursor = max(self.ts[0], min(self.ts[-1], t0 + (t1 - t0) * (e.x - LW) / max(1, W - 2 - LW)))
@@ -917,8 +917,8 @@ def heat(f):
 
 
 # other loggers' channel names -> NC Patcher's, so a log from another program fills the same gauges, charts and histograms.
-# (pattern on the lower-cased column name, NC Patcher channel, conversion). Only true equivalents: e.g. "absolute load"
-# (PID 43) is not calculated load (PID 04), so it isn't mapped. The first matching column wins; the original stays too.
+# (pattern on the lower-cased column name, NC Patcher channel, conversion). Only true equivalents are mapped;
+# the first matching column wins and the original stays too.
 F2C = lambda x: (x - 32) * 5 / 9
 ALIASES = [
     (r'^(engine )?(rpm|speed \(rpm\))\b|^engine speed\b|^engine rpm', 'RPM', None),
@@ -1052,7 +1052,7 @@ class MathDialog(tk.Toplevel):
         d = self.dash; entry = {'name': name, 'expr': self.ev.get().strip()}
         if self.old:
             d.cfg['math'] = [entry if m['name'] == self.old else m for m in d.cfg['math']]
-            if name != self.old:                        # renamed: follow it everywhere
+            if name != self.old:
                 ren = lambda x: name if x == self.old else x
                 d.cfg['checked'] = [ren(x) for x in d.cfg['checked']]; d.cfg['dials'] = [ren(x) for x in d.cfg['dials']]
                 d.cfg['bars'] = [ren(x) for x in d.cfg['bars']]; d.cfg['panes'] = [[ren(x) for x in p] for p in d.cfg['panes']]

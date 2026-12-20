@@ -1,6 +1,8 @@
 # Downshift rev-match, upshift hold and anti-stall (LFJ1EE)
 
-Patch file: `patches/lfj1ee/lfj1ee_downshift_revmatch.patch`. **Enable is 0 in the patch.** Turn it on in NC Flash when you're ready to test.
+> **19 Dec 2026: rev-match's own downshift blip, upshift hold and anti-stall are withdrawn.** The shift controller (docs/extras.md, from the Ford logic) does all three, and NC Patcher puts rev-match in only together with it: rev-match is the base it runs on. Calibrations that can't take the shift controller (the two-path ones and LFDJEA / LFDKEB / LFDNEB) get no rev-match in NC Patcher, and saving takes it out of a file that has it. On the others, saving a file with the old rev-match adds the shift controller. The old rev-match `.patch` file is gone, and the old controllers' tables (gains, offsets, hold time, the old anti-stall's RPM / gain / max pedal, the 3-brake-taps switch) are removed from the table definitions: NC Patcher's editor, the phone's Tables tab and, when you update it, NC Flash's.
+
+There is no separate patch file any more: NC Patcher puts rev-match in as part of the shift controller.
 
 Every setting has a limit that the code enforces, so a wrong table value can't make it do anything dangerous. See [Safety limits, and why they're set where they are](#safety-limits-and-why-theyre-set-where-they-are).
 
@@ -36,7 +38,6 @@ The clutch switch closes near the top of the pedal travel, so without a delay th
 - **Where to set it:**
   - NC Patcher's slider covers the recommended 50–400 ms in 10 ms steps. If your file already has a value outside that (set in NC Flash), NC Patcher shows it with a `*` and keeps it unless you move the slider.
   - NC Flash's *Clutch Hold Delay* table accepts the full 0–500 ms, in steps of 5.5 ms (one ECU call).
-  - `upgrade_revmatch.py your.bin CLUTCHMS=200` accepts 0–500 ms.
 - Anti-stall and the on/off gesture aren't delayed.
 
 ## On/off switch for downshift rev-match
@@ -199,6 +200,8 @@ Somewhere safe, with a datalog running (RPM, speed, pedal, throttle):
 `scripts/build_revmatch.py` contains the exact code. `tests/revemu.py` runs it against your ROM, including closed-loop simulations of a downshift, an upshift and a stall.
 
 ## Clutch-slip protection
+
+> **Dropped (19 Dec 2026).** NC Patcher no longer offers it, saving switches it off in a file that has it, and its tables are removed from the definitions. Kept below for reference.
 
 **Off by default. Emulator-tested, not yet tested on a car.** It needs rev-match and the CAN wheel speeds. On a calibration whose wheel-speed address isn't known (LF9WEB and LFG3EE), rev-match installs without it and NC Patcher greys the box out.
 

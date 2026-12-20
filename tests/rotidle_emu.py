@@ -2,14 +2,14 @@
 
 usage: python rotidle_emu.py
 """
-import struct, os, sys, importlib.util
+import struct, os, sys
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.normpath(os.path.join(here, '..'))
 sys.path.insert(0, os.path.join(root, 'scripts'))
 
 sys.path.insert(0, here)
-from sh2emu import f2b, b2f, CPU, load
+from sh2emu import f2b, CPU, load
 
 
 class ICPU(CPU):
@@ -207,7 +207,7 @@ run_task()
 ped = struct.unpack('>f', R(A['pedal_out'], 4))[0]
 check('air bump while DSC off', abs(ped - 8.0) < 1e-4, str(ped))
 
-# key-on, engine off: must not engage (it used to, then timed out and stayed locked out at idle - car 2026-12-14)
+# key-on, engine off: must not engage
 reset_state()
 inputs(tcs_off=True, rpm=0.0)
 for _ in range(int(RI.CALLS_PER_SEC * 20)): run_task()

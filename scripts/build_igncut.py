@@ -64,7 +64,7 @@ def coil_available(A=None):
     A = A or AD.LFJ1EE
     if A.get('coil_sched') and A.get('coil_lit'):
         return True
-    if 'coil_lit' in A and not A['coil_lit']:      # explicitly none: build the shared-dwell cut (the method before 0.9.66)
+    if 'coil_lit' in A and not A['coil_lit']:      # explicitly none: build the shared-dwell cut
         return False
     return A.get('cal') == 'LFJ1EE'
 
@@ -72,7 +72,7 @@ CODE, CODE_END = LY.IGNCUT
 TBL = {'EN': 0xFE180, 'OFS': 0xFE184, 'DW': 0xFE188, 'RET': 0xFE18C, 'FS': 0xFE190, 'LAUNCH': 0xFE194,
        'VSPLIT': 0xFE198, 'FSAPP': 0xFE19C}
 TBL_END = 0xFE1A0
-# tables read by the cut-point routine at 0xFE200: overheat rev limit, and (0.9.57) the cut's hysteresis
+# tables read by the cut-point routine at 0xFE200: overheat rev limit and the cut's hysteresis
 OH_TBL = {'OHEN': 0xFE1A0, 'OHT1': 0xFE1A4, 'OHT2': 0xFE1A8, 'OHRPM': 0xFE1AC, 'HYST': 0xFE1B0}
 OH_DEFAULTS = {'OHEN': 0.0, 'OHT1': 110.0, 'OHT2': 120.0, 'OHRPM': 5000.0, 'HYST': 0.0}
 OH_LIMITS = {'OHEN': (0.0, 1.0), 'OHT1': (90.0, 130.0), 'OHT2': (95.0, 140.0), 'OHRPM': (3000.0, 7500.0), 'HYST': (0.0, 500.0)}
@@ -82,7 +82,7 @@ OH_FLOOR = 3000.0
 MAX_HYST = 500.0               # rpm, also enforced in code
 RAM_LATCH = LY.IGNCUT_LATCH    # u8: 1 while the cut is on (hysteresis latch). Unused by stock and romdrop code; every
                                # port checks AC50-AC59 for factory references (tools/port.py)
-OLD_RETARD = 0xFE0A4          # RETARD address of the version without overheat protection (0.9.x up to 0.9.13)
+OLD_RETARD = 0xFE0A4          # RETARD address of the version without overheat protection
 DEFAULTS = {'EN': 1.0, 'OFS': -300.0, 'DW': 0.3, 'RET': 5.0, 'FS': 0.0, 'LAUNCH': 0.0, 'VSPLIT': 10.0, 'FSAPP': 80.0}
 LIMITS = {'DW': (0.2, 3.0), 'RET': (0.0, 15.0), 'OFS': (-1000.0, 0.0), 'FS': (0.0, 7500.0), 'LAUNCH': (0.0, 7500.0),
           'VSPLIT': (2.0, 40.0), 'FSAPP': (20.0, 100.0)}
@@ -92,7 +92,7 @@ MIN_DWELL = 0.2
 TC_TBL_EN, TC_RAM_ACT = LY.TC_EN, LY.TC_RAM_ACT
 TC_SPARK = LY.TC_SPARK_CODE  # traction control's timing hook (build_tc.SPK): when the spark literal points there, TC calls RETARD
 TC_TEST_AT, TC_TEST_LEN = 0xFE030, 22   # TC's cut-flag test in CUTCHK (nops with COP), see assemble()
-RETARD_AT = LY.RETARD_AT     # RETARD's address since 0.9.57 (TC's timing hook calls it directly)
+RETARD_AT = LY.RETARD_AT     # fixed RETARD address (TC's timing hook calls it directly)
 ROTIDLE_CODE, ROTIDLE_NEXT = LY.COIL_CODE, LY.COIL_NEXT   # legacy v2 rotidle dwell chain (v3+ uses coil_lit instead)
 
 
@@ -107,7 +107,7 @@ def assemble(A=None, cop=None):
     a.lit('movl', 1, 'P_SLDW'); W(0xF318); W(0x000B); W(0x0018)               # factory path: fr3 = its dwell, T=1
     a.L('CHECK'); W(0x4F22); a.br('bsr', 'CUTCHK'); W(0x0009); W(0x4F26)      # (lds.l keeps T)
     # COP: never shorten shared dwell (hard cuts skip coils via the hook + latch). Keep the cut-dwell
-    # instructions as the bra delay-slot / dead fall-through so RETARD stays at 0xFE098 for TC.
+    # instructions as the bra delay-slot / dead fall-through so RETARD's address doesn't move (see below).
     if cop:
         a.br('bra', 'OFF')
     else:
@@ -119,9 +119,8 @@ def assemble(A=None, cop=None):
     # ---- CUTCHK: T = cutting.  clobbers r0, r1, fr0, fr3, fr5
     a.L('CUTCHK')
     # TC's spark cuts. With COP they are per-cylinder coil skips (the coil hook reads TC's pending cuts), so this slot is
-    # 11 nops. Without coil addresses, TC cuts the way it did up to 0.9.65: while TC's cut flag (AC4B) is set, cut
-    # (shared dwell). Either way the slot is 11 words, so RETARD stays at 0xFE0AE (traction control from 0.9.65 and
-    # earlier calls RETARD at that fixed address).
+    # 11 nops. Without coil addresses TC cuts through shared dwell while its cut flag (AC4B) is set. Either way the
+    # slot is 11 words, so RETARD stays at 0xFE0AE, where older traction control builds call it.
     if cop:
         for _ in range(11): W(0x0009)
     else:
@@ -147,7 +146,7 @@ def assemble(A=None, cop=None):
     # ---- RETARD (called from the spark-advance sum instead of the term load): fr1 = term - retard while cutting
     a.L('RETARD')
     a.lit('movl', 1, 'P_TERM'); W(0xF118); W(0x4F22); a.br('bsr', 'CUTCHK'); W(0x0009); W(0x4F26)
-    a.br('bf', 'DONE'); a.lit('movl', 1, 'P_RET'); W(0xF018); W(0xF100)   # fr1 += retard: the term is a RETARD (car log 2026-12-14)
+    a.br('bf', 'DONE'); a.lit('movl', 1, 'P_RET'); W(0xF018); W(0xF100)   # fr1 += retard: the term is a RETARD
     a.L('DONE'); W(0x000B); W(0x0009)
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([('P_FLAG', P(A['dwell_flag'])), ('P_SLDW', P(A['factory_short_dwell'])), ('P_DW', P(TBL['DW'])), ('C_MIN', F(MIN_DWELL)),
@@ -244,7 +243,7 @@ def install(rom, table_values=None, keep_tables=True, A=None):
     elif hooks_ours and lits == (dwell, OLD_RETARD) and oh_empty:
         notes.append('updated from the version without overheat protection (settings kept)'); fresh = False
     elif hooks_ours:
-        # prior standalone igncut with our hooks (dwell-cut era, address rebuild, etc.): refresh in place
+        # prior standalone igncut with our hooks: refresh in place
         notes.append('updated ignition-cut hard cuts to COP coil skips' if cop else
                      'ignition-cut code refreshed (shared-dwell fallback; no coil addresses)')
         fresh = False

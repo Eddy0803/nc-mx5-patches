@@ -8,9 +8,16 @@ os.makedirs(PORTS, exist_ok=True)
 os.environ['NC_PORTS_DIR'] = PORTS          # ported calibrations live here; scripts/addrs.py picks them up
 
 
+_LOADED = {}
+
+
 def _load(rel, name):
-    s = importlib.util.spec_from_file_location(name, os.path.join(BASE, rel))
-    m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+    """a module from scripts/, tools/ or tests/ by its file: one shared copy, whoever asks (the patch modules use this too)"""
+    m = _LOADED.get(rel)
+    if m is None:
+        s = importlib.util.spec_from_file_location(name, os.path.join(BASE, rel))
+        m = importlib.util.module_from_spec(s); s.loader.exec_module(m); _LOADED[rel] = m
+    return m
 
 
 AD = _load('scripts/addrs.py', 'addrs')
@@ -70,9 +77,20 @@ def slot_target(rom, A):
     return t
 
 
-# Rotational idle never worked on the car: withdrawn 2026-12-17. Every save takes it out of a file that still has it.
+# Rotational idle is withdrawn (never worked on the car): every save takes it out of a file that still has it.
 # scripts/build_rotidle.py stays: the per-cylinder coil hook in it is what the ignition cut and traction control cut with.
 RI_ON = False
+
+
+# The overrun crackle is withdrawn (drive control's Ford burble replaces it): every save takes it out.
+# scripts/build_overrun.py stays: drive control, flames and the heat guard use its addresses, spark-sum hook and RAM block.
+OV_ON = False
+
+
+def withdraw_overrun(rom, A):
+    """take the old overrun crackle out of a file that has it. -> True if it was there"""
+    import patchrm
+    return patchrm.remove_overrun(rom, A)
 
 
 def withdraw_rotidle(rom, A):
@@ -93,7 +111,7 @@ def state(rom, A):
         if bytes(rom[A['dwell_site']:A['dwell_site'] + 26]) == AD.dwell_hook(A):
             st['igncut'] = True
             st['ig'] = {k: struct.unpack_from('>f', rom, a)[0] for k, a in IG.TBL.items()}
-            st['ig']['HYST'] = struct.unpack_from('>f', rom, IG.OH_TBL['HYST'])[0]    # NaN before 0.9.57
+            st['ig']['HYST'] = struct.unpack_from('>f', rom, IG.OH_TBL['HYST'])[0]    # NaN in older versions
     except (AssertionError, KeyError):
         pass
     if RI.installed(rom):
@@ -125,6 +143,26 @@ def rev_available(A):
     return bool(A.get('task_literals')) and bool(A.get('pedal_copy')) and bool(A.get('crosscheck_lit'))
 
 
+# Clutch-slip protection is dropped: every save switches it off (its code stays, inert). CS_ON = True offers it again.
+CS_ON = False
+
+
+# Rev-match's own blip, upshift hold and anti-stall are replaced by the shift controller (app/shiftctl.py); rev-match is
+# only its base, offered only where the shift controller can go in with it. REV_ALONE = True brings the old ones back.
+REV_ALONE = False
+
+
+def rev_offered(A):
+    """rev-match can be in a file: its addresses are known and (REV_ALONE off) the shift controller can go with it"""
+    if not rev_available(A): return False
+    if REV_ALONE: return True
+    try:
+        import shiftctl
+    except ImportError:
+        return False
+    return bool(shiftctl.supported(A))
+
+
 IG_CODE_SIG = 0xB0          # the first 0xB0 bytes of the ignition-cut code are instructions only (same for every calibration)
 
 
@@ -154,8 +192,7 @@ def remove_igncut(rom, A):
         rom[RI.COIL:RI.TBL_END] = b'\xFF' * (RI.TBL_END - RI.COIL)
 
 
-# the words every version up to 1.0 beta had where the spark term is changed: it SUBTRACTED the "retard" from a term that is
-# itself a retard, so the timing went forward (car log 2026-12-14)
+# what versions up to 1.0 beta had where the spark term changes: they SUBTRACTED a retard from a retard, advancing timing
 OLD_TIMING = {'ignition cut': (0xFE000, 0xFE200, b'\xF1\x01'), 'traction control': (0xFEA00, 0xFEC00, b'\xF1\x01'),
               'overrun crackle': (0xFF000, 0xFF400, b'\xF3\x01')}
 
@@ -164,9 +201,6 @@ def old_timing(rom, st):
     """the patches in this ROM whose timing change works backwards"""
     has = {'ignition cut': st['igncut'], 'traction control': st['tc'], 'overrun crackle': st['overrun']}
     return [n for n, (a, b, w) in OLD_TIMING.items() if has[n] and any(bytes(rom[i:i + 2]) == w for i in range(a, b, 2))]
-
-
-CUT_METHODS = ('dwell', 'coil')        # dwell: shorten the shared dwell (car-tested 2026-12-14); coil: the COP coil hook
 
 
 def dwell_addrs(A):
@@ -212,9 +246,29 @@ def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, rotidle=Non
     cut: 'dwell' = build the ignition cut without the coil hook (shared dwell; rotational idle comes out), 'coil' =
     with it, None = as the addresses say. Returns notes. Traction control and rotational idle need the ignition cut."""
     notes = []
+    rv_ok = rev_offered(A)                             # (before the Dwell cut method swaps in addresses without the coil hook)
     if not RI_ON:
         rotidle = None
         if withdraw_rotidle(rom, A): notes.append('rotational idle taken out (withdrawn: it did not work on the car)')
+    if not REV_ALONE:
+        if not rv_ok:
+            revmatch = None
+            if state(rom, A)['revmatch']:
+                import patchrm
+                if patchrm.remove_revmatch(rom, A):
+                    notes.append('rev-match taken out: this calibration can\'t take the shift controller, and rev-match '
+                                 'runs only with it now')
+        elif revmatch is None and state(rom, A)['revmatch']:
+            import shiftctl
+            if not shiftctl.revmatch_in(rom, A): revmatch = {}            # an older rev-match: rebuilt, settings kept,
+                                                                         # so the shift controller can go on it
+        if not CS_ON:                                  # clutch-slip protection dropped: always off
+            if revmatch is not None: revmatch = dict(revmatch, CSEN=0.0)
+            elif state(rom, A)['revmatch'] and (state(rom, A)['rv'].get('CSEN') or 0) > 0: revmatch = {'CSEN': 0.0}
+    if not OV_ON:
+        overrun = None
+        if A.get('dfco_lit') and withdraw_overrun(rom, A):
+            notes.append('overrun crackle taken out (withdrawn: drive control\'s Ford burble takes its place)')
     if cut == 'dwell' and A.get('coil_lit'):
         if rotidle and rotidle.get('EN', 0) > 0: notes.append('rotational idle left out (needs the per-firing cut method)')
         rotidle = None
@@ -240,7 +294,7 @@ def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, rotidle=Non
             if had_ri: notes += RI.install(rom, ri_vals, A=A)
             notes.append('ignition-cut code rebuilt for the current addresses (settings kept)')
     if revmatch is not None:
-        if not rev_available(A): raise ValueError(f"rev-match is not available for {A['cal']}")
+        if not rv_ok: raise ValueError(f"rev-match is not available for {A['cal']}")
         had = RV.install(rom, revmatch, A=A)
         notes.append('rev-match settings updated' if had else 'rev-match installed')
     if overrun is not None:
@@ -339,54 +393,9 @@ def remember_read_format(cal, fmt, skip):
     s = settings(); s.setdefault('read_format', {})[cal.upper()] = {'fmt': fmt, 'skip': skip}; save_settings(s)
 
 
-def remembered_read_format(cal):
-    return (settings().get('read_format') or {}).get(cal.upper())
-
-
 # OpenPort 2.0 standalone logging (logcfg.txt): how each read format maps to its mode $23 settings
 # (tx address bytes, tx length bytes, uds); the reply's echoed address bytes = the reader's skip
 LOGCFG_MODE23 = {'A4S2': (4, 2, 0), 'A4S1': (4, 1, 0), 'A3S1': (3, 1, 0), 'A3S2': (3, 2, 0), 'U14': (4, 1, 1), 'U24': (4, 2, 1)}
-
-
-def logcfg_text(A, fmt, skip, channels):
-    """logcfg.txt for the OpenPort 2.0's microSD card: the same channels as tab 4, read by address (mode $23)"""
-    tx, ln, uds = LOGCFG_MODE23[fmt]
-    out = [f'; OpenPort 2.0 standalone logging for {A["cal"]} - made by NC Patcher.',
-           '; Copy this file to the ROOT of the OpenPort\'s microSD card, named exactly logcfg.txt.',
-           '; Plug the OpenPort into the car and turn the ignition on: it logs to the card by itself (no laptop).',
-           f'; Read format {fmt} (the one your ECU answered in NC Patcher tab 1). Read-only: nothing is written to the ECU.',
-           '', 'type=obd', 'protocolid=6 ; ISO15765 (CAN)',
-           f'mode23txaddrwidth={tx}', f'mode23txlenwidth={ln}', f'mode23rxaddrwidth={skip}'] + (['mode23uds=1'] if uds else [])
-    for name, addr, kind in channels:
-        pname = re.sub(r'[^A-Za-z0-9]+', '_', name).strip('_')
-        if kind == 'f32':
-            out += ['', f'paramname={pname}', 'mode=0x23', f'paramid=0x{addr:08X}', 'databits=32', 'isfloat=1']
-        elif kind in ('u8', 'magic5A'):
-            out += ['', f'paramname={pname}' + ('_raw_5A_is_on' if kind == 'magic5A' else ''), 'mode=0x23', f'paramid=0x{addr:08X}', 'databits=8']
-        elif kind == 'pct255':
-            out += ['', f'paramname={pname}', 'mode=0x23', f'paramid=0x{addr:08X}', 'databits=8', 'scalingrpn=x,100,*,255,/']
-        elif kind == 'wheel':
-            for i, w in enumerate(('Front_left_kmh', 'Front_right_kmh', 'Rear_left_kmh', 'Rear_right_kmh')):
-                out += ['', f'paramname={w}', 'mode=0x23', f'paramid=0x{addr + 2 * i:08X}', 'databits=16', 'scalingrpn=x,10000,-,100,/']
-    return '\n'.join(out) + '\n'
-
-
-LOGCFG_OBD = (('RPM', 0x0C, 16, 'x,4,/'), ('Speed_kmh', 0x0D, 8, 'x'), ('Coolant_C', 0x05, 8, 'x,40,-'),
-              ('Intake_air_C', 0x0F, 8, 'x,40,-'), ('Throttle_pct', 0x11, 8, 'x,100,*,255,/'), ('Load_pct', 0x04, 8, 'x,100,*,255,/'),
-              ('Timing_deg', 0x0E, 8, 'x,2,/,64,-'), ('STFT_pct', 0x06, 8, 'x,128,-,100,*,128,/'),
-              ('LTFT_pct', 0x07, 8, 'x,128,-,100,*,128,/'), ('MAF_gs', 0x10, 16, 'x,100,/'))
-
-
-def logcfg_obd_text(cal):
-    """logcfg.txt using only standard OBD-II mode $01 PIDs every NC ECU supports (any calibration, automatics too)"""
-    out = [f'; OpenPort 2.0 standalone logging, standard OBD-II (any NC ECU) - made by NC Patcher for {cal or "an NC"}.',
-           '; Copy this file to the ROOT of the OpenPort\'s microSD card, named exactly logcfg.txt.',
-           '; Plug the OpenPort into the car and turn the ignition on: it logs to the card by itself (no laptop).',
-           '; Only standard mode $01 values that every NC ECU answers are listed (an unsupported one can stop the logging).',
-           '', 'type=obd', 'protocolid=6 ; ISO15765 (CAN)']
-    for name, pid, bits, rpn in LOGCFG_OBD:
-        out += ['', f'paramname={name}', 'mode=0x01', f'paramid=0x{pid:02X}', f'databits={bits}', f'scalingrpn={rpn}']
-    return '\n'.join(out) + '\n'
 
 
 # ---- channel catalogue for a custom logcfg.txt: (group, name, mode, address / pid, databits, isfloat, scalingrpn, on by default)
@@ -435,8 +444,7 @@ assert set(PATCH_LEN) == set(OB.PIDS)
 
 
 # Mazda's own diagnostic values (mode $22, "read data by identifier"): every NC ECU answers these with the engine running,
-# no patch needed. Found in the ECU's PID table (LFJ1EE 0x83C54: 148 PIDs, 16 bytes each: PID, length, flags, handler);
-# each handler was read to confirm what it sends and how it scales it. Names and scalings agree with romdrop's logcfg.
+# no patch needed. From the ECU's PID table (LFJ1EE 0x83C54: 148 PIDs x 16 bytes: PID, length, flags, handler).
 # (did, name, reply bytes, decode, sub-group, on by default, OpenPort logcfg (databits, offsetbits, scalingrpn) or None)
 #   decode: ('u', scale) unsigned, ('s', scale) signed (two's complement), ('bit', byte, bit) a switch (1 = on)
 MAZDA_GROUP = 'Mazda (mode $22, any NC ECU)'
@@ -492,9 +500,8 @@ def decode_mazda(dec, b):
 
 # Standard OBD-II mode $06 (on-board monitor test results, SAE J1979): the misfire monitor's own counts. MID A1 = all
 # cylinders, A2-A5 = cylinders 1-4; test ID 0C = misfires in this (or the last) drive cycle, 0B = the ECU's running
-# average over the last 10 drive cycles. Any OBD-II ECU on CAN should answer them: the app asks which MIDs this one
-# supports (06 00, 06 20, ...) and only offers those. The ECU updates them slowly, so the datalogger reads them once a
-# second. Not in logcfg.txt (the OpenPort's SD-card logging only does modes $01 and $22).
+# average over the last 10 drive cycles. The app offers only the MIDs this ECU reports (06 00, 06 20, ...).
+# The ECU updates them slowly: read once a second. Not in logcfg.txt (OpenPort SD logging does modes $01 and $22 only).
 # (mid, tid, name)
 MISFIRE_GROUP = 'Misfires (mode $06)'
 MODE06_LOG = ([(0xA1, 0x0C, 'Misfires all cylinders, this drive')]
@@ -609,7 +616,7 @@ def defs_source(A):
     if A['cal'] == 'LFJ1EE' and TC_ON: return src
     out = os.path.join(DATA, 'defs'); os.makedirs(out, exist_ok=True)
     p = os.path.join(out, f"{A['cal'].lower()}_custom_tables.xml")
-    open(p, 'w', encoding='utf-8').write(DEFS.for_calibration(A['cal'], rev_available(A), overrun_available(A),
+    open(p, 'w', encoding='utf-8').write(DEFS.for_calibration(A['cal'], rev_offered(A), OV_ON and overrun_available(A),
                                                              TC_ON and tc_available(A), src))
     return p
 
@@ -632,7 +639,6 @@ def add_definitions(xml_path, A):
 
 
 # ---- problem reports (sent to the project's Google Form when the user presses Submit; nothing is sent otherwise)
-REPORTS = os.path.join(DATA, 'reports')
 REPORT_FORM = {               # the project's Google Form (problem reports and feature requests); answers go to its sheet
     'action': 'https://docs.google.com/forms/d/e/1FAIpQLScf5L3S7sJ1amw2A6QYAsHmLpwREReAUpmB3ov8j_hIEFa6Fw/formResponse',
     'title': 'entry.1468369258', 'report': 'entry.2023629847'}
@@ -641,19 +647,6 @@ REPORT_LIMIT = 30000          # characters (Google Forms paragraph answers are k
 
 def needs_report(r):
     return PORT.needs_report(r)
-
-
-def make_report(r, version):
-    title, body = PORT.issue_report(r, tool=f'NC Patcher {version}')
-    return title, body
-
-
-def save_report(title, body, cal):
-    import time
-    os.makedirs(REPORTS, exist_ok=True)
-    p = os.path.join(REPORTS, f'port-{(cal or "unknown").lower()}-{time.strftime("%Y%m%d-%H%M%S")}.md')
-    open(p, 'w', encoding='utf-8').write(f'# {title}\n\n{body}\n')
-    return p
 
 
 def scrub(text, names=()):

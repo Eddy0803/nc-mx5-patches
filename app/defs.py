@@ -99,9 +99,8 @@ class Table:
             return (col * ny + row) if self.swapxy else (row * nx + col)
         return row
 
-    # ---- how the app shows it: RPM runs across the top (as in VersaTuner), whichever axis the definition calls X. Tables
-    # without RPM are turned the same way, and a table with one axis runs from left to right. Only the view: the values
-    # stay where they are in the file.
+    # ---- how the app shows it: RPM across the top (as in VersaTuner), whichever axis the definition calls X; tables
+    # without RPM turn the same way, one-axis tables run left to right. View only: the file's values don't move.
     @property
     def turned(self):
         if self.type == '3D' and self.x and self.y: return not self.x.is_rpm

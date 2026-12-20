@@ -49,7 +49,7 @@ Asm = SA.Asm
 
 REGION, REGION_END = LY.OBDPID
 ORIG_SUP, ORIG_DATA, VER_ADDR = 0xFEC00, 0xFEC04, 0xFEC08     # factory targets of the two literals; layout version
-VERSION = 2                     # 1: F1-FA (0.9.51); 2: + FB-FF, E1-E8
+VERSION = 2                     # 1: F1-FA; 2: + FB-FF, E1-E8
 CODE = 0xFEC10
 PID_FIRST, PID_LAST = 0xF1, 0xFA          # (kept for the app: FA = the installed-patches mask)
 RANGES = ((0xE1, 0xE8), (0xF1, 0xFF))     # every PID answered here

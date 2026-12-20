@@ -5,7 +5,7 @@ Navigator: search, Favourites, Frequently accessed, Differs from compare, then t
 set, add or multiply the selection. Compare: load a second file of the same calibration; values that differ are red, and
 ticked tables can be copied across from it. Edits change the same in-memory file tab 2 patches. Only changed cells are
 written; saving over the open file keeps the old one in a backups folder beside it; nothing is written to the ECU."""
-import json, os, re, shutil, struct, webbrowser
+import json, os, re, webbrowser
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import core, defs, descriptions
@@ -249,7 +249,7 @@ class EditorTab:
             if src: added = self.D.merge(src, self.app.rom)
         except Exception:
             added = 0
-        hidden = self.D.drop_empty(self.app.rom) if self.app.rom else 0       # only what this file has
+        hidden = self.D.drop_empty(self.app.rom) if self.app.rom else 0
         self.info.config(text=f'{len(self.D.tables)} tables from {os.path.basename(path)}'
                               + (f' ({hidden} tables of patches not in this file hidden)' if hidden else '')
                               + (f' (+{added} patch tables not yet in that file: "Show the new tables in NC Flash" in tab 2 adds them for NC Flash)'
@@ -502,7 +502,7 @@ class EditorTab:
         view = self.view.get(); listing = 'names' in m
         self.shape = (len(rows), len(rows[0]))
         W, H = px(70), px(24)
-        TITLE = px(20) if (xs or ys) else 0                     # axis titles (top / rotated on the left)
+        TITLE = px(20) if (xs or ys) else 0
         AX = px(400) if listing else (px(78) if ys else px(36))
         x0, y0 = AX + (TITLE if ys else 0), TITLE + H
         if not xs: W = px(90) if listing else px(110)
@@ -512,7 +512,6 @@ class EditorTab:
         t = self.table; xa, ya = m.get('xaxis'), m.get('yaxis')
         if xs: cv.create_text(x0 + W * len(xs) / 2, TITLE / 2, text=xa.scaling.units or xa.name, fill=T.TEXT, font=('Segoe UI Semibold', 10))
         if ys: cv.create_text(TITLE / 2, y0 + H * len(rows) / 2, text=ya.scaling.units or ya.name, fill=T.TEXT, angle=90, font=('Segoe UI Semibold', 10))
-        # header row
         hx = x0 - AX
         cv.create_rectangle(hx, y0 - H, x0, y0, fill=T.GRID_HEAD, outline=T.BORDER)
         if listing: cv.create_text(hx + px(6), y0 - H / 2, text='Name', anchor='w', fill=T.TEXT2, font=bold)
@@ -762,7 +761,7 @@ class EditorTab:
         if not p: return
         n, bak = len(self.edited), ''
         try:
-            b = core.backup(p)                                           # saving over a file: the old one into backups
+            b = core.backup(p)                                           # the old file goes into backups
             if b: bak = f'\n\nThe old version is kept in the backups folder:\n{os.path.basename(b)}'
             with open(p, 'wb') as f: f.write(app.rom)
         except OSError as e:

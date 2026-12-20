@@ -2,7 +2,7 @@
 decoding), and the OpenPort 2.0 SD-card logcfg.txt dialog. Read-only, OBD-II mode $01 only (works with the engine
 running): the standard PIDs, plus the wheel speeds and patch states when the ECU has the OBD live data patch
 (scripts/build_obdpid.py)."""
-import csv, os, struct, threading, time
+import struct, time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import core
@@ -20,12 +20,6 @@ def channels(A):
 
 
 WHEELS = ('Front left km/h', 'Front right km/h', 'Rear left km/h', 'Rear right km/h')
-
-
-def obd_channels(obd):
-    """standard OBD-II mode $01 channels this ECU supports (any NC ECU)"""
-    import ecu as ECU
-    return [(ECU.OBD_PIDS[p][0], p, 'obd') for p in obd.supported()]
 
 
 class NoAnswer(Exception):

@@ -1,4 +1,4 @@
-"""Exhaust flames (LFJ1EE), for cars with no catalyst at all (full decat). Not yet tested on a car.
+"""Exhaust flames (LFJ1EE, and every calibration ported for the Ford-derived extras; the addresses below are LFJ1EE's), for cars with no catalyst at all (full decat). Not yet tested on a car.
 
 Two situations, one style picked in the app:
   lift-off   arm by pressing the pedal past Arm %, then lift to closed throttle: Duration seconds of flames, one burst a lift
@@ -111,7 +111,7 @@ LIMITS = {'DECAT': (0.0, 1.0), 'STYLE': (0.0, 1.0), 'LEN': (0.0, 1.0), 'LDUR': (
           'LRMAX': (2000.0, 7500.0), 'ARM': (5.0, 80.0), 'CLOSED': (0.0, 10.0), 'TMIN': (60.0, 110.0),
           'BLAM': (0.95, 1.05), 'BRET': (0.0, 45.0), 'OLAM': (0.70, 0.90), 'ORET': (0.0, 45.0), 'OSKIP': (1.0, 3.0),
           'SHEN': (0.0, 1.0), 'SRPM': (1500.0, 4000.0), 'SBURST': (0.5, 3.0), 'SREST': (2.0, 10.0), 'STIME': (2.0, 20.0)}
-WHOLE = ('DECAT', 'STYLE', 'LEN', 'OSKIP', 'SHEN')          # whole numbers only
+WHOLE = ('DECAT', 'STYLE', 'LEN', 'OSKIP', 'SHEN')
 NAMES = {'DECAT': 'This car has no catalyst (full decat)', 'STYLE': 'Style (0 clean blue, 1 long orange)',
          'LEN': 'Lift-off flames on', 'LDUR': 'Lift-off duration (s)', 'LRMIN': 'Lift-off from RPM',
          'LRMAX': 'Lift-off up to RPM', 'ARM': 'Arm above pedal %', 'CLOSED': 'Closed throttle below pedal %',
@@ -160,7 +160,8 @@ u32, f32 = LP.u32, LP.f32
 
 
 def supported(A):
-    return FX.supported(A)
+    """the brap's calibrations that also have the fuel-cut (DFCO) and spark-sum sites flames hook"""
+    return FX.supported(A) and bool(A.get('dfco_lit')) and bool(A.get('spark2_site'))
 
 
 # ---------------------------------------------------------------- ECU code
@@ -1258,19 +1259,20 @@ _CACHE = {}
 
 def assemble(A=None):
     A = A or AD.LFJ1EE
-    if 'c' in _CACHE: return _CACHE['c']
     sym = dict(S=S, TCNT0=TCNT0, CLUTCH=A['clutch'], SPEED=A['speed'], PEDAL=A.get('igncut_pedal') or A['pedal_in'],
-               RPM=A['rpm'], ECT=A['ect'], MULT=A['dfco_mult'], T_DW=IG.TBL['DW'], DWELL_RAM=LP.DWELL_RAM,
-               PASS_LIT=LP.PASS_LIT, LATCH=IG.RAM_LATCH, GMUL=LP.GMUL, SH_VER=SH.VER, SH_VERSION=SH.VERSION, SH_ST=SH.S + 1,
+               RPM=A['rpm'], ECT=A['ect'], MULT=A['dfco_mult'], T_DW=IG.TBL['DW'], DWELL_RAM=LP.dwell_ram(A),
+               PASS_LIT=LP.PASS_LIT, LATCH=IG.RAM_LATCH, GMUL=LP.gmul(A), SH_VER=SH.VER, SH_VERSION=SH.VERSION, SH_ST=SH.S + 1,
                T_BRK=SH.RV.TBL['BRK'], T_PMAX=SH.RV.TBL['PMAX'], HG_VER=HG.VER, HG_VERSION=HG.VERSION, HG_S=HG.S,
-               CC_LIT=CC_LIT, CC_ADAPT=CC_ADAPT,
+               CC_LIT=CC.sched(A)[0], CC_ADAPT=CC.labels(A)['ADAPT'],
                **{'T_' + k: a for k, a in TBL.items()}, **{k: a for k, a in zip(SLOTS, range(AREA, VER, 4))})
+    key = tuple(sorted(sym.items()))                       # (the addresses differ per calibration and file)
+    if key in _CACHE: return _CACHE[key]
     fl = lambda v: f'{u32(struct.pack(">f", v), 0):#x}'
     consts = ''.join(f'{k}:\n    .long {fl(v)}\n' for k, v in CONSTS.items())
     consts += ''.join(f'K_{k}:\n    .long {fl(DEFAULTS[k])},{fl(LIMITS[k][0])},{fl(LIMITS[k][1])}\n' for k in TV_KEYS)
     code, L = sh2text.assemble(_fpu(_src()) + '\n' + consts, CODE, sym)
     assert CODE + len(code) <= AREA_END, f'flames code ends 0x{CODE + len(code):05X}'
-    _CACHE['c'] = (code, L)
+    _CACHE[key] = (code, L)
     return code, L
 
 
@@ -1296,7 +1298,7 @@ def overrun_in(rom, A):
 def _hooks(rom, A):
     """(slot, literal address) of every literal this can hook"""
     out = [(PREV_DFCO, A['dfco_lit']), (PREV_SPARK, OV.spark2_lit(A)), (PREV_SUP, OB.ORIG_SUP),
-           (PREV_DATA, OB.ORIG_SUP + 4), (PREV_FUEL, LP.FUEL_LIT)]
+           (PREV_DATA, OB.ORIG_SUP + 4), (PREV_FUEL, LP.fuel(A)[0])]
     hook = u32(rom, HOOK)
     if hook != 0xFFFFFFFF: out.append((PREV_CHAIN, hook))
     return out
@@ -1352,7 +1354,7 @@ def install(rom, A, vals=None, chain=None, shift=None):
     """tables + version + code -> notes. AssertionError with the reason (and the file untouched) if it can't go in.
     chain: the per-firing dwell cut will be in the file (None: ask chain_wanted); shift: the shift controller will be
     (None: ask shift_wanted). Show mode asked for without the shift controller: it goes in with show mode off (a note)"""
-    assert supported(A), 'flames: LFJ1EE only'
+    assert supported(A), 'flames: not ported to this calibration'
     keep = read_tables(rom) if installed(rom, A) else dict(DEFAULTS)
     keep.update(vals or {})
     assert keep.get('DECAT') == 1.0, NO_DECAT
@@ -1373,7 +1375,8 @@ def install(rom, A, vals=None, chain=None, shift=None):
         keep['SHEN'] = 0.0                                      # lift-off still goes in; the Show button does nothing
         pre.append('Standing flames left off: they need rev-match and the shift controller')
     lpf = LP.assemble(A)[1]['FUEL'] if LP.installed(r, A) else None
-    fuel = u32(r, LP.FUEL_LIT) in (LP.FUEL_FN, lpf)             # the factory call, or launch pops' extra fuel on it
+    FUEL_LIT, FUEL_FN = LP.fuel(A)
+    fuel = u32(r, FUEL_LIT) in (FUEL_FN, lpf)                   # the factory call, or launch pops' extra fuel on it
     obd = _obd(r)
     rom[:] = r
     code, L = assemble(A)
@@ -1392,8 +1395,8 @@ def install(rom, A, vals=None, chain=None, shift=None):
         rom[HOOK:HOOK + 4] = struct.pack('>I', at)
         rom[at:at + 4] = struct.pack('>I', L['SKIP'])
     if fuel:                                                    # behind it (long orange's show fuel; blue: nothing)
-        rom[PREV_FUEL:PREV_FUEL + 4] = rom[LP.FUEL_LIT:LP.FUEL_LIT + 4]
-        rom[LP.FUEL_LIT:LP.FUEL_LIT + 4] = struct.pack('>I', L['FUEL2'])
+        rom[PREV_FUEL:PREV_FUEL + 4] = rom[FUEL_LIT:FUEL_LIT + 4]
+        rom[FUEL_LIT:FUEL_LIT + 4] = struct.pack('>I', L['FUEL2'])
     if obd:                                                     # the PIDs, in front of what answers now
         rom[PREV_SUP:PREV_SUP + 8] = rom[OB.ORIG_SUP:OB.ORIG_SUP + 8]
         rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = struct.pack('>2I', L['SUP'], L['DATA'])
@@ -1403,7 +1406,7 @@ def install(rom, A, vals=None, chain=None, shift=None):
     show = f'show {v["SRPM"]:g} rpm' if v['SHEN'] else 'no show'
     notes = [f'flames: {style}, {lift}, {show}'] + pre
     if v['SHEN'] and not obd: notes.append('flames: the Show button needs OBD live data in the file')
-    if not fuel: notes.append(f'flames: long orange show fuel not added (0x{LP.FUEL_LIT:X} holds 0x{u32(rom, LP.FUEL_LIT):X})')
+    if not fuel: notes.append(f'flames: long orange show fuel not added (0x{FUEL_LIT:X} holds 0x{u32(rom, FUEL_LIT):X})')
     return notes
 
 
@@ -1417,7 +1420,7 @@ def remove(rom, A=None):
     for slot, lit in _hooks(rom, A):
         if AREA <= u32(rom, lit) < AREA_END: rom[lit:lit + 4] = rom[slot:slot + 4]
     if CC.installed(rom, A):                                    # the per-firing cut took our coil literal into its own
-        cl = CC.ORG + CC._LIT['chain']                          # pool (no fsplus): it must not go on to erased flash
+        cl = CC.org(A) + CC._LIT['chain']                       # pool (no fsplus): it must not go on to erased flash
         if AREA <= u32(rom, cl) < AREA_END and u32(rom, HOOK) != 0xFFFFFFFF: rom[cl:cl + 4] = rom[PREV_CHAIN:PREV_CHAIN + 4]
     rom[AREA:AREA_END] = b'\xFF' * (AREA_END - AREA)
     return True
@@ -1572,13 +1575,13 @@ class Emu:
         self.site = A['spark2_site']
         self.mult, self.ret = fmult, 0.0
         self.inputs(rpm=800.0, pedal=0.0, clutch=0, speed=0.0, brake=0, coolant=85.0)
-        # the cut chain: where flames go on to (launch pops / the coil hook) and the chain's pass exit. A file without
-        # the chain gets stand-ins, so the skip pattern is tested on any file
+        # the cut chain's next hop and pass exit (stand-ins in a file without the chain, so any file tests the skips)
         self.next = u32(self.rom, PREV_CHAIN)
         if self.next == 0xFFFFFFFF: self.next = 0xDEA00; self.rom[PREV_CHAIN:PREV_CHAIN + 4] = struct.pack('>I', self.next)
         self.pass_ = u32(self.rom, LP.PASS_LIT)
         if self.pass_ in (0xFFFFFFFF, self.next): self.pass_ = 0xDEA80; self.rom[LP.PASS_LIT:LP.PASS_LIT + 4] = struct.pack('>I', self.pass_)
-        self.ram[LP.DWELL_RAM - 0xFFFF0000:LP.DWELL_RAM - 0xFFFF0000 + 2] = struct.pack('>H', 800)
+        self.DW = LP.dwell_ram(A)
+        self.ram[self.DW - 0xFFFF0000:self.DW - 0xFFFF0000 + 2] = struct.pack('>H', 800)
         # the PIDs: where they go on to (stand-ins in a file without OBD live data)
         for slot, v in ((PREV_SUP, 0xDEB00), (PREV_DATA, 0xDEB80)):
             if u32(self.rom, slot) == 0xFFFFFFFF: self.rom[slot:slot + 4] = struct.pack('>I', v)
@@ -1605,7 +1608,7 @@ class Emu:
         for a, v in ((A['clutch'], clutch), (A['brake'], brake)):
             if v is not None: self.ram[a - 0xFFFF0000] = v
 
-    def dwell(self): return struct.unpack_from('>H', self.ram, LP.DWELL_RAM - 0xFFFF0000)[0]
+    def dwell(self): return struct.unpack_from('>H', self.ram, self.DW - 0xFFFF0000)[0]
     def latch(self, v): self.ram[IG.RAM_LATCH - 0xFFFF0000] = v
 
     def fire(self, cyl=2):
@@ -1674,10 +1677,10 @@ class Emu:
 
     def fuel(self, g=1.0):
         """one pass of the fuel loop's hooked call (literal 0x17C04), the factory leaving g in FFFF745C -> FFFF745C"""
-        self.f(LP.GMUL, g)
-        c = self._run(u32(self.rom, LP.FUEL_LIT), (self.RET,))
+        self.f(LP.gmul(self.A), g)
+        c = self._run(u32(self.rom, LP.fuel(self.A)[0]), (self.RET,))
         assert c.tr <= {0, 1, 15} and c.tf <= {0, 1}, ('fuel loop registers', c.tr, c.tf)
-        return self.rf(LP.GMUL)
+        return self.rf(LP.gmul(self.A))
 
     BUF = 0xFFFFE100
 
@@ -1840,8 +1843,10 @@ def _chain_on(e, on=True):
     """the emulated file with (or without) the per-firing dwell cut and SKIP in its chain: what CHN tests"""
     if on:
         if u32(e.rom, HOOK) == 0xFFFFFFFF: e.rom[HOOK:HOOK + 4] = struct.pack('>I', 0xDEA40)
-        e.rom[CC_LIT:CC_LIT + 4] = struct.pack('>I', CC_ADAPT)
-    else: e.rom[CC_LIT:CC_LIT + 4] = struct.pack('>I', CC.SCHED)
+    (cl, sc), ad = CC.sched(e.A), CC.labels(e.A)['ADAPT']
+    if on:
+        e.rom[cl:cl + 4] = struct.pack('>I', ad)
+    else: e.rom[cl:cl + 4] = struct.pack('>I', sc)
 
 
 def _selftest_live(rom, A, check):
@@ -2000,7 +2005,7 @@ def _selftest_show(rom, A, check):
     def fresh(**tables):
         e = ShowEmu(rom, A)
         for k, v in {**DEFAULTS, 'DECAT': 1.0, 'SHEN': 1.0, **tables}.items(): e.table(k, v)
-        e.run(0.6, every=None, rpm=900.0, pedal=0.0, clutch=1, speed=0.0, brake=1, coolant=85.0)   # (the clutch down 0.5 s)
+        e.run(0.6, every=None, rpm=900.0, pedal=0.0, clutch=1, speed=0.0, brake=1, coolant=85.0)
         return e
     def going(**tables):
         """a show running for 1 s at 1500 rpm, the driver's foot resting at 1 % on the pedal"""
@@ -2021,8 +2026,8 @@ def _selftest_show(rom, A, check):
     e = fresh(); r = e.run(12.0, dt=0.02, rpm=3000.0)
     on = [t for t, s, *_ in r if s == 2]; held = [t for t, s, h, _ in r if h == 4]
     check('show: bursts 1.5 s on, 3 s off: 4 s of flames in 10 s', abs(len(on) * 0.02 - 4.0) <= 0.05, f'{len(on) * 0.02:.2f}')
-    edges = [round(t, 2) for (t, s, *_), (_, s0, *_) in zip(r[1:], r) if s != s0]   # (the first: the burst starting, the call
-    check('  burst at 0, rest at 1.5, burst at 4.5, rest at 6, burst at 9, off at 10',   # after the shift controller took it)
+    edges = [round(t, 2) for (t, s, *_), (_, s0, *_) in zip(r[1:], r) if s != s0]
+    check('  burst at 0, rest at 1.5, burst at 4.5, rest at 6, burst at 9, off at 10',
           len(edges) == 6 and edges[0] <= 0.05 and all(abs(a - edges[0] - b) <= 0.05 for a, b in zip(edges[1:], (1.5, 4.5, 6.0, 9.0, 10.0))),
           str(edges))
     check('  the revs held the whole 10 s, then let go', abs(max(held, default=0) - 10.0) <= 0.05 and abs(len(held) * 0.02 - 10.0) <= 0.05
@@ -2071,7 +2076,7 @@ def _selftest_show(rom, A, check):
     e = going(); e.request(bytes([1, 0x7A])); e.clock(0.03); e.request(bytes([1, 0x7C]))
     check('  7A, then 7C 30 ms later: held (one request\'s PIDs come microseconds apart)', e.b(0x2C) == 1)
     e = fresh(); r = []
-    for i in range(30):                                         # 3 s of a logger polling 7A then 7C, one request each
+    for i in range(30):
         e.request(bytes([1, 0x7A])); e.tick(0.06, rpm=900.0); r.append((e.state, e.sh.state))
         e.request(bytes([1, 0x7C])); e.tick(0.04, rpm=900.0); r.append((e.state, e.sh.state))
     check('show: a logger polling 7A then 7C (separate requests), no button: never a show', all(x == (0, 0) for x in r)
@@ -2090,7 +2095,7 @@ def _selftest_show(rom, A, check):
     r = e.run(0.06, rpm=900.0); check('    then the show', r[-1][2] == 4)
     e = fresh(); e.ram[SH.S + SH.O['el'] - 0xFFFF0000:SH.S + SH.O['el'] - 0xFFFF0000 + 4] = struct.pack('>f', float('nan'))
     r = e.run(0.3, rpm=900.0); check('  clutch time not a number: no show', all(s == 0 and h == 0 for _, s, h, _ in r))
-    # ---- the revs pulled down after reaching Show RPM (a clutch that bites while its switch reads down): over
+    # ---- the revs pulled down after reaching Show RPM (clutch bites while its switch reads down): over
     e = fresh(); e.run(0.3, rpm=3000.0)
     ok = e.sh.state == 4 and e.state in (2, 3) and e.sh.ram[SH.S + 2 - 0xFFFF0000] & 16
     e.tick(DT, rpm=2700.0); check('show at 3000: revs 2700 (300 under): goes on', ok and e.sh.state == 4, f'{ok} {e.sh.state}')
@@ -2114,7 +2119,7 @@ def _selftest_show(rom, A, check):
     e = fresh(SBURST=9.0); r = e.run(5.0, dt=0.02, rpm=3000.0); on = [t for t, s, *_ in r if s == 2]
     check('Show burst table 9: 3 s', abs(max(on, default=0) - 3.0) <= 0.05, f'{max(on, default=0)}')
     e = fresh(SREST=0.0, SBURST=0.5); r = e.run(5.0, dt=0.02, rpm=3000.0)
-    edges = [round(t, 2) for (t, s, *_), (_, s0, *_) in zip(r[1:], r) if s != s0][1:]     # (after the start)
+    edges = [round(t, 2) for (t, s, *_), (_, s0, *_) in zip(r[1:], r) if s != s0][1:]
     check('Show rest table 0: 2 s', len(edges) >= 2 and abs(edges[1] - edges[0] - 2.0) <= 0.05, str(edges))
     e = fresh(STIME=60.0); r = e.run(22.0, dt=0.02, rpm=3000.0); held = [t for t, s, h, _ in r if h == 4]
     check('Show time table 60: 20 s', abs(max(held, default=0) - 20.0) <= 0.05, f'{max(held, default=0)}')
@@ -2183,7 +2188,7 @@ def _selftest_show(rom, A, check):
     e.ram[S - 0xFFFF0000] = 0; check('  memory lost: unchanged', near(e.fuel(1.0), 1.0))
     e = going(); check('blue burst: FFFF745C unchanged', e.state == 2 and near(e.fuel(1.0), 1.0))
     if e.lp_fuel:
-        e = going(STYLE=1.0); e.ram[LP.S + 5 - 0xFFFF0000] = 1; e.inputs(rpm=3000.0)     # (theirs: above 1500 rpm)
+        e = going(STYLE=1.0); e.ram[LP.S + 5 - 0xFFFF0000] = 1; e.inputs(rpm=3000.0)
         x = 1 + f32(e.rom, LP.TBL['FUEL']) / 100
         check('behind launch pops\' extra fuel: both', near(e.fuel(1.0), x / 0.80, 1e-3), f'{e.fuel(1.0)} {x}')
     # ---- PIDs
@@ -2408,7 +2413,7 @@ def selftest(rom, A):
               u32(plain, sl) == A['spark2_term'] and bytes(c[site:site + 8]) == OV.spark2_hook(A))
         hooked = set(range(dl, dl + 4)) | set(range(sl, sl + 4)) | set(range(site, site + 8))
         if hook:
-            at = CC.ORG + CC._LIT['chain'] if chained and hook == LP.RI.coil_addrs(A)[1] else hook
+            at = CC.org(A) + CC._LIT['chain'] if chained and hook == LP.RI.coil_addrs(A)[1] else hook
             check('cut chain hooked in front of what was there, the old one kept', u32(c, at) == L['SKIP'] and
                   u32(c, HOOK) == hook and u32(c, PREV_CHAIN) == u32(u, hook) and u32(u, hook) in (
                       LP.RI.COIL, LP.assemble(A)[1]['POP'] if LP.installed(u, A) else LP.RI.COIL),
@@ -2424,9 +2429,10 @@ def selftest(rom, A):
         else:
             check('no OBD live data: the PID slots stay empty', u32(c, PREV_SUP) == u32(c, PREV_DATA) == 0xFFFFFFFF)
         lpf = LP.assemble(A)[1]['FUEL'] if LP.installed(plain, A) else None
-        check('fuel loop hooked behind what was there (launch pops\' extra fuel or the factory)', u32(c, LP.FUEL_LIT) == L['FUEL2']
-              and u32(c, PREV_FUEL) == u32(plain, LP.FUEL_LIT) in (LP.FUEL_FN, lpf), f'{u32(c, PREV_FUEL):X}')
-        hooked |= set(range(LP.FUEL_LIT, LP.FUEL_LIT + 4))
+        fl_, ff_ = LP.fuel(A)
+        check('fuel loop hooked behind what was there (launch pops\' extra fuel or the factory)', u32(c, fl_) == L['FUEL2']
+              and u32(c, PREV_FUEL) == u32(plain, fl_) in (ff_, lpf), f'{u32(c, PREV_FUEL):X}')
+        hooked |= set(range(fl_, fl_ + 4))
         check('only its own area and the hooks changed', all(c[i] == plain[i] for i in range(len(c))
                                                               if not AREA <= i < AREA_END and i not in hooked))
         check('not taken for the overrun crackle', not overrun_in(c, A))
@@ -2581,8 +2587,8 @@ def attach_core():
         want = st['want'] if st['want'] is not None else (had if had else False)
         pre = []
         if want is not False and not supported(A):
-            pre.append('flames not added: LFJ1EE only'); want = False
-        if want is not False and ov is not None: raise ValueError(BOTH)
+            pre.append('flames not added: not ported to this calibration'); want = False
+        if want is not False and ov is not None and getattr(core, 'OV_ON', True): raise ValueError(BOTH)   # (crackle withdrawn: never)
         remove(rom, A)
         notes = pre + _patch(rom, A, *a, **kw)                  # (flames wanted: overrun is None, a crackle stays as it is)
         if want is not False:
@@ -2790,7 +2796,7 @@ class FlameCard:
         T = self.live.T
         self.text.config(text=status_text(s, self.err, self.holding) if on else 'Not connected',
                          foreground=T.ERR if on and (self.err or (s or {}).get('locked')) else T.TEXT2)
-        have = bool(s) and s.get('orange') is not None              # (7D answers)
+        have = bool(s) and s.get('orange') is not None
         lit = {'blue': have and not s['orange'], 'orange': have and s['orange'], 'lift on': have and s['lift'],
                'lift off': have and not s['lift'], 'file': have and s['live_style'] is None and s['live_lift'] is None}
         for k, b in self.sw.items():
@@ -2831,7 +2837,8 @@ def attach(app):
     app.fl_vars = {k: tk.StringVar(value=_fmt(k, DEFAULTS[k])) for k in entries}
     sec = app.make_section('flames', 'Exhaust flames - only for a car with no catalytic converter (full decat)', app.fl_on,
                            check_text='On')
-    sec.pack_configure(after=app.sections['overrun'])
+    ov = app.sections['overrun']
+    sec.pack_configure(after=ov if ov.winfo_manager() else app.sections['revmatch'])   # after the overrun crackle, or rev-match while that is hidden
     fr = sec.content
     app.fl_decat_chk = ttk.Checkbutton(fr, text=NAMES['DECAT'], variable=app.fl_decat)
     app.fl_decat_chk.grid(row=0, column=0, columnspan=3, sticky='w', padx=4, pady=(2, 4))

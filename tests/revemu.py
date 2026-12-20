@@ -22,7 +22,7 @@ def tables(en=1.0, maxpct=30.0, pmax=3.0, vmin=15.0, brk=None, maxt=270, gain=0.
     rom[0xFE378:0xFE37A] = struct.pack('>H', cdly)
     rom[0xFE310:0xFE314] = struct.pack('>I', A['brake'] if brk is None else brk); rom[0xFE316:0xFE318] = struct.pack('>H', maxt)
     # gearing tables (0xFD000): final drive, ratios 1st-6th, RPM per km/h at 1:1. Final drive 1 and constant 1 make each
-    # ratio the gear's RPM per km/h, so K below reads as before
+    # ratio the gear's RPM per km/h
     rom[0xFD000:0xFD004] = f2b(fd); rom[0xFD01C:0xFD020] = f2b(kc)
     for i, k in enumerate(K): rom[0xFD004 + 4 * i:0xFD008 + 4 * i] = f2b(k)
 def inputs(clutch, brake, pedal, rpm, vss, cruise=0):
@@ -266,7 +266,7 @@ check('anti-stall sim: bogging pull-away lifted by > 250 rpm and kept above 650,
       (lo1 - lo0) > 250 and lo1 > 650 and not st1 and max(p for _, _, p in h1) <= 10.0)
 
 # ---------------- on/off switch (clutch down + 3 brake taps while stopped) ----------------
-SW = lambda: struct.unpack('>H', R(0xFFFFAC5C, 2))[0]          # switch block moved to AC5C (AC50-57 is TC's PID RAM)
+SW = lambda: struct.unpack('>H', R(0xFFFFAC5C, 2))[0]          # switch block at AC5C (AC50-57 is TC's PID RAM)
 FBT = lambda: struct.unpack('>H', R(0xFFFFAC62, 2))[0]         # confirmation time left (RAM_SW + 6)
 def sw_reset(word=0): S(0xFFFFAC5C, struct.pack('>H', word)); S(0xFFFFAC5E, bytes(6))
 def taps(n, rpm=850.0, vss=0.0, gap=10):

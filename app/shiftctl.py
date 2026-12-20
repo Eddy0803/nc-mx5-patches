@@ -1,4 +1,4 @@
-"""Shift controller (LFJ1EE): one engine speed controller for the upshift hold, the downshift blip and the anti-stall. It
+"""Shift controller (LFJ1EE, and every calibration ported for the Ford-derived extras; the addresses below are LFJ1EE's): one engine speed controller for the upshift hold, the downshift blip and the anti-stall. It
 replaces rev-match's own three. Not yet tested on a car.
 
 Recent factory ECUs (Ford's, for one) do all of these with one kind of engine speed controller. Deciders only hand it a
@@ -66,8 +66,8 @@ NAMES_T = ('OFSU', 'OFSD', 'STRU', 'STRD', 'LEADU', 'LEADD', 'STOP', 'TU', 'TD',
            'ASR', 'ASU', 'ASM', 'BITE')
 TBL = {k: TB + 4 * i for i, k in enumerate(NAMES_T)}
 AX_AT, GN_AT = TB + 0x60, TB + 0x78         # 6 + 6 x f32
-CODE = AREA + 0xD0                       # (the gain tables end at +0xD0)
-# A, K, TZ, L0, CA: engine model fitted to a log of an LFJ1EE car (rpm/s per unit of load; load per % throttle at 1000 rpm; ...)
+CODE = AREA + 0xD0
+# A, K, TZ, L0, CA: engine model fitted to an LFJ1EE log (rpm/s per unit of load; load per % throttle at 1000 rpm; ...)
 DEFAULTS = {'OFSU': 0.0, 'OFSD': 0.0, 'STRU': 2.0, 'STRD': 2.5, 'LEADU': 0.15, 'LEADD': 0.05, 'STOP': 0.15, 'TU': 2.5, 'TD': 1.5,
             'A': 9570.0, 'K': 0.0525, 'TZ': 8.85, 'L0': 0.025, 'CA': 0.225, 'IDLE': 12.3, 'KP': 0.797, 'ASR': 900.0, 'ASU': 150.0, 'ASM': 10.0, 'BITE': 400.0,
             'FTEN': 0.0, 'FTPED': 60.0, 'FTMRG': 150.0, 'FTLEAD': 0.15, 'FTVMIN': 20.0, 'FTMAX': 1.0, 'FTCL': 0.0}
@@ -122,25 +122,22 @@ f32 = lambda b, a: struct.unpack_from('>f', b, a)[0]
 
 
 def supported(A):
-    return FX.supported(A) and A.get('dfco_mult') == DFCO and not A.get('pedal_copy2')
+    return FX.supported(A) and bool(A.get('dfco_mult')) and not A.get('pedal_copy2')
+
+
+def ram(A=None):
+    """-> (engine load, target idle RPM, DFCO fuel multiplier) for a calibration (LFJ1EE: LOAD, IDLT, DFCO)"""
+    A = A or AD.LFJ1EE
+    return A.get('eng_load') or LOAD, A.get('idle_target') or IDLT, A.get('dfco_mult') or DFCO
 
 
 # ---------------------------------------------------------------- ECU code
 def _src():
-    n = [0]
     k = LP._k                                                              # load a float from an address symbol (r1)
     ld = lambda name, fr: f'    mov #{O[name]},r0\n    fmov.s @(r0,r7),{fr}\n'
     st = lambda name, fr: f'    mov #{O[name]},r0\n    fmov.s {fr},@(r0,r7)\n'
-    def go(cond, to):                                                      # any distance
-        n[0] += 1
-        return f'    {"bf" if cond else "bt"} x{n[0]}\n    bra {to}\n    nop\nx{n[0]}:\n'
-    def least(fr, c, tmp='fr0'):                                           # fr = max(fr, c); NaN -> c
-        n[0] += 1
-        return f'{k(c, tmp)}    fcmp/gt {tmp},{fr}\n    bt y{n[0]}\n    fmov {tmp},{fr}\ny{n[0]}:\n'
-    def most(fr, c, tmp='fr0'):                                            # fr = min(fr, c); NaN -> c
-        n[0] += 1
-        return f'{k(c, tmp)}    fcmp/gt {fr},{tmp}\n    bt y{n[0]}\n    fmov {tmp},{fr}\ny{n[0]}:\n'
-    def on(tbl, no):                                                       # table > 0, else go to `no`
+    go, least, most = LP._snips()                                          # branch any distance; clamp to a constant
+    def on(tbl, no):
         return f'{k(tbl, "fr0")}    fldi0 fr1\n    fcmp/gt fr1,fr0\n{go(0, no)}'
     return f'''
 ; =============== SHIFT: rev-match's way out. fr3 = outgoing pedal, fr4 = rpm, fr5 = speed, fr8 = rpm per km/h at 1:1.
@@ -1198,11 +1195,8 @@ def _src_ft():
     as soon as anything else no longer holds (clutch up, pedal lifted, brake). Once per clutch press. The throttle
     cross-check is relaxed (as for a blip) while it is shut and FT_HOLD s after. The ignition cut keeps reading the real
     pedal, so the flat shift cut goes on. Off unless FTEN > 0."""
-    n = [0]
     k = LP._k
-    def go(cond, to):
-        n[0] += 1
-        return f'    {"bf" if cond else "bt"} z{n[0]}\n    bra {to}\n    nop\nz{n[0]}:\n'
+    go = LP._snips('z')[0]
     ld = lambda name, fr: f'    mov #{O[name]},r0\n    fmov.s @(r0,r7),{fr}\n'
     return f'''
 ; =============== FT: from the shift controller's way out. fr3 = outgoing pedal. Uses r0-r2, r5, r7, fr0-fr2, fr4-fr11
@@ -1368,15 +1362,26 @@ _CACHE = {}
 
 
 def assemble(A=None):
+    return _build(A)[:2]
+
+
+def ft_code(A=None):
+    """the flat-foot shift code for this calibration (assembled with the rest)"""
+    return _build(A)[2]
+
+
+def _build(A=None):
     A = A or AD.LFJ1EE
-    if 'c' in _CACHE: return _CACHE['c']
     R = RV.TBL
-    sym = dict(S=S, TCNT0=TCNT0, PEDAL=A['pedal_in'], IDLT=IDLT, LOAD=LOAD, DFCO=DFCO, CLUTCH=A['clutch'], OLD_CS=OLD_CS, ZERO=ZERO,
+    load, idlt, dfco = ram(A)
+    sym = dict(S=S, TCNT0=TCNT0, PEDAL=A['pedal_in'], IDLT=idlt, LOAD=load, DFCO=dfco, CLUTCH=A['clutch'], OLD_CS=OLD_CS, ZERO=ZERO,
                AS_ON=AS_ON, T_BRK=R['BRK'], T_PMAX=R['PMAX'], T_VMIN=R['VMIN'], T_CDLY=R['CDLY'], T_MINDEC=R['MINDEC'], T_UPEN=R['UPEN'],
                T_EN=R['EN'], T_MAXRPM=R['MAXRPM'], T_MAXPCT=R['MAXPCT'], T_GR=RV.GTBL['GR'], DECEL=RV.RAM_DECEL, SPEED=A['speed'], T_ASEN=R['ASEN'], T_ASVMAX=R['ASVMAX'],
                GEAR=RV.RAM_STATE + 3, FLAG=RV.RAM_FLAG, SW=RV.RAM_SW, SW_ON=RV.SW_ON, AX_AT=AX_AT, GN_AT=GN_AT,
                PREV_SUP=PREV_SUP, PREV_DATA=PREV_DATA, FL_VER=FL_VER, FL_VERSION=FL_VERSION, FL_REQ=FL_REQ,
                FL_STAMP=FL_STAMP, FL_FRESH=FL_FRESH, **{'T_' + k: a for k, a in TBL.items()})
+    key = tuple(sorted(sym.items())) + (A['rpm'],)        # the addresses differ per calibration; RPM: the flat-foot code
+    if key in _CACHE: return _CACHE[key]
     consts = ''.join(f'{k}:\n    .long {u32(struct.pack(">f", v), 0):#x}\n' for k, v in CONSTS.items())
     src = re.sub(r'fcmp/eq\s+fr(\d+),\s*fr(\d+)', lambda m: f'.word {0xF004 | int(m[2]) << 8 | int(m[1]) << 4:#x}', _src())
     fsym = dict(sym, T_FD=RV.GTBL['FD'], T_KC=RV.GTBL['KC'], RPM=A['rpm'])
@@ -1386,9 +1391,9 @@ def assemble(A=None):
     sym['FT_ENTRY'] = FL['FT']
     code, L = sh2text.assemble(LP._fpu(src) + '\n' + consts, CODE, sym)
     assert CODE + len(code) <= AREA_END, f'shift controller code ends 0x{CODE + len(code):05X}'
-    L = dict(L, **{'FT_' + k: v for k, v in FL.items()}); _CACHE['ft'] = fcode
-    _CACHE['c'] = (code, L)
-    return code, L
+    L = dict(L, **{'FT_' + k: v for k, v in FL.items()})
+    _CACHE[key] = (code, L, fcode)
+    return _CACHE[key]
 
 
 # ---------------------------------------------------------------- install / remove
@@ -1417,7 +1422,7 @@ def _lit(rom, value):
 
 
 def install(rom, A, vals=None):
-    assert supported(A), 'shift controller: LFJ1EE only'
+    assert supported(A), 'shift controller: not ported to this calibration'
     keep = read_tables(rom) if installed(rom, A) else dict(DEFAULTS)
     remove(rom, A)
     keep.update(vals or {})
@@ -1434,7 +1439,7 @@ def install(rom, A, vals=None):
         lo, hi = LIMITS[k]; rom[a:a + 4] = struct.pack('>f', max(lo, min(hi, float(keep[k]))))
     rom[AX_AT:AX_AT + 24] = struct.pack('>6f', *AX); rom[GN_AT:GN_AT + 24] = struct.pack('>6f', *GN)
     rom[CODE:CODE + len(code)] = code
-    fcode = _CACHE['ft']
+    fcode = ft_code(A)
     rom[FT_AREA:FT_AREA + 4] = struct.pack('>I', FT_VERSION)
     rom[FT_CODE:FT_CODE + len(fcode)] = fcode
     rom[cs:cs + 4] = struct.pack('>I', L['SHIFT'])
@@ -1473,13 +1478,19 @@ class Emu:
                 try: super().setf(n, v)
                 except OverflowError: super().setf(n, float('inf') if v > 0 else float('-inf'))
 
-            def step(self, pc, slot=False):
-                op = struct.unpack_from('>H', self.rom, pc)[0]; n, m = (op >> 8) & 15, (op >> 4) & 15
-                if op & 0xF00F == 0x600B: self.setr(n, -self.r[m]); return pc + 2            # neg
-                if op & 0xF00F == 0x600E: self.setr(n, self.sx8(self.r[m] & 0xFF)); return pc + 2   # exts.b
-                if op & 0xF0FF == 0x4029: self.setr(n, self.r[n] >> 16); return pc + 2        # shlr16
-                if op & 0xF0FF == 0x4019: self.setr(n, self.r[n] >> 8); return pc + 2         # shlr8
-                return super().step(pc, slot)
+            def decode(self, op):
+                n, m = (op >> 8) & 15, (op >> 4) & 15
+                if op & 0xF00F == 0x600B:                                                    # neg
+                    def h(c, pc, slot): c.setr(n, -c.r[m]); return pc + 2
+                elif op & 0xF00F == 0x600E:                                                  # exts.b
+                    def h(c, pc, slot): c.setr(n, c.sx8(c.r[m] & 0xFF)); return pc + 2
+                elif op & 0xF0FF == 0x4029:                                                  # shlr16
+                    def h(c, pc, slot): c.setr(n, c.r[n] >> 16); return pc + 2
+                elif op & 0xF0FF == 0x4019:                                                  # shlr8
+                    def h(c, pc, slot): c.setr(n, c.r[n] >> 8); return pc + 2
+                else:
+                    return super().decode(op)
+                return h
         self.X, self.rom, self.A, self.ram = X, bytearray(rom), A, bytearray(0x10000)
         self.L, self.t = assemble(A)[1], 0
         self.f(RV.TBL['EN'], 1.0); self.f(RV.TBL['UPEN'], 1.0)
@@ -1502,7 +1513,8 @@ class Emu:
 
     def inputs(self, **kw):
         A = self.A
-        for k, a in (('rpm', A['rpm']), ('speed', A['speed']), ('pedal', A['pedal_in']), ('load', LOAD), ('fuel', DFCO)):
+        load, _, dfco = ram(A)
+        for k, a in (('rpm', A['rpm']), ('speed', A['speed']), ('pedal', A['pedal_in']), ('load', load), ('fuel', dfco)):
             if kw.get(k) is not None: self.f(a, kw[k])
         for k in ('clutch', 'brake'):
             if kw.get(k) is not None: self.ram[A[k] - 0xFFFF0000] = kw[k]
@@ -1611,12 +1623,13 @@ def pull_away(e, bite=70.0, over=0.7, pedal=0.0, brake=0, idle=1000.0, secs=4.0,
                 if cap > 0 and abs(R - v * g1) < 5: lock = True
             t += q
         out.append((t - 1.0, R, v, u, e.state or 3 * e.stalling))
-        if R < 250: break                                                   # stalled
+        if R < 250: break
     return out
 
 
 def selftest(rom, A, full=False):
     """-> ('ALL PASS', []) or ('SOME FAILED', [lines]). Run before every save; full = every shift and engine (tests)."""
+    IDLT = ram(A)[1]
     fails = []
     def check(what, ok, info=''):
         if not ok: fails.append(f'FAIL  {what} {info}')
@@ -1632,7 +1645,10 @@ def selftest(rom, A, full=False):
             return e
         e0 = fresh()
         k = [f32(e0.rom, RV.GTBL['GR'] + 4 * i) * f32(e0.rom, RV.GTBL['FD']) * f32(e0.rom, RV.GTBL['KC']) for i in range(6)]
-        cur = [e0]                                                           # the emulated ECU the helpers below drive
+        top = max(i + 1 for i in range(6) if k[i] > 1.0)                  # 5 or 6 (the file's gearbox)
+        ref = AD.LFJ1EE['gears']                                             # the shifts below are LFJ1EE's (5-speed): on another
+        sv = lambda gear, v: v * ref[gear - 1] / k[gear - 1]                 # gearbox at the same engine speeds
+        cur = [e0]
         def up(gear=3, v=70.0, n=40, dec=0.0, **kw):                         # driving in that gear, clutch up
             for i in range(n):
                 s = v + dec * (n - i) * 0.0055
@@ -1663,7 +1679,7 @@ def selftest(rom, A, full=False):
         up(v=70.0, dec=20.0, gear=3, n=80); dn(40, v=70.0, dec=20.0); s1 = e.state; dn(8, v=65.0, dec=20.0, brake=1)
         check('a hold that meets the brake can become a blip', s1 == 1 and e.state == 2, f'{s1} {e.state}')
         blip(gear=2, v=40.0); check('2nd gear: no blip to 1st', e.state == 0)
-        up(gear=5, v=100.0); dn(60, v=100.0); check('5th gear: no hold (no 6th)', e.state == 0)
+        up(gear=top, v=100.0); dn(60, v=100.0); check(f'top gear ({top}th): no hold', e.state == 0)
         blip(v=12.0, gear=3); check('below MinSpeed: nothing', e.state == 0)
         e.switch(False); blip(); check('autoblip switched off: no blip', e.state == 0); up(); dn(45); check('  the hold still works', e.state == 1)
         e.switch(True); blip(); e.switch(False); dn(1, brake=1); check('switched off during a blip: over', e.state == 0); e.switch(True)
@@ -1708,8 +1724,8 @@ def selftest(rom, A, full=False):
             e = cur[0] = fresh(); e.f(RV.TBL['ASEN'], 1.0); idle(1500, rpm=780.0)
             check('  an idle of 780: learned, left alone', max(idle(300, rpm=770.0)) == 0.0, f'{e.rf(S + O["idl"]):.0f}')
         e = cur[0] = fresh(); e.f(RV.TBL['ASEN'], 1.0); idle(300); e.f(RV.TBL['ASEN'], 0.0); check('  box off: nothing', max(idle(60, rpm=600.0)) == 0.0)
-        # the car's loop (19 Dec logs): a bite felt standing in neutral, the flare it gives, and the revs falling back with the
-        # throttle shut look like a bite again; the flare's top was learned as the idle, so the target climbed every time
+        # a bite felt standing in neutral, its flare, and the revs falling back with the throttle shut look like a bite
+        # again; the flare's top was learned as the idle, so the target climbed every time
         e = cur[0] = fresh(); e.f(RV.TBL['ASEN'], 1.0); e.f(IDLT, 1000.0)
         def ramp(secs, r0, r1, load, clutch=1):
             n = max(1, round(secs / 0.0055))
@@ -1739,7 +1755,8 @@ def selftest(rom, A, full=False):
         def slow(**kw):
             x = fresh(); x.f(RV.TBL['ASEN'], 1.0); return [y for y in pull_away(x, bite=50.0, over=2.0, noise=3.0, secs=3.2, **kw) if y[0] > 0]
         o = slow(); mid = [y[1] for y in o if 1.0 < y[0] < 2.0 and y[2] < 8]
-        check('pulling away on the clutch alone: the revs go up and stay up while it pulls', min(mid) > 1040 and max(mid) < 1250 and o[-1][2] > 8,
+        check('pulling away on the clutch alone: the revs go up and stay up while it pulls', min(mid) > 1040 and max(mid) < 1250
+              and o[-1][2] > 8 * ref[0] / k[0],
               f'{min(mid):.0f}..{max(mid):.0f}, {o[-1][2]:.1f} km/h')
         o = slow(brake=8.0); check('  with the brake on they do not', max(y[1] for y in o if y[0] < 2.0) < 1040, f'{max(y[1] for y in o if y[0] < 2.0):.0f}')
         # ---- flat-foot upshift: the throttle shut while the revs fall to the next gear, open again before it
@@ -1780,14 +1797,14 @@ def selftest(rom, A, full=False):
         for n_, var in enumerate(wide if full else wide[:3]):
             for gear, v in ((2, 50.0), (2, 80.0), (3, 70.0), (4, 80.0))[0 if full else n_:4 if full else n_ + 1]:
                 for j in (False, True) if full else (n_ == 0,):
-                    o = drive(fresh(), gear, v, 2.0, False, var=var, jitter=j)
+                    o = drive(fresh(), gear, sv(gear, v), 2.0, False, var=var, jitter=j)
                     i = next((n for n, x in enumerate(o) if x[1] < 60), None); err = [x[1] for x in o[i:]] if i is not None else [999]
                     late = [x[1] for x in o if x[0] > 1.2]
                     check(f'hold {gear}>{gear + 1} at {v:g}, engine {var}, uneven calls {j}', min(err) > -190 and max(err) < 130 and
                           max(late) - min(late) < 110, f'{min(err):.0f}..{max(err):.0f}')
             for gear, v in ((3, 50.0), (4, 70.0), (5, 90.0))[0 if full else n_:3 if full else n_ + 1]:
                 for j in (False, True) if full else (n_ == 0,):
-                    o = drive(fresh(), gear, v, 18.0, True, var=var, jitter=j)
+                    o = drive(fresh(), gear, sv(gear, v), 18.0, True, var=var, jitter=j)
                     i = next((n for n, x in enumerate(o) if x[1] > -150), len(o) - 1); err = [x[1] for x in o[i:] if x[3] == 2] or [999]
                     check(f'blip {gear}>{gear - 1} at {v:g}, engine {var}, uneven calls {j}', o[i][0] < 0.9 and max(err) < 240 and min(err) > -230,
                           f'{o[i][0]:.2f} s, {min(err):.0f}..{max(err):.0f}')
@@ -1836,7 +1853,7 @@ SCALINGS = ''.join(f'<scaling name="shc_{k.lower()}" units="{u}" toexpr="x" frex
                    f'min="{LIMITS[k][0]:g}" max="{LIMITS[k][1]:g}" inc="{i:g}" storagetype="float" endian="big"/>\n' for k, (u, i) in _UNIT.items())
 TABLES = ''.join(f'<table level="4" type="1D" category="{CAT}" swapxy="true" name="Shift Controller - {n} (custom patch)" '
                  f'address="{TBL[k]:x}" elements="1" scaling="shc_{k.lower()}"/>\n' for k, n in _FULL.items())
-REPLACED = ('GAIN', 'DGAIN', 'OFS', 'UPOFS', 'MAXT', 'ASRPM', 'ASGAIN', 'ASMAX', 'TGEN', 'TFON', 'TFOFF', 'TWIN', 'TFBT')   # not shown: unused now
+REPLACED = ('GAIN', 'DGAIN', 'OFS', 'UPOFS', 'MAXT', 'ASRPM', 'ASGAIN', 'ASMAX', 'TGEN', 'TFON', 'TFOFF', 'TWIN', 'TFBT')
 _CORE_ST = None
 _HAVE = {'on': False}
 
@@ -1856,12 +1873,15 @@ def attach_core():
     def patch(rom, A, *a, **kw):
         had = read_tables(rom) if installed(rom, A) else None
         remove(rom, A)
-        st['had'] = had                     # add-ons inside (flames' show mode) ask what will be in the file
+        st['had'] = had
         try:
             notes = _patch(rom, A, *a, **kw)
         finally:
             st.pop('had', None)
         want = st['want'] if st['want'] is not None else (had if had else False)
+        if want is False and not core.REV_ALONE and revmatch_in(rom, A) and supported(A):
+            want = dict(DEFAULTS)
+            notes.append('shift controller added: rev-match\'s own blip, hold and anti-stall are withdrawn')
         if want is not False and not revmatch_in(rom, A): want = False
         if want is not False:
             try:

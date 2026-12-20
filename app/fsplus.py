@@ -1,4 +1,4 @@
-"""Flat-shift extras for LFJ1EE, on top of the ignition cut. Not yet tested on a car.
+"""Flat-shift extras (LFJ1EE, and every calibration ported for the Ford-derived extras), on top of the ignition cut. Not yet tested on a car.
 
 1) DSG brap: the first N firings after a flat shift starts (clutch in, moving, full pedal) fire normally (no cut) with
    heavy extra spark retard, so they burn late in the exhaust: one fat "brap" per clutch press, like a DSG upshift.
@@ -12,14 +12,9 @@
    gear, +-8%; below 5 km/h: none) and latched when the flat shift starts. No gear, top gear, no gearing table, or the
    clutch already in for more than CLUTCH_FRESH firings (the gear may have changed) -> the Flat Shift RPM table.
 
-3) Launch crackle (anti-lag style sound): while launch control is holding (clutch in, standing still, pedal at or above
-   the flat-shift pedal %, Launch RPM set) and RPM is within the window below Launch RPM, every Nth firing is skipped
-   (the coil isn't charged) and every firing gets extra retard. The skipped cylinder's fuel goes into the hot exhaust
-   and pops there; the late, retarded burns keep the exhaust hot. The launch cut stays above it as the ceiling.
-   Safety: it stops after Max firings (until the clutch is released), extra retard is capped at 30 deg, and with the
-   pedal below the flat-shift pedal % or once moving it is off. Hard on the catalytic converter: keep holds short.
+(A third part, the launch crackle, is withdrawn: launch pops, lcpop.py, took its place. A save takes it out of a file.)
 
-Needs: LFJ1EE, the ignition cut, and the cut method "Per-firing dwell" (cutchain.py), which runs this chain once per firing.
+Needs: a calibration ported for the Ford-derived extras (tools/port.py), the ignition cut, and the cut method "Per-firing dwell" (cutchain.py), which runs this chain once per firing.
 
 How it hooks in (all reversible, restored on removal):
   - coil literal 0x1A7C0 (-> 0xFF400, the coil hook) now -> BRAPCOIL: every firing it updates the state below, then
@@ -31,19 +26,16 @@ How it hooks in (all reversible, restored on removal):
   - spark literal (-> RETARD 0xFE0AE, or TC's timing hook 0xFEA00) -> BRAPRET: calls what was there, then adds the
     extra brap retard while the brap is running. Total retard is at most 15 (ignition cut) + 30 (brap) = 45 deg.
 
-Flash 0xFD400-0xFD7FF (tables 0xFD400, previous spark target 0xFD43C, code 0xFD440). RAM FFFFAC90-AC99 and
-FFFFACC4-ACC7 (launch crackle: u8 active, u8 pattern counter, u16 firings), unused by stock, romdrop and the other
-patches (ACCC is referenced by factory code, so the crackle stops at ACC7).
+Flash 0xFD400-0xFD7FF (tables 0xFD400, previous spark target 0xFD43C, code 0xFD440, its literal pool 0xFD6E0).
+RAM FFFFAC90-AC99, unused by stock, romdrop and the other patches.
 """
-import os, struct, importlib.util
+import os, struct
 
 import core as _core
 REPO = _core.BASE           # the repo, or the unpacked exe (scripts/ and tests/ are bundled there)
 
 
-def _load(rel, name):
-    s = importlib.util.spec_from_file_location(name, os.path.join(REPO, rel))
-    m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+_load = _core._load          # scripts/, tools/ and tests/ modules by file: one shared copy of each
 
 
 SA = _load('scripts/sh_asm.py', 'sh_asm')
@@ -55,32 +47,26 @@ LY = _load('scripts/layout.py', 'layout')
 
 AREA, AREA_END = 0xFD400, 0xFD800
 TBL = {'BEN': 0xFD400, 'BLEN': 0xFD404, 'BRET': 0xFD408, 'SMEN': 0xFD40C, 'SMOFS': 0xFD410, 'SMMIN': 0xFD414,
-       'BMIN': 0xFD418, 'LCEN': 0xFD41C, 'LCRET': 0xFD420, 'LCWIN': 0xFD424, 'LCMAX': 0xFD428, 'LCN': 0xFD42A}
-U16, U8 = ('LCMAX',), ('LCN',)       # the rest are f32
+       'BMIN': 0xFD418}             # all f32
+OLD_LC = (0xFD41C, 0xFD42C)         # the withdrawn launch crackle's settings (Enable first): erased at a save
 PREV_SLOT = 0xFD43C
 CODE = 0xFD440
-DEFAULTS = {'BEN': 0.0, 'BLEN': 20.0, 'BRET': 25.0, 'SMEN': 0.0, 'SMOFS': 100.0, 'SMMIN': 2500.0, 'BMIN': 3000.0,
-            'LCEN': 0.0, 'LCRET': 20.0, 'LCWIN': 300.0, 'LCMAX': 600, 'LCN': 3}
+POOL = 0xFD6E0                      # pinned: other patches point at literals in this pool (cut chain FACT_LITS, launch pops, flames' hook)
+DEFAULTS = {'BEN': 0.0, 'BLEN': 20.0, 'BRET': 25.0, 'SMEN': 0.0, 'SMOFS': 100.0, 'SMMIN': 2500.0, 'BMIN': 3000.0}
 LIMITS = {'BEN': (0.0, 1.0), 'BLEN': (4.0, 40.0), 'BRET': (0.0, 30.0), 'SMEN': (0.0, 1.0),
-          'SMOFS': (-500.0, 1000.0), 'SMMIN': (1500.0, 6000.0), 'BMIN': (2000.0, 7000.0),
-          'LCEN': (0.0, 1.0), 'LCRET': (0.0, 30.0), 'LCWIN': (0.0, 1500.0), 'LCMAX': (50, 2000), 'LCN': (2, 9)}
+          'SMOFS': (-500.0, 1000.0), 'SMMIN': (1500.0, 6000.0), 'BMIN': (2000.0, 7000.0)}
 NAMES = {'BLEN': 'Brap length (firings)', 'BRET': 'Brap extra retard (deg)', 'SMOFS': 'Next-gear RPM offset',
-         'SMMIN': 'Smart target never below (rpm)', 'BMIN': 'Brap only above (rpm)',
-         'LCRET': 'Crackle extra retard (deg)', 'LCN': 'Skip 1 firing in every', 'LCWIN': 'Starts this far below Launch RPM',
-         'LCMAX': 'Stops after (firings)'}
+         'SMMIN': 'Smart target never below (rpm)', 'BMIN': 'Brap only above (rpm)'}
 BLEN_CAP, BRET_CAP, TGT_CAP, GEAR_TOL = 40, 30.0, 7500.0, 0.08
 CLUTCH_FRESH = 100        # a flat shift must start within this many firings of the clutch going in (about 0.4 s at
                           # 7000 rpm, 1 s at 3000), else the remembered gear may be stale: table target and no brap
 RAM = 0xFFFFAC90          # +0 f32 FSTGT, +4 u8 gear (clutch up), +5 u8 flat shift last firing, +6 u8 brap firings left,
                           # +7 u8 gear latched when the flat shift started, +8 u8 firings since the clutch went in,
                           # +9 u8 brap armed (set with the clutch up, cleared by the first flat shift of a press)
-RAM_LC = 0xFFFFACC4       # launch crackle: +0 u8 active (read by BRAPRET), +1 u8 pattern counter, +2 u16 firings this hold
 FS_TBL = IG.TBL['FS']
-# Dash buttons (public, once merged): a button mapped to flat shift points the ignition cut's Flat Shift RPM pointer at a
-# RAM copy the dash task keeps (the flashed value, or 0 = off). We read the Flat Shift RPM from wherever that pointer led
-# before we took it over, and put it back the same way, so the dash button still switches flat shift on and off.
-# The ignition cut's Enable works the same way (a button mapped to the ignition cut), so we read Enable through the same
-# pointer the ignition cut uses: switched off from the dash, there is no brap and no smart target either.
+# Dash buttons: one mapped to flat shift points the ignition cut's Flat Shift RPM pointer at a RAM copy the dash task
+# keeps (flashed value, or 0 = off). We read Flat Shift RPM and Enable through the pointers as they were before we
+# took them over, and put them back the same way, so the dash buttons still switch flat shift and the ignition cut.
 EN_TBL = IG.TBL['EN']
 def _dash_mirrors():
     if not os.path.exists(os.path.join(REPO, 'scripts', 'build_dash.py')): return {}
@@ -89,19 +75,17 @@ def _dash_mirrors():
 LA_TBL = IG.TBL['LAUNCH']
 _DM = _dash_mirrors()
 DASH_FS, DASH_EN, DASH_LA = _DM.get(FS_TBL), _DM.get(EN_TBL), _DM.get(LA_TBL)
-LA_SOURCES = tuple(v for v in (LA_TBL, DASH_LA) if v)    # ... and its Launch RPM
 FS_SOURCES = tuple(v for v in (FS_TBL, DASH_FS) if v)    # where the ignition cut may read the Flat Shift RPM from
 EN_SOURCES = tuple(v for v in (EN_TBL, DASH_EN) if v)    # ... and its Enable
 assert not any(a < AREA_END and AREA < e for a, e in LY.FLASH.values()), 'flat-shift extras flash overlaps a public patch'
 assert not any(a < RAM + 10 and RAM < e for a, e in LY.RAM.values()), 'flat-shift extras RAM overlaps a public patch'
-assert not any(a < RAM_LC + 4 and RAM_LC < e for a, e in LY.RAM.values()), 'launch crackle RAM overlaps a public patch'
 
 
 def supported(A):
-    return bool(A) and A.get('cal') == 'LFJ1EE' and IG.coil_available(A)
+    return bool(A) and AD.ford_ok(A) and IG.coil_available(A)       # LFJ1EE and every calibration ported for them
 
 
-def assemble(A, fs_src=FS_TBL, en_src=EN_TBL, la_src=None):
+def assemble(A, fs_src=FS_TBL, en_src=EN_TBL):
     """fs_src / en_src: where the Flat Shift RPM and the ignition cut's Enable are read from (the tables, or the dash
     buttons' RAM copies)"""
     a = SA.Asm(CODE); W = a.w
@@ -199,53 +183,18 @@ def assemble(A, fs_src=FS_TBL, en_src=EN_TBL, la_src=None):
     a.lit('movl', 0, 'P_FACT'); W(0x402B); W(0x0009)
     a.L('ENDBRAP'); W(0xE000); W(0x8066)                                   # brap over, this firing takes the cut path
     a.L('TORI')
-    # ---- launch crackle: holding on launch control, within the window below Launch RPM -> skip 1 firing in N, flag
-    # the extra retard for BRAPRET. Everything else (and the firings it keeps) goes on to the public coil hook, whose
-    # launch cut stays the ceiling. r4 (cylinder) is kept.
-    a.lit('movl', 2, 'P_LC')
-    W(0xF18D)                                                                              # fr1 = 0
-    a.lit('movl', 1, 'P_LCEN'); W(0xF018); W(0xF015); a.br('bf', 'LCOFF')                  # crackle Enable > 0
-    a.lit('movl', 1, 'P_EN'); W(0xF018); W(0xF015); a.br('bf', 'LCOFF')                    # ignition cut Enable > 0
-    a.lit('movl', 1, 'P_LAUNCH'); W(0xF218); W(0xF215); a.br('bf', 'LCOFF')                # Launch RPM > 0 (fr2)
-    a.lit('movl', 1, 'P_CLUTCH'); W(0x6010); W(0x8801); a.br('bf', 'LCUP')                 # clutch pressed, else reset
-    a.lit('movl', 1, 'P_VSS'); W(0xF318); a.lit('movl', 1, 'P_VSPLIT'); W(0xF018)
-    W(0xF035); a.br('bf', 'LCOFF')                                                         # split > speed: standing
-    a.lit('movl', 1, 'P_APP'); W(0xF018); a.lit('movl', 1, 'P_FSAPP'); W(0xF318)
-    W(0xF305); a.br('bt', 'LCOFF')                                                         # pedal below the flat-shift %
-    a.lit('movl', 1, 'P_LCWIN'); W(0xF018); W(0xF201)                                      # fr2 = Launch RPM - window
-    a.lit('movl', 1, 'P_RPM'); W(0xF018); W(0xF025); a.br('bf', 'LCOFF')                   # rpm > that (NaN: no)
-    W(0x8521); W(0x600D)                                                                   # r0 = firings this hold
-    a.lit('movl', 1, 'P_LCMAX'); W(0x6111); W(0x611D)                                      # r1 = Max firings (u16)
-    W(0x3012); a.br('bt', 'LCOFF')                                                         # used up: off till clutch up
-    W(0x7001); W(0x8121)                                                                   # firings + 1
-    W(0xE001); W(0x2200)                                                                   # active (extra retard)
-    a.lit('movl', 1, 'P_LCN'); W(0x6110); W(0x611C)                                        # r1 = N (u8)
-    W(0xE002); W(0x3102); a.br('bt', 'LCNOK'); W(0x0009); W(0xE102)                        # at least 2
-    a.L('LCNOK')
-    W(0x8421); W(0x600C); W(0x7001)                                                        # counter + 1
-    W(0x3012); a.br('bf', 'LCKEEP')                                                        # reached N?
-    W(0xE000); W(0x8021)                                                                   # counter 0 and
-    W(0x000B); W(0x0009)                                                                   # skip this firing (no coil charge)
-    a.L('LCKEEP'); W(0x8021); a.br('bra', 'RIGO'); W(0x0009)
-    a.L('LCUP'); W(0xE000); W(0x8121); W(0x8021)                                           # clutch up: firings 0, counter 0
-    a.L('LCOFF'); W(0xE000); W(0x2200)                                                     # not active
-    a.L('RIGO')
-    a.lit('movl', 0, 'P_RICOIL'); W(0x402B); W(0x0009)
+    a.lit('movl', 0, 'P_RICOIL'); W(0x402B); W(0x0009)                    # the public coil hook (r4 = cylinder, kept)
 
     # ================= BRAPRET: in front of the public spark hook. Same contract as RETARD (r0, r1, fr0, fr3, fr5; fr1 out)
     a.L('BRAPRET')
     W(0x4F22); a.lit('movl', 1, 'P_PREV'); W(0x6012); W(0x400B); W(0x0009); W(0x4F26)
-    a.lit('movl', 1, 'P_RAM'); W(0x8416); W(0x600C); W(0x2008); a.br('bt', 'LCR')          # brap running?
+    a.lit('movl', 1, 'P_RAM'); W(0x8416); W(0x600C); W(0x2008); a.br('bt', 'RDONE')        # brap running?
     a.lit('movl', 1, 'P_BEN'); W(0xF018); W(0xF38D); W(0xF035); a.br('bf', 'RDONE')
     a.lit('movl', 1, 'P_BRET'); W(0xF018); W(0xF035); a.br('bf', 'RDONE')                  # > 0 (NaN -> none)
-    a.L('RCAP')
     a.lit('mova', 0, 'C_CAP'); W(0xF308); W(0xF035); a.br('bf', 'ROK'); W(0x0009); W(0xF03C)   # cap 30
     a.L('ROK'); W(0xF100)                                                   # fr1 += retard (the term is a retard)
     a.L('RDONE'); W(0x000B); W(0x0009)
-    a.L('LCR')                                                                             # launch crackle active?
-    a.lit('movl', 1, 'P_LC'); W(0x6010); W(0x8801); a.br('bf', 'RDONE')
-    a.lit('movl', 1, 'P_LCRET'); W(0xF018); W(0xF38D); W(0xF035); a.br('bf', 'RDONE')      # > 0 (NaN -> none)
-    a.br('bra', 'RCAP'); W(0x0009)
+    for _ in range((POOL - CODE) // 2 - sum(1 for it in a.items if it[0] != 'label')): W(0xFFFF)   # (never run: pads up to POOL)
 
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     G = RV.GTBL
@@ -257,12 +206,10 @@ def assemble(A, fs_src=FS_TBL, en_src=EN_TBL, la_src=None):
             ('P_FACT', P(RI.coil_addrs(A)[0])), ('P_RICOIL', P(RI.COIL)), ('P_PREV', P(PREV_SLOT)),
             ('P_BRET', P(TBL['BRET'])), ('P_BMIN', P(TBL['BMIN'])), ('P_FCUT', P(A['fuel_cut_rpm'])),
             ('P_OFS', P(IG.TBL['OFS'])),
-            ('P_LC', P(RAM_LC)), ('P_LCEN', P(TBL['LCEN'])), ('P_LCRET', P(TBL['LCRET'])), ('P_LCWIN', P(TBL['LCWIN'])),
-            ('P_LCMAX', P(TBL['LCMAX'])), ('P_LCN', P(TBL['LCN'])), ('P_LAUNCH', P(la_src or LA_TBL)),
             ('C_5', F(5.0)), ('C_TOL', F(GEAR_TOL)), ('C_OFSLO', F(-1000.0)), ('C_LO', F(1500.0)), ('C_HI', F(TGT_CAP)),
             ('C_CAP', F(BRET_CAP))])
     code = a.assemble()
-    assert CODE + len(code) <= AREA_END, hex(CODE + len(code))
+    assert CODE + len(code) <= AREA_END and a.labels['P_EN'] == POOL, hex(CODE + len(code))
     return code, a.labels
 
 
@@ -282,12 +229,6 @@ def en_source(rom, A):
     """where the installed add-on reads the ignition cut's Enable from"""
     v = struct.unpack_from('>I', rom, assemble(A)[1]['P_EN'])[0]
     return v if v in EN_SOURCES else EN_TBL
-
-
-def la_source(rom, A):
-    """where the installed add-on reads the Launch RPM from"""
-    v = struct.unpack_from('>I', rom, assemble(A)[1]['P_LAUNCH'])[0]
-    return v if v in LA_SOURCES else LA_TBL
 
 
 def _ig_la(rom):
@@ -311,27 +252,26 @@ def installed(rom, A):
 
 
 def _rd(rom, k):
-    a = TBL[k]
-    if k in U16: return struct.unpack_from('>H', rom, a)[0]
-    if k in U8: return rom[a]
-    return struct.unpack_from('>f', rom, a)[0]
+    return struct.unpack_from('>f', rom, TBL[k])[0]
 
 
 def _wr(rom, k, v):
-    lo, hi = LIMITS[k]; v = max(lo, min(hi, v))
-    a = TBL[k]
-    if k in U16: rom[a:a + 2] = struct.pack('>H', int(v))
-    elif k in U8: rom[a] = int(v)
-    else: rom[a:a + 4] = struct.pack('>f', float(v))
+    lo, hi = LIMITS[k]; rom[TBL[k]:TBL[k] + 4] = struct.pack('>f', float(max(lo, min(hi, v))))
 
 
 def read_tables(rom):
-    """the settings; erased or out-of-range ones (e.g. a file from before the launch crackle) read as their defaults"""
+    """the settings; erased or out-of-range ones read as their defaults"""
     out = {}
     for k in TBL:
         x = _rd(rom, k); lo, hi = LIMITS[k]
         out[k] = x if x == x and lo <= x <= hi else DEFAULTS[k]
     return out
+
+
+def old_crackle(rom, A):
+    """a file from before the launch crackle was withdrawn, with it switched on"""
+    x = struct.unpack_from('>f', rom, OLD_LC[0])[0]
+    return installed(rom, A) and x == x and 0 < x <= 1
 
 
 def remove(rom, A, keep_tables=True):
@@ -349,7 +289,7 @@ def remove(rom, A, keep_tables=True):
 
 
 def install(rom, A, vals=None):
-    assert supported(A), 'flat-shift extras need LFJ1EE with the COP ignition cut'
+    assert supported(A), 'flat-shift extras need the COP ignition cut on a calibration ported for them'
     remove(rom, A)
     coil_lit = RI.coil_addrs(A)[1]; sp = AD.spark_info(A)['term_lit']
     assert struct.unpack_from('>I', rom, coil_lit)[0] == RI.COIL, 'the ignition cut COP coil hook is not installed'
@@ -361,8 +301,9 @@ def install(rom, A, vals=None):
     assert all(b == 0xFF for b in rom[PREV_SLOT:AREA_END]), 'flash 0xFD43C-0xFD7FF is not empty'
     cur = read_tables(rom) if any(b != 0xFF for b in rom[AREA:PREV_SLOT]) else dict(DEFAULTS)
     cur.update(vals or {})
-    for k, v in cur.items(): _wr(rom, k, float(v))
-    code, L = assemble(A, src, _ig_en(rom), _ig_la(rom))
+    rom[AREA:PREV_SLOT] = b'\xFF' * (PREV_SLOT - AREA)
+    for k in TBL: _wr(rom, k, float(cur[k]))
+    code, L = assemble(A, src, _ig_en(rom))
     rom[CODE:CODE + len(code)] = code
     rom[PREV_SLOT:PREV_SLOT + 4] = struct.pack('>I', prev)
     rom[sp:sp + 4] = struct.pack('>I', L['BRAPRET'])
@@ -370,9 +311,7 @@ def install(rom, A, vals=None):
     rom[p:p + 4] = struct.pack('>I', RAM)
     return ['flat-shift extras: ' + ', '.join(
         [f'DSG brap {cur["BLEN"]:g} firings, +{cur["BRET"]:g} deg' if cur['BEN'] > 0 else 'DSG brap off',
-         f'smart flat shift (next gear + {cur["SMOFS"]:g} rpm)' if cur['SMEN'] > 0 else 'smart flat shift off',
-         f'launch crackle (skip 1 in {int(cur["LCN"])}, +{cur["LCRET"]:g} deg, from {cur["LCWIN"]:g} rpm below Launch RPM, '
-         f'stops after {int(cur["LCMAX"])} firings)' if cur['LCEN'] > 0 else 'launch crackle off'])]
+         f'smart flat shift (next gear + {cur["SMOFS"]:g} rpm)' if cur['SMEN'] > 0 else 'smart flat shift off'])]
 
 
 # ---------------------------------------------------------------- emulator tests (run before every save)
@@ -406,10 +345,7 @@ def selftest(rom, A):
     def check(name, cond, info=''):
         line = f'{"PASS" if cond else "FAIL"}  {name} {info}'; out.append(line)
         if not cond: fails.append(line)
-    def T(k, v):                      # raw (unclamped), so the code's own caps get tested
-        if k in U16: rom[TBL[k]:TBL[k] + 2] = struct.pack('>H', int(v))
-        elif k in U8: rom[TBL[k]] = int(v)
-        else: rom[TBL[k]:TBL[k] + 4] = f2b(v)
+    def T(k, v): rom[TBL[k]:TBL[k] + 4] = f2b(v)    # raw (unclamped), so the code's own caps get tested
     src = {'FS': fs_source(rom, A), 'EN': en_source(rom, A)}  # the tables, or the dash buttons' RAM copies
     def IGT(k, v):
         rom[IG.TBL[k]:IG.TBL[k] + 4] = f2b(v)
@@ -480,14 +416,14 @@ def selftest(rom, A):
     check('clutch held: no second brap', pc == RI.COIL)
     inputs(5000.0, 80.0, 0, 100.0); fire(); inputs(5000.0, 80.0, clutch_on, 100.0); pc, c = fire()
     check('clutch released and pressed again: new brap', pc == FACT)
-    # fix 1: a pedal dip and back with the clutch still in does not re-trigger the brap or move the target
+    # a pedal dip and back with the clutch still in does not re-trigger the brap or move the target
     inputs(80 * K(2), 80.0, 0, 100.0); fire(); inputs(80 * K(2) + 100, 80.0, clutch_on, 100.0); fire()
     for _ in range(8): fire()
     t0 = tgt(); inputs(80 * K(2) + 100, 80.0, clutch_on, 50.0); fire(); inputs(80 * K(2) + 100, 80.0, clutch_on, 100.0)
     pc, c = fire()
     check('pedal dip and back, clutch held: no second brap', pc == RI.COIL and left() == 0, f'left {left()}')
     check('  target unchanged (still next gear)', abs(tgt() - t0) < 0.5, f'{t0:.0f} -> {tgt():.0f}')
-    # fix 2: the brap ends at the normal limit (fuel cut 7000 - 300)
+    # the brap ends at the normal limit (fuel cut 7000 - 300)
     inputs(80 * K(2), 80.0, 0, 100.0); fire(); inputs(6000.0, 80.0, clutch_on, 100.0); pc, c = fire()
     check('brap starts at 6000', pc == FACT and left() == 5)
     S(A['rpm'], f2b(6750.0)); pc, c = fire()
@@ -496,7 +432,7 @@ def selftest(rom, A):
     check("  and no brap retard (only the ignition cut's own 5 deg)", abs(ret - 5.0) < 0.01, f'{ret:.2f} deg')
     inputs(80 * K(2), 80.0, 0, 100.0); fire(); inputs(6800.0, 80.0, clutch_on, 100.0); pc, c = fire()
     check('flat shift starting at 6800 (above the limit): no brap', pc == RI.COIL and left() == 0)
-    # fix 3: clutch already in for a while before flooring it: gear may be stale -> table, no brap
+    # clutch already in for a while before flooring it: gear may be stale -> table, no brap
     inputs(80 * K(2), 80.0, 0, 100.0); fire(); inputs(5000.0, 80.0, clutch_on, 30.0)
     for _ in range(CLUTCH_FRESH + 5): fire()
     inputs(5000.0, 80.0, clutch_on, 100.0); pc, c = fire()
@@ -509,7 +445,7 @@ def selftest(rom, A):
     for _ in range(300): fire()
     check('  clutch-in counter stops at 255', RB(RAM + 8, 1)[0] == 255)
     inputs(80 * K(2), 3.0, 0, 100.0); fire(); check('clutch up below 5 km/h: gear none', gear() == 0)
-    # fix 4: no brap below the Brap minimum RPM
+    # no brap below the Brap minimum RPM
     inputs(30 * K(2), 30.0, 0, 100.0); fire(); inputs(3500.0, 30.0, clutch_on, 100.0); pc, c = fire()
     check('flat shift at 3500 (Brap min 4000): no brap', pc == RI.COIL and left() == 0)
     T('BMIN', float('nan')); inputs(80 * K(2), 80.0, 0, 100.0); fire(); inputs(5500.0, 80.0, clutch_on, 100.0); pc, c = fire()
@@ -542,57 +478,12 @@ def selftest(rom, A):
         c = XCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(IG.CODE); return RB(IG.RAM_LATCH, 1)[0]
     check('ignition cut: cuts above the smart target', cut(tg + 200) == 1, f'target {tg:.0f}')
     check('  and not below it', cut(tg - 200) == 0)
-    # ---- launch crackle
-    la = la_source(rom, A)
-    def LA(v):
-        rom[LA_TBL:LA_TBL + 4] = f2b(v)
-        if la != LA_TBL: S(la, f2b(v))          # the dash buttons' copy
-    LA(4500.0); T('LCEN', 1.0); T('LCRET', 20.0); T('LCWIN', 300.0); T('LCMAX', 600); T('LCN', 3)
-    S(A['spark_term'], f2b(20.0)); S(IG.RAM_LATCH, b'\x00')
-    def fire2(cyl=2):
-        """one firing; -> 'skip' (returned without charging the coil), 'pub' (on to the public hook) or 'fact'"""
-        c = XCPU(rom, ram); c.r[15] = 0xFFFFE000; c.r[4] = cyl; c.PR = 0xDEAD0
-        pc = L['BRAPCOIL']; k = 0
-        while pc not in (FACT, RI.COIL, 0xDEAD0) and k < 800: pc = c.step(pc); k += 1
-        assert c.r[4] == cyl and c.r[15] == 0xFFFFE000
-        return {FACT: 'fact', RI.COIL: 'pub', 0xDEAD0: 'skip'}.get(pc, f'stuck 0x{pc:X}')
-    lcact = lambda: RB(RAM_LC, 1)[0]
-    lcn = lambda: struct.unpack('>H', RB(RAM_LC + 2, 2))[0]
-    def hold(rpm=4400.0, n=30, pedal=100.0, vss=0.0, clutch=clutch_on):
-        inputs(rpm, vss, clutch, pedal); return [fire2() for _ in range(n)]
-    inputs(800.0, 0.0, 0, 0.0); fire2()                                        # clutch up: reset
-    base = spark().fr[1]
-    o = hold()
-    check('launch hold at 4400 (Launch 4500, window 300): skips exactly 1 firing in 3, the rest go to the public hook',
-          o.count('skip') == 10 and o.count('pub') == 20 and all(o[i] != 'skip' or o[i + 1] != 'skip' for i in range(len(o) - 1)),
-          f'{o.count("skip")} skips')
-    r1 = spark().fr[1]
-    check('  every firing gets the extra 20 deg', lcact() == 1 and abs((r1 - base) - 20.0) < 0.01, f'{r1 - base:.2f}')
-    c5 = spark()
-    check('  spark hook keeps the RETARD register contract on the crackle path', c5.r[15] == 0xFFFFE000
-          and c5.tr <= {0, 1, 15} and c5.tf <= {0, 1, 2, 3, 5}, f'{c5.tr} {c5.tf}')
-    T('LCRET', 90.0); hold(n=1); check('  extra retard capped at 30', abs((spark().fr[1] - base) - 30.0) < 0.01); T('LCRET', 20.0)
-    o = hold(rpm=4100.0)
-    check('below the window (4100): no skips, no extra retard', o.count('skip') == 0 and lcact() == 0
-          and abs(spark().fr[1] - base) < 0.01)
-    o = hold(pedal=50.0); check('pedal below the flat-shift %: none', o.count('skip') == 0 and lcact() == 0)
-    o = hold(vss=30.0); check('moving (30 km/h): none', o.count('skip') == 0 and lcact() == 0)
-    o = hold(clutch=0); check('clutch up: none', o.count('skip') == 0 and lcact() == 0)
-    LA(0.0); o = hold(); check('Launch RPM 0 (launch control off): none', o.count('skip') == 0); LA(4500.0)
-    IGT('EN', 0.0); o = hold(); check('ignition cut Enable 0: none', o.count('skip') == 0); IGT('EN', 1.0)
-    T('LCEN', 0.0); o = hold(); check('crackle Enable 0: none (launch goes to the public hook as before)',
-                                      o == ['pub'] * 30 and lcact() == 0); T('LCEN', 1.0)
-    T('LCN', 5); hold(clutch=0, n=1); o = hold(n=50); check('1 in 5: 10 skips in 50', o.count('skip') == 10, f'{o.count("skip")}')
-    T('LCN', 0); hold(clutch=0, n=1); o = hold(n=20); check('N 0 (bad table): treated as 1 in 2', o.count('skip') == 10, f'{o.count("skip")}')
-    T('LCN', 3)
-    T('LCMAX', 50); hold(clutch=0, n=1); o = hold(n=80)
-    check('stops after Max firings (50), stays off while the clutch stays in', o[:50].count('skip') == 16 and o[50:].count('skip') == 0
-          and lcact() == 0, f'{o[:50].count("skip")} / {o[50:].count("skip")}')
-    hold(clutch=0, n=1); o = hold(n=9); check('  clutch released and pressed again: crackles again', o.count('skip') == 3)
-    T('LCMAX', 600)
-    T('LCWIN', float('nan')); o = hold(); check('window unreadable (NaN): none', o.count('skip') == 0); T('LCWIN', 300.0)
-    # the public launch cut is still the ceiling: the firings we keep go to the public hook, which cuts while latched
-    check('kept firings always go through the public coil hook (its launch cut stays the ceiling)', 'fact' not in hold())
+    # ---- on launch control every firing goes on to the public coil hook: its launch cut is the only thing there
+    rom[LA_TBL:LA_TBL + 4] = f2b(4500.0); S(IG.RAM_LATCH, b'\x00')
+    inputs(800.0, 0.0, 0, 0.0); fire(); base = spark().fr[1]
+    inputs(4400.0, 0.0, clutch_on, 100.0); o = [fire() for _ in range(30)]
+    check('launch hold: every firing goes to the public coil hook, cylinder kept', all(pc == RI.COIL and c.r[4] == 2 and c.r[15] == 0xFFFFE000 for pc, c in o))
+    check('  no brap and no extra retard', left() == 0 and abs(spark().fr[1] - base) < 0.01)
     return ('ALL PASS' if not fails else 'SOME FAILED'), fails
 
 
@@ -603,9 +494,6 @@ SCALINGS = '''<scaling name="fsx_onoff" units="0=off 1=on" toexpr="x" frexpr="x"
 <scaling name="fsx_ofs" units="rpm" toexpr="x" frexpr="x" format="%0.0f" min="-500" max="1000" inc="25" storagetype="float" endian="big"/>
 <scaling name="fsx_min" units="rpm" toexpr="x" frexpr="x" format="%0.0f" min="1500" max="6000" inc="50" storagetype="float" endian="big"/>
 <scaling name="fsx_bmin" units="rpm" toexpr="x" frexpr="x" format="%0.0f" min="2000" max="7000" inc="100" storagetype="float" endian="big"/>
-<scaling name="fsx_lcwin" units="rpm below Launch RPM" toexpr="x" frexpr="x" format="%0.0f" min="0" max="1500" inc="50" storagetype="float" endian="big"/>
-<scaling name="fsx_lcmax" units="firings (about 130 a second at 4000 rpm)" toexpr="x" frexpr="x" format="%0.0f" min="50" max="2000" inc="10" storagetype="uint16" endian="big"/>
-<scaling name="fsx_lcn" units="skip 1 firing in N" toexpr="x" frexpr="x" format="%0.0f" min="2" max="9" inc="1" storagetype="uint8" endian="big"/>
 '''
 CAT = 'Engine Limiter - Flat Shift Extras'
 TABLES = ''.join(f'<table level="4" type="1D" category="{CAT}" swapxy="true" name="{n} (custom patch)" address="{a:x}" elements="1" scaling="{s}"/>\n'
@@ -615,12 +503,7 @@ TABLES = ''.join(f'<table level="4" type="1D" category="{CAT}" swapxy="true" nam
                                  ('Flat Shift - DSG Brap Minimum RPM', TBL['BMIN'], 'fsx_bmin'),
                                  ('Flat Shift - Smart Target Enable (next gear RPM)', TBL['SMEN'], 'fsx_onoff'),
                                  ('Flat Shift - Smart Target Offset, rpm', TBL['SMOFS'], 'fsx_ofs'),
-                                 ('Flat Shift - Smart Target Minimum, rpm', TBL['SMMIN'], 'fsx_min'),
-                                 ('Launch Crackle - Enable', TBL['LCEN'], 'fsx_onoff'),
-                                 ('Launch Crackle - Skip 1 Firing in N', TBL['LCN'], 'fsx_lcn'),
-                                 ('Launch Crackle - Extra Retard', TBL['LCRET'], 'fsx_deg'),
-                                 ('Launch Crackle - Window below Launch RPM', TBL['LCWIN'], 'fsx_lcwin'),
-                                 ('Launch Crackle - Stops after, firings', TBL['LCMAX'], 'fsx_lcmax')))
+                                 ('Flat Shift - Smart Target Minimum, rpm', TBL['SMMIN'], 'fsx_min')))
 
 
 # ---------------------------------------------------------------- wiring into the app
@@ -643,13 +526,14 @@ def attach_core():
 
     def patch(rom, A, *a, **kw):
         had = installed(rom, A); vals = read_tables(rom) if had else None
+        gone = ['launch crackle taken out (withdrawn: launch pops takes its place)'] if old_crackle(rom, A) else []
         remove(rom, A)
-        notes = _patch(rom, A, *a, **kw)
+        notes = _patch(rom, A, *a, **kw) + gone
         want = st['want']
         if want is None and had: want = vals                       # not set from the UI: keep what the file had
         if want is not None and supported(A) and _state(rom, A)['igncut'] and \
                 struct.unpack_from('>I', rom, RI.coil_addrs(A)[1])[0] == RI.COIL:
-            if want.get('BEN', 0) > 0 or want.get('SMEN', 0) > 0 or want.get('LCEN', 0) > 0:
+            if want.get('BEN', 0) > 0 or want.get('SMEN', 0) > 0:
                 notes += install(rom, A, want)
             else:
                 rom[AREA:PREV_SLOT] = b'\xFF' * (PREV_SLOT - AREA)
@@ -689,35 +573,16 @@ def fs_value(smart_on, current):
     return current if current == current and current > 0 else FS_FALLBACK
 
 
-def _crackle_section(app):
-    from tkinter import ttk
-    fr3 = app.make_section('fsx_launch', 'Launch crackle, anti-lag style sound - needs the ignition cut\'s launch control',
-                           app.fsx_lcen, parent=app.sections['igncut'].sub, check_text='On').content
-    for i, (k, tip) in enumerate((('LCN', 'firings, 2-9 (3 = a third of them; odd numbers rotate through the cylinders)'),
-                                  ('LCRET', 'deg, 0-30'), ('LCWIN', 'rpm, 0-1500'),
-                                  ('LCMAX', 'firings, 50-2000 (about 130 a second at 4000 rpm)'))):
-        ttk.Label(fr3, text=NAMES[k]).grid(row=i, column=0, sticky='w', padx=4)
-        ttk.Entry(fr3, textvariable=app.fsx_vars[k], width=7).grid(row=i, column=1, sticky='w')
-        ttk.Label(fr3, text=tip, style='Hint.TLabel').grid(row=i, column=2, sticky='w', padx=4)
-    ttk.Label(fr3, text='While launch control holds (clutch in, standing, pedal at or above the flat-shift pedal %), it skips '
-                        'every Nth spark and retards the rest, so the unburnt fuel pops in the hot exhaust. The launch cut stays '
-                        'the ceiling. Stops after the set number of firings until you release the clutch. Hard on the catalytic '
-                        'converter: keep holds short. Not yet tested on a car.', style='Hint.TLabel', wraplength=700).grid(
-        row=4, column=0, columnspan=3, sticky='w', padx=4, pady=(2, 4))
-
-
 def attach(app):
     import tkinter as tk
     from tkinter import ttk
     st = attach_core()
 
-    # ---- UI: two sections, each where it belongs. The brap only needs the ignition cut (its flat shift and coil hook);
-    # smart flat shift also needs rev-match (it reads rev-match's gearing table for the next gear's RPM).
+    # ---- UI: the brap needs only the ignition cut; smart flat shift also needs rev-match (its gearing table).
     # One patch underneath: installed while either is on, taken out when both are off.
     if not hasattr(app, 'make_section') or 'igncut' not in app.sections: return
-    app.fsx_ben, app.fsx_smen, app.fsx_lcen = tk.BooleanVar(), tk.BooleanVar(), tk.BooleanVar()
-    app.fsx_vars = {k: tk.StringVar(value=f'{DEFAULTS[k]:g}') for k in ('BLEN', 'BRET', 'BMIN', 'SMOFS', 'SMMIN',
-                                                                        'LCN', 'LCRET', 'LCWIN', 'LCMAX')}
+    app.fsx_ben, app.fsx_smen = tk.BooleanVar(), tk.BooleanVar()
+    app.fsx_vars = {k: tk.StringVar(value=f'{DEFAULTS[k]:g}') for k in ('BLEN', 'BRET', 'BMIN', 'SMOFS', 'SMMIN')}
     fr = app.make_section('fsx_brap', 'DSG brap on each flat shift - needs the ignition cut', app.fsx_ben,
                           parent=app.sections['igncut'].sub, check_text='On').content
     for i, (k, tip) in enumerate((('BLEN', '4-40'), ('BRET', '0-30'), ('BMIN', 'rpm, 2000-7000'))):
@@ -727,8 +592,6 @@ def attach(app):
     ttk.Label(fr, text='One brap per clutch press, and none at or above the normal rev limit. Uses the COP ignition cut\'s '
                        'flat shift. Not yet tested on a car.', style='Hint.TLabel', wraplength=700).grid(
         row=3, column=0, columnspan=3, sticky='w', padx=4, pady=(2, 4))
-    if importlib.util.find_spec('lcpop') is None:          # launch pops replace the crackle: its settings are there
-        _crackle_section(app)
     rv_sec = app.sections.get('revmatch') or app.sections['igncut']
     fr2 = app.make_section('fsx_smart', 'Flat-foot shift, smart: cuts at the next gear\'s RPM - needs rev-match and the ignition cut',
                            app.fsx_smen, parent=rv_sec.sub, check_text='On').content
@@ -742,8 +605,7 @@ def attach(app):
                         'Not yet tested on a car.', style='Hint.TLabel', wraplength=700).grid(
         row=2, column=0, columnspan=3, sticky='w', padx=4, pady=(2, 4))
 
-    # here flat-foot shift is always smart: no Flat-shift RPM box (row 2 of the ignition cut's settings). Other
-    # calibrations keep the box
+    # flat-foot shift is always smart here: no Flat-shift RPM box (row 2 of the ignition cut's settings)
     box = app.sections['igncut'].content.grid_slaves(row=2)
 
     _set_defaults, _save = app.set_defaults, app.save_patched
@@ -751,7 +613,7 @@ def attach(app):
     def set_defaults(stt=None):
         _set_defaults(stt)
         v = (stt or {}).get('fsx') or DEFAULTS
-        app.fsx_ben.set(v['BEN'] > 0); app.fsx_smen.set(v['SMEN'] > 0); app.fsx_lcen.set(v['LCEN'] > 0)
+        app.fsx_ben.set(v['BEN'] > 0); app.fsx_smen.set(v['SMEN'] > 0)
         for k, var in app.fsx_vars.items(): var.set(f'{v[k]:g}')
         for w in box: w.grid_remove() if not app.A or supported(app.A) else w.grid()
 
@@ -766,7 +628,6 @@ def attach(app):
             if not lo <= val <= hi:
                 from tkinter import messagebox; messagebox.showerror('NC Patcher', f'Flat-shift extras: {NAMES[k]} must be {lo:g}-{hi:g}'); return
         want['BEN'] = 1.0 if app.fsx_ben.get() else 0.0; want['SMEN'] = 1.0 if app.fsx_smen.get() else 0.0
-        want['LCEN'] = 1.0 if app.fsx_lcen.get() else 0.0
         try: cur = float(app.ig_vars['FS'].get())
         except ValueError: cur = 0.0
         app.ig_vars['FS'].set(f'{fs_value(app.fsx_smen.get(), cur):g}')

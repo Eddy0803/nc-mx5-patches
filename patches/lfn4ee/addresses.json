@@ -44,5 +44,15 @@
   "tc_ok": true,
   "coil_sched": "0x9DD0",
   "coil_lit": "0x1A760",
-  "coil_table": "0x10CDC"
+  "coil_table": "0x10CDC",
+  "eng_load": "0xFFFF6F40",
+  "idle_target": "0xFFFF712C",
+  "lambda_meas": "0xFFFF6E30",
+  "lambda_want": "0xFFFF7858",
+  "fuel_gmul": "0xFFFF7434",
+  "dwell_ram": "0xFFFF4D98",
+  "sched": "0x9E4E",
+  "sched_lit": "0x19DE4",
+  "fuel_fn": "0x4282E",
+  "fuel_lit": "0x17BB0"
 }

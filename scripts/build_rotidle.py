@@ -85,17 +85,13 @@ TBL = {
     'MAXT': 0xFF5B0,     # max seconds engaged (DSC off) before lockout
 }
 FLOATS = tuple(TBL)
-# legacy names kept readable in upgrades
-LEGACY_FLOATS = {'MINRPM': 'TARGET', 'DELAY': None}
 
 FIRING_ORDER = (0, 2, 3, 1)          # MZR 1-3-4-2 as 0-based
 CALLS_PER_SEC = 180.0
 CAP_AIR, CAP_SEC = 12.0, 30.0
 # once rotidle pattern-cutting, keep cutting until RPM falls this far below Target (anti-chatter)
 TARGET_HYST = 50.0
-MIN_RUN_RPM = 600.0     # gate: the engine must be running. With the ignition on and the engine off every other gate
-                        # passed, so it engaged at key-on, used up MAXT and stayed locked out after the engine started
-                        # (nothing broke a gate at idle): never active on the car (2026-12-14)
+MIN_RUN_RPM = 600.0     # gate: the engine must be running (with the ignition on and the engine off every other gate passes)
 DEFAULTS = {
     'EN': 0.0, 'PERIOD': 5.0, 'NCUT': 1.0,
     'TARGET': 1250.0, 'MAXRPM': 2000.0, 'MAXPED': 5.0, 'MAXVSS': 10.0,

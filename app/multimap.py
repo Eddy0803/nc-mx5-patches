@@ -24,7 +24,6 @@ Flash: 99 set 0xE8000-0xEAFFF (16 descriptors, then the data), code 0xFBC00-0xFB
 import os, struct
 from collections import namedtuple
 
-import core as _core
 import livesw as LS
 import sh2text
 

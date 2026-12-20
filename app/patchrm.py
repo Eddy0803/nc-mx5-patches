@@ -17,12 +17,10 @@ import struct
 import core
 
 _ST = {'remove': None, 'notes': []}
-# what each patch needs (worked out from the code): taking the base out takes these out too, and they can't be ticked
-# without it. Rev-match, overrun, rotational idle, OBD live data and the torque-demand pedal need no other patch.
+# what each patch needs: taking the base out takes these out too, and they can't be ticked without it
 NEEDS = {'tc': 'igncut'}                                     # traction control: its timing pull chains through the cut
 # add-ons follow by themselves (each wrapper only installs when its base is there):
 #   flat-shift extras -> ignition cut, TC launch profiler -> traction control, ECU torque values -> OBD live data
-#   (smart flat shift, inside the flat-shift extras, reads rev-match's gearing)
 
 
 def cascade(keys):
@@ -31,13 +29,15 @@ def cascade(keys):
     while True:
         more = {k for k, base in NEEDS.items() if base in out} - out
         if not more: return out
-        out |= more          # per save: set of patch keys to take out (None: off)
+        out |= more
 OV = core.OV
 
 
 def overrun_in(rom, A):
     """the overrun crackle is in the file: the spark-sum site is hooked AND its literal calls the crackle's own code
-    (exhaust flames hook the same site with their own code: that is not the crackle)"""
+    (exhaust flames hook the same site with their own code: that is not the crackle). A calibration the crackle was never
+    ported to (no spark-sum site) can't have it"""
+    if not A.get('spark2_site'): return False
     site, lit = A['spark2_site'], OV.spark2_lit(A)
     if bytes(rom[site:site + 8]) != OV.spark2_hook(A): return False
     v = struct.unpack_from('>I', rom, lit)[0]
@@ -47,8 +47,8 @@ def overrun_in(rom, A):
 def remove_overrun(rom, A):
     """the overrun burble out: spark2 hook, its literal and the DFCO literal back to the factory, area erased"""
     OVM = OV
-    site, orig, lit = A['spark2_site'], bytes.fromhex(A['spark2_orig']), OVM.spark2_lit(A)
     if not overrun_in(rom, A): return False
+    site, orig, lit = A['spark2_site'], bytes.fromhex(A['spark2_orig']), OVM.spark2_lit(A)
     rom[site:site + 8] = orig
     rom[lit:lit + 4] = struct.pack('>I', A['spark2_term'])
     rom[A['dfco_lit']:A['dfco_lit'] + 4] = struct.pack('>I', A['dfco_routine'])
@@ -104,7 +104,7 @@ def strip(rom, A, keys, state):
             for x in range(RI.TBL_START, RI.TBL_END):
                 if x not in keep: rom[x] = 0xFF
         ov_here = overrun_in(rom, A)                # (flames on the same site are not the crackle)
-        if not ov_here:                             # the TCS button setting lives in the overrun area: nobody uses it now
+        if not ov_here:                             # the TCS button setting lives in the overrun area
             T = core.OV.TCS; rom[T['TCSA']:T['TCSV'] + 3] = b'\xFF' * (T['TCSV'] + 3 - T['TCSA'])
     if 'revmatch' in keys and state.get('revmatch') and remove_revmatch(rom, A): notes.append('rev-match removed')
     # add-ons whose base patch went: their settings tables go too (their code is already out)
@@ -113,7 +113,7 @@ def strip(rom, A, keys, state):
         if 'igncut' in keys and state.get('igncut'): rom[fsplus.AREA:fsplus.AREA_END] = b'\xFF' * (fsplus.AREA_END - fsplus.AREA)
     except ImportError:
         pass
-    for f in _ST.get('also', []): f(rom, keys, state)             # add-ons that registered their own clean-up
+    for f in _ST.get('also', []): f(rom, keys, state)
     return notes
 
 
@@ -142,7 +142,7 @@ def attach_core():
                         fs['want'] = dict(fs['want'], SMEN=0.0); notes.append('smart flat shift off (it needs rev-match)')
                 except ImportError:
                     pass
-            if tc is False: tc = None                                    # already done
+            if tc is False: tc = None
             if rotidle is False: rotidle = None
         return notes + _patch(rom, A, igncut, revmatch, overrun, tc, rotidle=rotidle, obd=obd, **kw)
 
@@ -195,7 +195,7 @@ def deps_ui(app):
              ('fsx_ben', lambda: chk('fsx_brap'), ('ig_on',)),                        # DSG brap -> ignition cut
              ('fsx_smen', lambda: chk('fsx_smart'), ('rv_on', 'ig_on')),              # smart flat shift -> rev-match + cut
              ('mm_on', lambda: chk('multimap'), ('lsw_on',))]                         # 95 / 99 octane maps -> live switches
-    rules += [(v, lambda k=k: chk(k), p) for v, k, p in getattr(app, 'dep_rules', [])]          # other add-ons
+    rules += [(v, lambda k=k: chk(k), p) for v, k, p in getattr(app, 'dep_rules', [])]
     rules = [r for r in rules if hasattr(app, r[0]) and r[1]() is not None and all(hasattr(app, p) for p in r[2])]
     greyed = {}
     loading = [False]
@@ -216,16 +216,15 @@ def deps_ui(app):
     if hasattr(app, 'rv_on') and hasattr(app, 'heg_on'):    # ticking rev-match brings the heat guard back (off on a clean file)
         app.rv_on.trace_add('write', lambda *_: (not loading[0] and app.rv_on.get()) and app.heg_on.set(True))
     _load = app.load_rom
-    def load_rom(*a, **kw):                                  # opening a file sets the boxes' availability again
+    def load_rom(*a, **kw):
         for w, prev in greyed.values(): w.config(state=prev)      # undo ours first; loading sets availability again
         greyed.clear(); loading[0] = True
         try:
             r = _load(*a, **kw)
         except Exception:
             loading[0] = False; raise
-        # the app never resets the ignition cut / rev-match boxes on open (they keep your last choice). With removal on
-        # that would take a patch out of the next file you open: make them show what this file has. A file with no
-        # patches at all opens with every box unticked, so saving it as it is adds nothing.
+        # the app keeps the ignition cut / rev-match boxes across opens; with removal on that would take a patch out of
+        # the next file: show what this file has (no patches at all: every box unticked, so saving adds nothing)
         try:
             if app.rom and app.A:
                 st = core.state(bytearray(app.rom), app.A)

@@ -1,7 +1,7 @@
 """Emulate traction control v2 (0xFE800, wheel slip), chained in front of rev-match / the factory pedal copy: logic checks,
 the chain with rev-match, install order / removal / v1 upgrade, and a closed-loop wheelspin simulation.
 usage: tc_emu.py rom_with_tc.bin"""
-import sys, struct, os, importlib.util
+import sys, struct, os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -238,7 +238,7 @@ check('grip, straight: no intervention (level 0, no cut, pedal untouched, timing
 o = run(200, 50, 50, 57.5, 57.5); check('rears 7.5 km/h faster at 50 (allowed 3 + 10% = 8): no intervention', max(lvls(o)) == 0)
 reset(); o = run(200, 46, 54, 47, 55); check('cornering: outer wheels 8 km/h faster than inner, each side gripping: none', max(lvls(o)) == 0)
 # a sustained slip above allowed winds the PID up to full intervention (closed loop holds slip near target - see sim below).
-# the actuators at full level are unchanged from v3: 1-in-2 spark cuts (never a full cut), capped timing pull and throttle.
+# the actuators at full level: 1-in-2 spark cuts (never a full cut), capped timing pull and throttle.
 reset(); o = run(170, 50, 50, 80, 80); L = o[-1][1]; f = cuts(o); pull = spark() - 10.0
 check('big slip (rears 30 faster): full level, cut exactly 1 call in 2, never a full cut',
       L == 255 and abs(sum(f[20:]) / len(f[20:]) - 0.5) < 0.02 and no_two(f), f'ratio {sum(f[20:]) / len(f[20:]):.2f}')
@@ -249,8 +249,8 @@ check('a smaller slip (10 at 50, 25% over) also intervenes, never two cuts in a 
       f'max level {max(lvls(o))}')
 reset(); f = cuts(run(20, 50, 50, 80, 50)); check('one rear spinning (left), other gripping: intervenes (per side)', sum(f) > 0)
 reset(); f = cuts(run(20, 50, 50, 50, 80)); check('right rear spinning: intervenes', sum(f) > 0)
-# release: the PID drops the level fast when grip returns (the fix for "cuts too long") - e goes negative, so P, D and
-# the unwinding integral all drive it down, instead of v3's fixed ease-off
+# release: the PID drops the level fast when grip returns - e goes negative, so P, D and the unwinding
+# integral all drive it down
 reset(); run(40, 50, 50, 80, 80); o = run(30, 50, 50, 50, 50); l = lvls(o); f = cuts(o)
 n0 = l.index(0) if 0 in l else None
 check('slip ends: PID releases to 0 within a few calls (not a slow ease-off), cuts stop at once, throttle/timing restored',
@@ -409,7 +409,7 @@ if TC.tq_sites(A) and all(struct.unpack_from('>I', rom, s)[0] == WRAP for s in T
     rom[TC.TQ_TBL:TC.TQ_TBL + 4] = f2b(0.0); tables()
 
 # ---------- spark cuts: COP rotating cuts (pending AC4E + coil hook at FF400), or without coil addresses the
-# ignition cut's shared-dwell cut while AC4B is set (as up to 0.9.65) ----------
+# ignition cut's shared-dwell cut while AC4B is set ----------
 RI = load('build_rotidle')
 if IG.coil_available(A):
     PEND = RI.RAM_TC_PEND

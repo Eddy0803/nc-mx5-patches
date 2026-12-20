@@ -34,15 +34,12 @@ cutting or the clutch is in at a standstill; FFS while cutting or the clutch is 
 Flash 0xFB480-0xFBBFF. Not for romdrop'd files (romdrop uses FB9D0 up). KAM block and RAM copies at FFFF3C00-FFFF3C31, in a part
 of the keep-alive RAM (FFFF2000-3FFF) that no factory code references.
 """
-import os, struct, importlib.util
+import struct
 
 import core as _core
-REPO = _core.BASE
 
 
-def _load(rel, name):
-    s = importlib.util.spec_from_file_location(name, os.path.join(REPO, rel))
-    m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+_load = _core._load
 
 
 SA = _load('scripts/sh_asm.py', 'sh_asm')
@@ -165,7 +162,7 @@ class LiveClient:
     def __init__(self, request_fn, lock=None):
         self.req, self.lock = request_fn, lock
 
-    last = ''                                  # 'sent -> reply' of the last exchange, for the Live tab (diagnosis)
+    last = ''                                  # 'sent -> reply' of the last exchange, for the Live tab
 
     def _do(self, payload, cmd):
         if self.lock is None: r = self.req(payload)
@@ -1055,7 +1052,7 @@ def defaults(rom, A):
     if _f(rom, TBL_LA) > 0: flags |= 8
     if overrun_in(rom) and _f(rom, OV.TBL['EN']) > 0: flags |= 16
     la = _f(rom, TBL_LA)
-    ok = [g for g in LC_RPMS if g < limit and (la != la or la <= 0 or g <= la)]   # below the limit, rounded down
+    ok = [g for g in LC_RPMS if g < limit and (la != la or la <= 0 or g <= la)]
     lc = max(ok) if ok else LC_RPMS[0]
     if not ok or not g_ok(lc, limit): flags &= ~8
     ri = snap(_f(rom, RI.TBL['TARGET']), RI_RPMS, 1300)
@@ -1104,61 +1101,99 @@ def install(rom, A, vals=None):
     return [f'live switches: {", ".join(on)} switchable from the apps; {len(redir)} literals redirected']
 
 
+_CPU = []
+
+
 def _cpu():
-    """the SH-2E emulator with the instructions the live switches code uses"""
+    """the SH-2E emulator with the instructions the live switches code uses (one class, made once)"""
+    if _CPU: return _CPU[0]
     E = _load('tests/sh2emu.py', 'sh2emu')
     CPU, f2b, b2f = E.CPU, E.f2b, E.b2f
 
     class X(CPU):
         FPUL = 0
-        def step(self, pc, slot=False):
-            op = struct.unpack_from('>H', self.rom, pc)[0]; n, m = (op >> 8) & 15, (op >> 4) & 15
-            if op & 0xF0FF == 0x4022: self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', self.PR)); return pc + 2
-            if op & 0xF0FF == 0x4026: self.PR = struct.unpack('>I', self.mem(self.r[n], 4))[0]; self.setr(n, self.r[n] + 4); return pc + 2
-            if op & 0xF0FF == 0x400B: t = self.r[n]; self.PR = pc + 4; self.step(pc + 2, True); return t
-            if op >> 12 == 0xB:
-                d = op & 0xFFF; d = d - 4096 if d & 0x800 else d; self.PR = pc + 4; self.step(pc + 2, True); return pc + 4 + d * 2
-            if op >> 8 == 0xC8: self.T = int((self.r[0] & (op & 0xFF)) == 0); return pc + 2
-            if op >> 8 == 0xC9: self.setr(0, self.r[0] & (op & 0xFF)); return pc + 2
-            if op >> 8 == 0xCB: self.setr(0, self.r[0] | (op & 0xFF)); return pc + 2
-            if op & 0xF00F == 0xF004: self.T = int(self.fr[n] == self.fr[m]); return pc + 2
-            if op & 0xF00F == 0xF006: self.setf(n, b2f(self.mem(self.r[0] + self.r[m], 4))); return pc + 2
-            if op & 0xF00F == 0xF007: self.wmem(self.r[0] + self.r[n], f2b(self.fr[m])); return pc + 2
-            if op in (0x0018, 0x0008): self.T = int(op == 0x0018); return pc + 2
-            if op & 0xF0FF == 0x0029: self.setr(n, self.T); return pc + 2
-            if op & 0xF0FF == 0x4000: self.setr(n, self.r[n] << 1); return pc + 2
-            if op & 0xF0FF == 0x4001: self.T = self.r[n] & 1; self.setr(n, self.r[n] >> 1); return pc + 2
-            if op & 0xF0FF == 0x4009: self.setr(n, self.r[n] >> 2); return pc + 2         # shlr2
-            if op & 0xF00F == 0xF003:                                                        # fdiv FRm,FRn
-                self.setf(n, self.fr[n] / self.fr[m] if self.fr[m] else float("inf")); return pc + 2
-            if op & 0xF0FF == 0x4008: self.setr(n, self.r[n] << 2); return pc + 2
-            if op & 0xF0FF == 0x4018: self.setr(n, self.r[n] << 8); return pc + 2
-            if op & 0xF0FF == 0x4010: self.setr(n, self.r[n] - 1); self.T = int(self.r[n] == 0); return pc + 2
-            if op & 0xF00F == 0x6007: self.setr(n, ~self.r[m]); return pc + 2
-            if op & 0xF00F == 0x3008: self.setr(n, self.r[n] - self.r[m]); return pc + 2
-            if op & 0xF00F == 0x2009: self.setr(n, self.r[n] & self.r[m]); return pc + 2
-            if op & 0xF00F == 0x200B: self.setr(n, self.r[n] | self.r[m]); return pc + 2
-            if op & 0xF00F == 0x2006: v = self.r[m]; self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', v)); return pc + 2
-            if op & 0xF00F == 0x6006:
-                v = struct.unpack('>I', self.mem(self.r[m], 4))[0]
-                if n != m: self.setr(m, self.r[m] + 4)
-                self.setr(n, v); return pc + 2
-            if op & 0xF0FF == 0x0002: self.setr(n, getattr(self, 'SR', 0)); return pc + 2
-            if op & 0xF0FF == 0x400E: self.SR = self.r[n] & 0x3F3; return pc + 2
-            if op & 0xF00F == 0x2002: self.wmem(self.r[n], struct.pack('>I', self.r[m])); return pc + 2
-            if op >> 12 == 0x1: self.wmem(self.r[n] + (op & 15) * 4, struct.pack('>I', self.r[m])); return pc + 2
-            if op >> 12 == 0x5: self.setr(n, struct.unpack('>I', self.mem(self.r[m] + (op & 15) * 4, 4))[0]); return pc + 2
-            if op & 0xF00F == 0x6004:
-                self.setr(n, self.sx8(self.mem(self.r[m], 1)[0]))
-                if n != m: self.setr(m, self.r[m] + 1)
-                return pc + 2
-            if op & 0xF0FF == 0x405A: self.FPUL = self.r[n]; return pc + 2
-            if op & 0xF0FF == 0xF02D: self.setf(n, float(self.s32(self.FPUL))); return pc + 2
-            return super().step(pc, slot)
-    return X
+        def decode(self, op):
+            n, m, d, x = (op >> 8) & 15, (op >> 4) & 15, op & 0xFF, op & 15
+            if op & 0xF0FF == 0x4022:
+                def h(c, pc, slot): c.setr(n, c.r[n] - 4); c.wmem(c.r[n], struct.pack('>I', c.PR)); return pc + 2
+            elif op & 0xF0FF == 0x4026:
+                def h(c, pc, slot): c.PR = struct.unpack('>I', c.mem(c.r[n], 4))[0]; c.setr(n, c.r[n] + 4); return pc + 2
+            elif op & 0xF0FF == 0x400B:
+                def h(c, pc, slot): t = c.r[n]; c.PR = pc + 4; c.step(pc + 2, True); return t
+            elif op >> 12 == 0xB:
+                dd = op & 0xFFF; dd = (dd - 4096 if dd & 0x800 else dd) * 2 + 4
+                def h(c, pc, slot): c.PR = pc + 4; c.step(pc + 2, True); return pc + dd
+            elif op >> 8 == 0xC8:
+                def h(c, pc, slot): c.T = int((c.r[0] & d) == 0); return pc + 2
+            elif op >> 8 == 0xC9:
+                def h(c, pc, slot): c.setr(0, c.r[0] & d); return pc + 2
+            elif op >> 8 == 0xCB:
+                def h(c, pc, slot): c.setr(0, c.r[0] | d); return pc + 2
+            elif op & 0xF00F == 0xF004:
+                def h(c, pc, slot): c.T = int(c.fr[n] == c.fr[m]); return pc + 2
+            elif op & 0xF00F == 0xF006:
+                def h(c, pc, slot): c.setf(n, b2f(c.mem(c.r[0] + c.r[m], 4))); return pc + 2
+            elif op & 0xF00F == 0xF007:
+                def h(c, pc, slot): c.wmem(c.r[0] + c.r[n], f2b(c.fr[m])); return pc + 2
+            elif op in (0x0018, 0x0008):
+                t = int(op == 0x0018)
+                def h(c, pc, slot): c.T = t; return pc + 2
+            elif op & 0xF0FF == 0x0029:
+                def h(c, pc, slot): c.setr(n, c.T); return pc + 2
+            elif op & 0xF0FF == 0x4000:
+                def h(c, pc, slot): c.setr(n, c.r[n] << 1); return pc + 2
+            elif op & 0xF0FF == 0x4001:
+                def h(c, pc, slot): c.T = c.r[n] & 1; c.setr(n, c.r[n] >> 1); return pc + 2
+            elif op & 0xF0FF == 0x4009:                                                      # shlr2
+                def h(c, pc, slot): c.setr(n, c.r[n] >> 2); return pc + 2
+            elif op & 0xF00F == 0xF003:                                                      # fdiv FRm,FRn
+                def h(c, pc, slot): c.setf(n, c.fr[n] / c.fr[m] if c.fr[m] else float("inf")); return pc + 2
+            elif op & 0xF0FF == 0x4008:
+                def h(c, pc, slot): c.setr(n, c.r[n] << 2); return pc + 2
+            elif op & 0xF0FF == 0x4018:
+                def h(c, pc, slot): c.setr(n, c.r[n] << 8); return pc + 2
+            elif op & 0xF0FF == 0x4010:
+                def h(c, pc, slot): c.setr(n, c.r[n] - 1); c.T = int(c.r[n] == 0); return pc + 2
+            elif op & 0xF00F == 0x6007:
+                def h(c, pc, slot): c.setr(n, ~c.r[m]); return pc + 2
+            elif op & 0xF00F == 0x3008:
+                def h(c, pc, slot): c.setr(n, c.r[n] - c.r[m]); return pc + 2
+            elif op & 0xF00F == 0x2009:
+                def h(c, pc, slot): c.setr(n, c.r[n] & c.r[m]); return pc + 2
+            elif op & 0xF00F == 0x200B:
+                def h(c, pc, slot): c.setr(n, c.r[n] | c.r[m]); return pc + 2
+            elif op & 0xF00F == 0x2006:
+                def h(c, pc, slot): v = c.r[m]; c.setr(n, c.r[n] - 4); c.wmem(c.r[n], struct.pack('>I', v)); return pc + 2
+            elif op & 0xF00F == 0x6006:
+                def h(c, pc, slot):
+                    v = struct.unpack('>I', c.mem(c.r[m], 4))[0]
+                    if n != m: c.setr(m, c.r[m] + 4)
+                    c.setr(n, v); return pc + 2
+            elif op & 0xF0FF == 0x0002:
+                def h(c, pc, slot): c.setr(n, getattr(c, 'SR', 0)); return pc + 2
+            elif op & 0xF0FF == 0x400E:
+                def h(c, pc, slot): c.SR = c.r[n] & 0x3F3; return pc + 2
+            elif op & 0xF00F == 0x2002:
+                def h(c, pc, slot): c.wmem(c.r[n], struct.pack('>I', c.r[m])); return pc + 2
+            elif op >> 12 == 0x1:
+                def h(c, pc, slot): c.wmem(c.r[n] + x * 4, struct.pack('>I', c.r[m])); return pc + 2
+            elif op >> 12 == 0x5:
+                def h(c, pc, slot): c.setr(n, struct.unpack('>I', c.mem(c.r[m] + x * 4, 4))[0]); return pc + 2
+            elif op & 0xF00F == 0x6004:
+                def h(c, pc, slot):
+                    c.setr(n, c.sx8(c.mem(c.r[m], 1)[0]))
+                    if n != m: c.setr(m, c.r[m] + 1)
+                    return pc + 2
+            elif op & 0xF0FF == 0x405A:
+                def h(c, pc, slot): c.FPUL = c.r[n]; return pc + 2
+            elif op & 0xF0FF == 0xF02D:
+                def h(c, pc, slot): c.setf(n, float(c.s32(c.FPUL))); return pc + 2
+            else:
+                return super().decode(op)
+            return h
+    _CPU.append(X); return X
 
 
-# ---------------------------------------------------------------- emulator test (run before every save)
 def selftest(rom, A):
     E = _load('tests/sh2emu.py', 'sh2emu'); f2b, b2f = E.f2b, E.b2f
     X = _cpu()
@@ -1305,7 +1340,7 @@ def selftest(rom, A):
     cmd(0x82); task(); task()
     check('junk KAM: a change then sticks', kam_ok() and st()['lc_rpm'] == 2500, st())
     ram[:] = keep_ram
-    # ---- KAM: key-off and corruption (the whole KAM block is kept: +0..+0B and the overrun bytes +30 +31, both in the checksum)
+    # ---- KAM: key-off and corruption (+0..+0B and +30 +31 are all in the checksum)
     keep = kam()
     KL = 0x32
     ram2 = bytearray(0x10000); ram2[K - 0xFFFF0000:K - 0xFFFF0000 + KL] = ram[K - 0xFFFF0000:K - 0xFFFF0000 + KL]; ram[:] = ram2     # power cycle: KAM kept
@@ -1474,7 +1509,7 @@ class LiveTab:
     try:
         import theme as _T
         GREEN, GREY, AMBER, OFF = _T.ACCENT, _T.RAISED, _T.EDITED, _T.SURFACE  # on / off / waiting / not in the file
-    except ImportError:                        # no theme.py: no Tk tab
+    except ImportError:
         GREEN = GREY = AMBER = OFF = ''
 
     def __init__(self, app):
@@ -1522,7 +1557,7 @@ class LiveTab:
 
         self.buttons, self.chop_buttons, self.ri_scale = {}, [], None
         for n in NAMES:
-            if n == 'rotidle' and not _core.RI_ON: continue              # withdrawn
+            if n == 'rotidle' and not _core.RI_ON: continue
             b, sub = card(LABELS[n]); b.config(command=lambda n=n: self.press(n)); self.buttons[n] = b
             if n == 'rotidle':
                 self.ri_scale = _Slider(sub, 1000, 2000, 100, 'rpm', L, '{:.0f}')
@@ -1542,6 +1577,7 @@ class LiveTab:
         row(sub, 0, 'Time after lift-off', self.ov_dur); self.ov_dur.bind('<ButtonRelease-1>', lambda e: self.apply_ov_dur())
         self.ov_str = _Slider(sub, 0, 100, 10, '%', L, '{:.0f}')
         row(sub, 1, 'Strength', self.ov_str); self.ov_str.bind('<ButtonRelease-1>', lambda e: self.apply_ov_str())
+        if not _core.OV_ON: self.ov_button.master.master.pack_forget()
         self.msg = ttk.Label(f, text='Not connected (connect in tab 1).', style='Hint.TLabel', wraplength=T.px(820))
         self.msg.pack(anchor='w', padx=T.px(12), pady=(T.px(2), T.px(8)))
         app.after(1000, self._tick)

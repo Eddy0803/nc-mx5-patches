@@ -4,11 +4,11 @@ software does) is either answered here (E1-E8, F1-FF) or handed to the factory r
 the patches' RAM and tables, the ignition-cut PIDs match the ignition cut's own code (run on the same inputs), and
 reinstall / removal.
 usage: obdpid_emu.py rom_with_obdpid.bin"""
-import sys, struct, os, importlib.util, itertools
+import sys, struct, os, itertools
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from sh2emu import f2b, b2f, CPU, load
+from sh2emu import f2b, CPU, load
 AD, OB, IG = load('addrs'), load('build_obdpid'), load('build_igncut')
 
 class OCPU(CPU):

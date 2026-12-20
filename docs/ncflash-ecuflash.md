@@ -91,9 +91,7 @@ Every table from these patches ends in "(custom patch)". If the values look like
 Every patch's settings can also be set without either program. Each command writes a new file:
 ```
 python scripts/upgrade_igncut.py your.bin LAUNCH=4500 FS=5300 OHEN=1
-python scripts/upgrade_revmatch.py "your - igncut.bin" EN=1 UPEN=1
-python scripts/upgrade_overrun.py "your - igncut - revmatch.bin" EN=1 STR=0
-python scripts/build_tc.py "your - igncut - revmatch - overrun.bin" EN=1 SLIPKMH=3 SLIPPCT=10
+python scripts/build_tc.py "your - igncut.bin" EN=1 SLIPKMH=3 SLIPPCT=10
 ```
 
 ## Example: a typical setup

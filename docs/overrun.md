@@ -1,5 +1,7 @@
 # Timed overrun crackle
 
+> **Withdrawn (19 Dec 2026).** Drive control's Ford burble (docs/extras.md) takes its place. NC Patcher no longer offers the crackle, and saving a file that still has it takes it out. The patch file is gone. This page is kept for reference.
+
 Patch file: `patches/lfj1ee/lfj1ee_overrun.patch`. **Enable is 0 in the patch.** Turn it on in NC Flash, or tick "Crackle on" in the app, when you're ready to test.
 
 **Status: not yet tested on a car.** The logic passes the emulator tests, and it uses the same spark-advance sum the ignition cut's retard uses (which has been tested on a car). How it sounds, and how hot the exhaust gets, can only be found out on the car.

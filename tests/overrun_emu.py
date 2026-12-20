@@ -1,6 +1,6 @@
 """Emulate the overrun patch (OVR in the DFCO task slot, SPK in the spark-advance sum). usage: overrun_emu.py rom.bin
 The factory DFCO routine is replaced by a stub that writes a chosen multiplier (it is factory code we do not change)."""
-import sys, struct, os, importlib.util
+import sys, struct, os
 
 _here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _here)

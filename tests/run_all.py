@@ -23,8 +23,8 @@ def run(path):
         print(f'{name}: skipped, NC Patcher has no port for this calibration'); return None
     A, _ = core.with_switches(A)
     want = dict(igncut={},
-                revmatch={} if core.rev_available(A) else None,
-                overrun={} if core.overrun_available(A) else None,
+                revmatch={} if core.rev_offered(A) else None,
+                overrun={} if core.OV_ON and core.overrun_available(A) else None,     # (withdrawn: drive control's burble)
                 tc={'EN': 1.0} if core.tc_available(A) else None,
                 rotidle={'EN': 1.0} if core.RI.coil_addrs(A)[1] else None,
                 obd=core.obdpid_available(rom, A))

@@ -7,14 +7,13 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFG3EN
 ## Built
 - `lfg3en_igncut.patch` - ignition-cut limiter, launch control, flat-foot shift
 - `lfg3en_downshift_revmatch.patch` - rev-match, upshift hold, anti-stall
-- `lfg3en_overrun.patch` - timed overrun crackle
+- overrun crackle: withdrawn 19 Dec 2026 (drive control's Ford burble takes its place; the patch file is gone)
 - traction control: available (installed with NC Patcher or `scripts/build_tc.py`; no .patch file)
 - `addresses.json` - the addresses below; `lfg3en_custom_tables.xml` - NC Flash / EcuFlash table definitions
 
 ## Warnings and what you still have to do
 - The clutch and brake addresses come from code similarity: CONFIRM on the car with RAM snapshots before relying on them.
 - rev-match gearing (RPM per km/h) was calculated from this ROM's 5-speed manual ratios and final drive (113.8, 68.5, 48.3, 36.3, 29.5, 0) assuming stock tyre size - check it against a datalog (docs/rev-match.md) if you run different tyres.
-- overrun crackle: its duration is counted in calls of the decel fuel-cut task, assumed 90 per second (table "Overrun - Task calls per second"). Time a burst on the car and correct that table if it is off.
 
 ## Addresses
 | Name | LFJ1EE | LFG3EN | How found |
@@ -55,7 +54,6 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFG3EN
 ## Next steps
 1. Confirm the clutch and brake addresses on the car (RAM snapshots).
 2. Set your gearing in the rev-match RPM-per-km/h table.
-3. Overrun crackle is off by default: enable it and set Strength in NC Flash (docs/overrun.md).
-4. Add the table definitions to NC Flash / EcuFlash.
-5. Apply the patches to your ROM.
-6. Full Flash, then test one feature at a time with a datalog (docs/ignition-cut.md, docs/rev-match.md).
+3. Add the table definitions to NC Flash / EcuFlash.
+4. Apply the patches to your ROM.
+5. Full Flash, then test one feature at a time with a datalog (docs/ignition-cut.md, docs/rev-match.md).

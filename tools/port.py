@@ -12,13 +12,13 @@ What it does (the same steps as docs/porting-with-claude.md, automated):
      ROM and votes for the address used there; values that can be read straight from a hook site are taken
      from the site and must agree with the vote
   4. stops if anything is missing, ambiguous or below the confidence threshold - it never guesses
-  5. writes patches/<cal>/addresses.json, builds <cal>_igncut.patch and <cal>_downshift_revmatch.patch,
+  5. writes patches/<cal>/addresses.json, builds <cal>_igncut.patch (rev-match: tested, not kept - it is part of the shift controller),
      writes ncflash/<cal>_custom_tables.xml, applies both patches to a copy of your ROM, runs both emulators,
      and writes PORT_REPORT.md
 What it cannot do: confirm on your car that the clutch / brake addresses are right (do the RAM check in
 docs/porting-with-claude.md step 5), or know your gearing (set the RPM-per-km/h table). The report says so.
 """
-import argparse, collections, datetime, json, os, re, shutil, struct, subprocess, sys, importlib.util
+import argparse, collections, datetime, os, re, struct, sys, importlib.util
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, '..'))
@@ -200,7 +200,7 @@ DFCO_MULT_LOAD = 0x4595C          # LFJ1EE: mov.l of the multiplier address into
 
 
 def ram_refs(tgt, addrs):
-    """places that reference RAM in addrs (32-bit literals, or mov.w of the low half)"""
+    """factory references to these RAM bytes: 32-bit literals, and mov.w loads of their low half"""
     hits = []
     for a in addrs:
         p32 = struct.pack('>I', a); i = tgt.find(p32)
@@ -264,6 +264,63 @@ def port_overrun(ref, tgt, A, V, cs, log, W):
                  ' - check with tools/dis.py whether that is real code (data tables can look like mov.w).')
     log(f'overrun: DFCO routine 0x{d:05X} (task literal 0x{lits[0]:05X}), multiplier 0x{A["dfco_mult"]:08X}, '
         f'spark term 2 at 0x{s2:05X}, coolant 0x{A["ect"]:08X}')
+    return None
+
+
+# ---- the Ford-derived extras (fsplus, per-firing dwell cut, launch pops, shift controller, drive control, flames)
+FORD_RAM = ('eng_load', 'idle_target', 'lambda_meas', 'lambda_want', 'fuel_gmul', 'dwell_ram')
+FORD_AREAS = [(0xE3800, 0xE3C00), (0xE4000, 0xE5C00), (0xE6600, 0xE8000), (0xFD400, 0xFD800)]   # FT, drive control + flames,
+#   heat guard + shift controller + launch pops, fsplus. (0xE5C00-E65FF is reserved: not checked.)
+CUTCHAIN_ORGS = (0xFB400, 0xE3C00)          # the per-firing dwell cut: 0xFB400 as on LFJ1EE, else 0xE3C00
+FORD_KAM = range(0xFFFF3C50, 0xFFFF3D94)    # keep-alive RAM of launch pops, shift controller, heat guard, flames, drive control
+FORD_PATCH_RAM = list(range(0xFFFFAC90, 0xFFFFAC9A)) + [0xFFFFACF2]   # fsplus, cut chain
+
+
+def _refs_lit(rom, start, n, value):
+    """a mov.l @(disp,PC) between start and start + n loads value"""
+    return any(u16(rom, pc) >> 12 == 0xD and lit_of(rom, pc)[1] == value for pc in range(start, start + n, 2))
+
+
+def port_ford(ref, tgt, A, log, W):
+    """find what the Ford-derived extras need; fills A (the FORD_KEYS of scripts/addrs.py, and cutchain_org when it is
+    not 0xFB400), returns None or the reason they can't be built"""
+    if not (A.get('coil_sched') and A.get('coil_lit')): return 'no COP coil hook addresses (coil_sched / coil_lit)'
+    if A.get('pedal_copy2'): return 'two-path throttle software (the shift controller takes over one pedal path only)'
+    if A.get('dfco_mult') is None or A.get('spark2_term') is None: return 'the overrun addresses were not found'
+    got = {}
+    for k in FORD_RAM:
+        v, agree, mapped = vote(ref, tgt, REF[k])
+        got[k] = (v, agree, mapped)
+    for k in ('idle_target', 'lambda_want', 'fuel_gmul', 'dwell_ram'):
+        v, agree, mapped = got[k]
+        if v is None or agree < MIN_AGREE or agree < MIN_SHARE * mapped:
+            return f'{k}: no confident answer ({agree}/{mapped} references agree)'
+    # engine load and lambda measured have few references: each must have 2 agreeing, and they must sit as on LFJ1EE
+    (ld, la, lm), (mm, ma, mmp) = got['eng_load'], got['lambda_meas']
+    if ld is None or mm is None or la < MIN_AGREE or ma < MIN_AGREE or ld - mm != REF['eng_load'] - REF['lambda_meas']:
+        return (f'engine load / lambda measured: no confident answer ({la}/{lm} and {ma}/{mmp} references agree, '
+                f'0x{ld or 0:08X} / 0x{mm or 0:08X})')
+    if not _refs_lit(tgt, A['dwell_site'], 0x60, got['dwell_ram'][0]):
+        return f'the coil charge time 0x{got["dwell_ram"][0]:08X} is not written next to the dwell site'
+    for k in ('sched', 'fuel_fn'):
+        a = map_addr(ref, tgt, REF[k])
+        if a is None: return f'{k}: the routine (LFJ1EE 0x{REF[k]:X}) was not found'
+        lits = [x for x in range(0, len(tgt), 4) if u32(tgt, x) == a]
+        if len(lits) != 1: return f'{k} at 0x{a:05X} is called from {len(lits)} literals (LFJ1EE: 1)'
+        got[k], got[k + '_lit'] = a, lits[0]
+    if not _refs_lit(tgt, got['fuel_fn'], 0x40, got['fuel_gmul'][0]):
+        return f'the fuel loop routine 0x{got["fuel_fn"]:05X} does not set the fuel multiplier 0x{got["fuel_gmul"][0]:08X}'
+    # (0xE0000-0xF3FFF is inside the factory checksum: NC Patcher corrects the checksums when it saves)
+    for a, b in FORD_AREAS:
+        if not all(x == 0xFF for x in tgt[a:b]): return f'flash 0x{a:05X}-0x{b - 1:05X} is not empty'
+    org = next((o for o in CUTCHAIN_ORGS if all(x == 0xFF for x in tgt[o:o + 0x80])), None)
+    if org is None: return 'no free flash for the per-firing dwell cut (0xFB400 or 0xE3C00)'
+    hits = [h for h in ram_refs(tgt, list(FORD_KAM) + FORD_PATCH_RAM) if h[2] == '32-bit literal']
+    if hits: return 'their RAM is used by the factory code: ' + ', '.join(f'0x{a:08X} (literal at 0x{p:05X})' for a, p, _ in hits[:4])
+    for k in FORD_RAM: A[k] = got[k][0]
+    A['sched'], A['sched_lit'], A['fuel_fn'], A['fuel_lit'] = got['sched'], got['sched_lit'], got['fuel_fn'], got['fuel_fn_lit']
+    if org != CUTCHAIN_ORGS[0]: A['cutchain_org'] = org
+    log('Ford extras: ' + ', '.join(f'{k} 0x{A[k]:X}' for k in AD.FORD_KEYS) + f', dwell cut at 0x{org:05X}')
     return None
 
 
@@ -409,9 +466,9 @@ def port(ref, tgt, cal, args, log):
             A['igncut_pedal'] = A['pedal_in']; A['pedal_in'] = src
         log(f'pedal copy at 0x{A["pedal_copy"]:05X}, task-list literals {[hex(x) for x in A["task_literals"]]}')
     # rev-match RAM free?  (and traction control's, which runs from the same task slot)
-    ram_hits = code_ram_refs(tgt, [x for k in ('RAM_REVMATCH', 'RAM_REVMATCH_SW', 'RAM_CLUTCHSLIP', 'RAM_IGNCUT')
+    ram_hits = ram_refs(tgt, [x for k in ('RAM_REVMATCH', 'RAM_REVMATCH_SW', 'RAM_CLUTCHSLIP', 'RAM_IGNCUT')
                                    for x in range(*LY.RAM[k])])   # rev-match state, switch + delay, clutch slip; ignition cut latch
-    A['tc_ram_hits'] = code_ram_refs(tgt, range(*TC_RAM))
+    A['tc_ram_hits'] = ram_refs(tgt, range(*TC_RAM))
     A['gears'] = AD.gears_from_rom(gb)
     A['wheel_speeds'] = AD.find_wheel_speeds(tgt)          # CAN 0x4B0 buffer, shown live in NC Patcher (optional)
     if A['wheel_speeds'] is None:
@@ -430,6 +487,11 @@ def port(ref, tgt, cal, args, log):
         for k in ('dfco_routine', 'dfco_lit', 'dfco_mult', 'spark2_site', 'spark2_orig', 'spark2_term'):
             A[k] = None
         log('overrun: not built - ' + A['overrun_problem'])
+    # the Ford-derived extras (optional)
+    A['ford_problem'] = port_ford(ref, tgt, A, log, W)
+    if A['ford_problem']:
+        W.append('Ford-derived extras (shift controller, drive control, launch pops, flames) NOT available: ' + A['ford_problem'] +
+                 '. NC Patcher then offers no rev-match either: it runs only with the shift controller.')
     A['verified_on_car'] = False
     return A, V, W, ram_hits
 
@@ -468,25 +530,6 @@ def stage_writes(tgt, dst, src):
                         l2 = (q & ~3) + 4 + (v & 0xFF) * 4
                         if l2 + 4 <= len(tgt) and u32(tgt, l2) == src: return True
     return False
-
-
-def code_ram_refs(tgt, addrs):
-    """factory references to these RAM bytes: 32-bit literals, and mov.w loads of their low half"""
-    hits = []
-    for a in addrs:
-        p32 = struct.pack('>I', a); i = tgt.find(p32)
-        while i >= 0:
-            if i % 4 == 0: hits.append((a, i, '32-bit literal'))
-            i = tgt.find(p32, i + 1)
-        p16 = struct.pack('>H', a & 0xFFFF); i = tgt.find(p16)
-        while i >= 0:
-            if i % 2 == 0:
-                for pc in range(max(0, i - 512), i, 2):
-                    w = u16(tgt, pc)
-                    if w >> 12 == 0x9 and pc + 4 + (w & 0xFF) * 2 == i:
-                        hits.append((a, pc, 'mov.w')); break
-            i = tgt.find(p16, i + 1)
-    return hits
 
 
 def changed_ranges(a, b):
@@ -581,29 +624,29 @@ def run_port(ref_path, rom_path, cal, out=None, clutch=None, brake=None, allow_c
     if not build_rev:
         W.append('Traction control NOT available: it runs from the same task slot as rev-match.')
     A['tc_ok'] = build_tc
-    build_ov = not A.get('overrun_problem')
-    if not build_ov:
-        W.append('Overrun crackle NOT built: ' + A['overrun_problem'] + '.')
-    else:
-        W.append('overrun crackle: its duration is counted in calls of the decel fuel-cut task, assumed 90 per second '
-                 '(table "Overrun - Task calls per second"). Time a burst on the car and correct that table if it is off.')
+    # the overrun crackle is withdrawn (drive control's Ford burble takes its place): no patch file, no tables. Its
+    # addresses (decel fuel cut, second spark term) are still found: drive control and flames hook the same places.
+    build_ov = False
+    if A.get('overrun_problem'):
+        W.append('Drive control and flames NOT available: ' + A['overrun_problem'] + '.')
     # ---- write addresses + build
     os.makedirs(out, exist_ok=True)
-    A.pop('rev_problem', None); A.pop('overrun_problem', None)
+    shc = not A.get('ford_problem')                  # rev-match only goes in with the shift controller (NC Patcher)
+    A.pop('rev_problem', None); A.pop('overrun_problem', None); A.pop('ford_problem', None)
     addr_json = os.path.join(out, 'addresses.json')
     open(addr_json, 'w', encoding='utf-8').write(AD.to_json(A))
     IG = _load('build_igncut'); RV = _load('build_revmatch'); OV = _load('build_overrun')
     tmp = os.path.join(out, '_stock.bin'); open(tmp, 'wb').write(tgt)
     try:
         pi = IG.build(tmp, out, A=A)
-        pr = RV.build(tmp, out, A=A) if build_rev else None
+        pr = RV.build(tmp, out, A=A) if build_rev else None     # emulator test only: NC Patcher builds rev-match
         po = OV.build(tmp, out, A=A) if build_ov else None
     finally:
         os.remove(tmp)
     defs_src = os.path.join(REPO, 'ncflash', 'lfj1ee_custom_tables.xml')
     defs = defs_path or os.path.join(out, f'{cal.lower()}_custom_tables.xml')
     txt = open(defs_src, encoding='utf-8').read().replace('(NC Flash / EcuFlash metadata format, LFJ1EE)', f'(NC Flash / EcuFlash metadata format, {cal})')
-    if not build_rev:
+    if not (build_rev and shc):
         txt = '\n'.join(l for l in txt.splitlines() if 'DBW - ' not in l)
     if not build_ov:
         txt = '\n'.join(l for l in txt.splitlines() if 'Overrun - ' not in l)
@@ -628,14 +671,16 @@ def run_port(ref_path, rom_path, cal, out=None, clutch=None, brake=None, allow_c
             log(f'{t}: {results[t][0]}')
     finally:
         os.remove(test_rom); os.remove(test_json)
+        if pr and os.path.exists(pr): os.remove(pr)
     rng = changed_ranges(tgt, patched)
     ok = all(v[0] == 'ALL PASS' for v in results.values())
     # ---- report
     R = [f'# Port report: {cal}', '', f'Generated {datetime.date.today()} from a stock {cal} ROM and the stock LFJ1EE reference.',
          '', f'**Emulators: {"ALL PASS" if ok else "FAILED - do not flash"}.** **Not tested on a car.**', '',
          '## Built', f'- `{os.path.basename(pi)}` - ignition-cut limiter, launch control, flat-foot shift']
-    R.append(f'- `{os.path.basename(pr)}` - rev-match, upshift hold, anti-stall' if pr else '- rev-match: **not built** (see warnings)')
-    R.append(f'- `{os.path.basename(po)}` - timed overrun crackle' if po else '- overrun crackle: **not built** (see warnings)')
+    R.append('- rev-match base: emulator-tested; it goes in with the shift controller (NC Patcher), no .patch file' if pr
+             else '- rev-match / shift controller: **not possible** (see warnings)')
+    R.append('- overrun crackle: withdrawn (drive control\'s Ford burble takes its place)')
     R.append('- traction control: available (installed with NC Patcher or `scripts/build_tc.py`; no .patch file)' if build_tc
              else '- traction control: **not available** (see warnings)')
     R += [f'- `addresses.json` - the addresses below; `{os.path.basename(defs)}` - NC Flash / EcuFlash table definitions', '',
@@ -675,8 +720,49 @@ def run_port(ref_path, rom_path, cal, out=None, clutch=None, brake=None, allow_c
     report = os.path.join(out, 'PORT_REPORT.md')
     open(report, 'w', encoding='utf-8').write('\n'.join(R) + '\n')
     return {'ok': ok, 'error': None if ok else 'emulator failures - do not flash', 'out': out, 'report': report,
-            'patches': [pi] + ([pr] if pr else []) + ([po] if po else []), 'defs': defs, 'warnings': W, 'addresses': addr_json,
+            'patches': [pi] + ([po] if po else []), 'defs': defs, 'warnings': W, 'addresses': addr_json,
             'A': A, 'V': V, 'cal': cal, 'log': lines, 'emulators': {t: v[0] for t, v in results.items()}}
+
+
+# ---------------------------------------------------------------- the Ford-derived extras on an existing port
+FORD_SECTION = '## Ford-derived extras'
+
+
+def update_ford(ref_path, rom_path, folder, log=print):
+    """add (or refresh) the Ford-derived extras' addresses in an existing port (folder/addresses.json, which keeps
+    everything else, the COP coil addresses included) and its PORT_REPORT.md. -> None or the reason they can't be built"""
+    ref = open(ref_path, 'rb').read(); tgt = open(rom_path, 'rb').read()
+    p = os.path.join(folder, 'addresses.json')
+    A = AD.from_json(open(p, encoding='utf-8').read())
+    if not AD.is_cal(tgt, A): return f'{rom_path} is not a stock {A["cal"]} ROM'
+    for k in AD.FORD_KEYS + ('cutchain_org',): A.pop(k, None)
+    W = []
+    why = port_ford(ref, tgt, A, log, W)
+    old = open(p, encoding='utf-8').read()
+    open(p, 'w', encoding='utf-8').write(AD.to_json(A) + ('\n' if old.endswith('\n') else ''))
+    rp = os.path.join(folder, 'PORT_REPORT.md')
+    if os.path.exists(rp):
+        text = open(rp, encoding='utf-8').read()
+        if FORD_SECTION in text:                                   # replace the old section (up to the next heading)
+            head, rest = text.split(FORD_SECTION, 1)
+            nxt = rest.find('\n## ')
+            text = head.rstrip('\n') + '\n' + (rest[nxt:] if nxt >= 0 else '\n')
+        sec = [FORD_SECTION, '']
+        if why:
+            sec.append(f'**Not available**: {why}. The shift controller, drive control (Ford burble, anti-jerk, fuel-cut return), '
+                       'launch pops, flames, heat guard and the per-firing dwell cut are not offered for this calibration. '
+                       'Neither is rev-match (downshift blip, upshift hold, anti-stall): it runs only with the shift controller.')
+        else:
+            sec.append('Available (shift controller, drive control, launch pops, flames, heat guard, per-firing dwell cut). '
+                       '**Not tested on a car on this calibration.**')
+            sec += ['', '| Name | LFJ1EE | ' + A['cal'] + ' |', '|---|---|---|']
+            sec += [f'| {k} | `0x{REF[k]:X}` | `0x{A[k]:X}` |' for k in AD.FORD_KEYS]
+            sec.append(f'| per-firing dwell cut flash | `0xFB400` | `0x{A.get("cutchain_org", 0xFB400):X}` |')
+        marker = '\n## Addresses'
+        if marker in text: text = text.replace(marker, '\n' + '\n'.join(sec) + '\n' + marker, 1)
+        else: text = text.rstrip('\n') + '\n\n' + '\n'.join(sec) + '\n'
+        open(rp, 'w', encoding='utf-8').write(text)
+    return why
 
 
 # ---------------------------------------------------------------- problem report for a GitHub issue
@@ -738,17 +824,6 @@ def issue_report(r, tool='tools/port.py'):
     return _private(title), _private('\n'.join(out))
 
 
-def issue_url(title, body, limit=6500):
-    """new-issue link with the title and body filled in (cut short if the browser link would get too long)"""
-    from urllib.parse import quote
-    note = '\n\n_(Report cut short to fit the link: please drag the saved report file into this issue.)_'
-    b = body
-    while len(quote(b)) > limit:
-        b = b[:int(len(b) * 0.85)]
-    if b != body: b += note
-    return f'{ISSUES_URL}?title={quote(title)}&body={quote(b)}&labels=port'
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--ref', required=True, help='stock LFJ1EE ROM (the reference)')
@@ -758,8 +833,14 @@ def main():
     ap.add_argument('--allow-call-rate', action='store_true',
                     help='build rev-match even though the pedal copy is not called from exactly 2 task lists')
     ap.add_argument('--out', help='output folder (default patches/<cal>)')
+    ap.add_argument('--ford-only', action='store_true',
+                    help='only add the Ford-derived extras\' addresses to an existing port (keeps the rest of addresses.json)')
     a = ap.parse_args()
     cal = a.cal.upper()
+    if a.ford_only:
+        why = update_ford(a.ref, a.rom, a.out or os.path.join(REPO, 'patches', cal.lower()))
+        print('Ford-derived extras: ' + (f'NOT available - {why}' if why else 'available'))
+        sys.exit(0)
     defs = None if a.out else os.path.join(REPO, 'ncflash', f'{cal.lower()}_custom_tables.xml')
     r = run_port(a.ref, a.rom, cal, a.out, a.clutch, a.brake, a.allow_call_rate, defs)
     if needs_report(r):

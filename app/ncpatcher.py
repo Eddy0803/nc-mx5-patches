@@ -5,7 +5,7 @@ Tab 1: check my car - connect through a J2534 interface (read-only), identify th
 Tab 2: drop your ECU file, check the addresses, choose features and settings, save a patched file (flash it with NC Flash).
 Top bar: report a problem or request a feature (to the project's Google Form, only when the user presses Submit).
 """
-import os, platform, queue, struct, sys, threading, traceback
+import os, platform, queue, sys, threading, traceback
 
 if sys.stdout is None: sys.stdout = open(os.devnull, 'w')      # windowed .exe has no console
 if sys.stderr is None: sys.stderr = open(os.devnull, 'w')
@@ -182,7 +182,7 @@ class FeedbackDialog(tk.Toplevel):
         a = self.app
         log = (a.log1.get('1.0', 'end') + a.log3.get('1.0', 'end')) if self.inc_log.get() else None
         names = [os.path.basename(p) for p in (a.rom_path,) + tuple(a.saved_paths) if p]
-        names += [os.path.splitext(n)[0] for n in names if len(os.path.splitext(n)[0]) > 3]   # also without the extension
+        names += [os.path.splitext(n)[0] for n in names if len(os.path.splitext(n)[0]) > 3]
         return core.make_feedback(self.kind.get(), self.ttl.get() or '(no title yet)', self.desc.get('1.0', 'end'),
                                   self.details() if self.inc_details.get() else None, log, self.contact.get(), VERSION, names)
 
@@ -289,7 +289,7 @@ class Section(ttk.Frame):
             self.chk = ttk.Checkbutton(hdr, text=check_text, variable=var, state=check_state)
             self.chk.pack(side='right', padx=px(4))
         self.body = ttk.Frame(self)
-        self.what = ttk.Label(self.body, text='', style='Hint.TLabel', wraplength=px(860), justify='left')   # what it does
+        self.what = ttk.Label(self.body, text='', style='Hint.TLabel', wraplength=px(860), justify='left')
         self.content = ttk.Frame(self.body); self.content.pack(fill='x')
         self.sub = ttk.Frame(self.body); self.sub.pack(fill='x', padx=(px(18), px(2)), pady=(0, px(4)))
         self.is_open = bool((core.settings().get('sections') or {}).get(key, False))
@@ -340,7 +340,6 @@ class App(tk.Tk):
         self._build_bottom_bar()
         nb = ttk.Notebook(self); nb.pack(fill='both', expand=True, padx=px(6), pady=px(6))
         self.nb = nb
-        # top right, in the free space beside the tabs: report a problem / request a feature
         fb = ttk.Frame(self); fb.place(relx=1.0, x=-px(10), y=px(6), anchor='ne')
         self.btn_problem = ttk.Button(fb, text='Report a problem', command=lambda: FeedbackDialog(self, 'problem'))
         self.btn_problem.pack(side='left')
@@ -357,7 +356,7 @@ class App(tk.Tk):
         self.editor = editor.EditorTab(self, self.t_ed, px, PAD, T)
         self.logger = dashboard.Dashboard(self, self.t_log, px, PAD, T)
         self.attach_addons()
-        self.nb.select(self.t1 if core.settings().get('guide_done') else self.t3)   # first start: the guided car check
+        self.nb.select(self.t1 if core.settings().get('guide_done') else self.t3)
         self.after(100, self.pump)
         self.protocol('WM_DELETE_WINDOW', self.quit_app)
         if dragdrop:                                            # an ECU file dropped anywhere on the window -> tab 2
@@ -477,7 +476,7 @@ class App(tk.Tk):
         m0 = core.settings().get('cut_method', 'dwell')
         self.cut_method = tk.StringVar(value=m0 if m0 in ('dwell', 'coil') else 'dwell')
         self.cut_rb = {}
-        for k, txt in (('chain', 'Per-firing dwell (LFJ1EE, car-tested)'),
+        for k, txt in (('chain', 'Per-firing dwell (car-tested on LFJ1EE)'),
                        ('dwell', 'Dwell (car-tested)'),
                        ('coil', 'Coil hook (old: does not cut on LFJ1EE)')):
             self.cut_rb[k] = ttk.Radiobutton(cm, text=txt, value=k, variable=self.cut_method)
@@ -486,15 +485,16 @@ class App(tk.Tk):
         self.cut_rb['chain'].grid = lambda: self.cut_rb['chain'].pack(side='left', padx=(0, px(10)), before=self.cut_rb['dwell'])
         # rev-match
         self.rv_on = tk.BooleanVar(value=True)
-        srv = section('revmatch', 'Downshift rev-match, upshift hold, anti-stall', self.rv_on)
+        srv = section('revmatch', 'Shift controller (Ford style): downshift blip, upshift hold, anti-stall', self.rv_on)
         self.rv_chk = srv.chk; g = srv.content
         self.rv_en, self.rv_up, self.rv_as, self.rv_sw = tk.BooleanVar(), tk.BooleanVar(), tk.BooleanVar(), tk.BooleanVar()
-        ttk.Checkbutton(g, text='Rev-match on downshifts (clutch + brake)', variable=self.rv_en).grid(row=1, column=0, columnspan=2, sticky='w', **PAD)
+        ttk.Checkbutton(g, text='Downshift blip (clutch + brake)', variable=self.rv_en).grid(row=1, column=0, columnspan=2, sticky='w', **PAD)
         ttk.Checkbutton(g, text='Upshift hold (clutch, no brake)', variable=self.rv_up).grid(row=2, column=0, columnspan=2, sticky='w', **PAD)
         ttk.Checkbutton(g, text='Anti-stall', variable=self.rv_as).grid(row=3, column=0, columnspan=2, sticky='w', **PAD)
         ttk.Checkbutton(g, text='Downshift on/off switch (stopped: clutch + 3 brake taps)', variable=self.rv_sw).grid(row=4, column=0, columnspan=2, sticky='w', **PAD)
         self.rv_cs = tk.BooleanVar(); self.rv_cs_chk = ttk.Checkbutton(g, text='Clutch-slip protection (cut pedal while the clutch slips)', variable=self.rv_cs)
         self.rv_cs_chk.grid(row=20, column=0, columnspan=2, sticky='w', **PAD)
+        if not core.CS_ON: self.rv_cs_chk.grid_remove()
         # clutch hold delay: how long the clutch must stay down before downshift rev-match / upshift hold act
         cf = ttk.Frame(g); cf.grid(row=5, column=0, columnspan=2, sticky='we', padx=px(6), pady=(px(4), 0))
         self.rv_cd = tk.DoubleVar(value=self.CD_DEFAULT_MS)
@@ -567,6 +567,7 @@ class App(tk.Tk):
         self.ov_sport_note.grid(row=6, column=0, columnspan=5, sticky='w', padx=px(6), pady=(0, px(6)))
         autowrap(self.ov_sport_note, o)
         autowrap(lam_hint, o); autowrap(self.ov_note, o)
+        if not core.OV_ON: sov.pack_forget()                 # withdrawn: every save takes it out
         # rotational idle (DSC/TCS off = on; COP rotating cuts + air bump)
         self.ri_on, self.ri_en = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.ri_vars = {k: tk.StringVar() for k in ('TARGET', 'AIRPED', 'PERIOD', 'NCUT', 'MAXT')}
@@ -591,8 +592,7 @@ class App(tk.Tk):
         self.ri_note.config(text=self.ri_note_default)
         if not core.RI_ON: sri.pack_forget()                 # withdrawn: no section, and every save takes it out
         # traction control (scaled: timing, dropped sparks, throttle; through the ignition cut)
-        # Withdrawn from the public app until tested on a car (core.TC_ON): then this box only offers to remove it from a
-        # file that already has it.
+        # Not offered until car-tested (core.TC_ON): only removes it from a file that already has it.
         self.tc_on, self.tc_en, self.tc_rm = tk.BooleanVar(value=False), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.tc_tq = tk.BooleanVar(value=False)              # prototype: throttle stage through the ECU torque limit
         self.tc_vars = {k: tk.StringVar() for k in ('SLIPKMH', 'SLIPPCT', 'PMIN')}
@@ -668,7 +668,7 @@ class App(tk.Tk):
         md = rv.get('MINDEC', float('nan'))                           # km/h/s; NaN = older version without it -> default
         self.decel_moved(core.RV.DEFAULTS['MINDEC'] if md != md else max(0.0, min(float(self.DECEL_MAX), md)))
         ov = dict(core.OV.DEFAULTS); ov.update({k: v for k, v in ((st or {}).get('ov') or {}).items() if v == v})
-        self.ov_on.set(bool((st or {}).get('overrun'))); self.ov_en.set(ov['EN'] > 0)
+        self.ov_on.set(core.OV_ON and bool((st or {}).get('overrun'))); self.ov_en.set(ov['EN'] > 0)
         self.ov_str.set(ov['STR']); self.ov_str_lbl.config(text=f"{ov['STR']:.0f}%"); self.ov_dur.set(f"{ov['DUR']:g}")
         self.ov_sport.set(ov.get('SPEN', 0) > 0)
         tcv = dict(core.TC.DEFAULTS)
@@ -883,15 +883,15 @@ class App(tk.Tk):
         if st.get('cutchain'): self.cut_method.set('chain')                 # the file's own cut method (an old coil-hook
         elif core.igncut_method(rom, A) == 'dwell': self.cut_method.set('dwell')   # cut keeps the default: it never cut)
         self.addons_for(A)
-        rv_ok = core.rev_available(A)
+        rv_ok = core.rev_offered(A)
         self.rv_chk.config(state='normal' if rv_ok else 'disabled')
         if not rv_ok: self.rv_on.set(False)
-        cs_ok = rv_ok and core.RV.clutchslip_available(A)                 # needs the CAN wheel-speed buffer
+        cs_ok = core.CS_ON and rv_ok and core.RV.clutchslip_available(A)                 # needs the CAN wheel-speed buffer
         self.rv_cs_chk.config(state='normal' if cs_ok else 'disabled')
         if not cs_ok: self.rv_cs.set(False)
-        self.rv_note.config(text='' if rv_ok else 'Rev-match is not available for this calibration: its throttle software is laid '
-                                                  'out differently (see docs/calibrations.md).')
-        ov_ok = core.overrun_available(A)
+        self.rv_note.config(text='' if rv_ok else 'Rev-match is not available for this calibration: it runs only with the shift '
+                                                  'controller, which this calibration can\'t take (see docs/calibrations.md).')
+        ov_ok = core.OV_ON and core.overrun_available(A)
         self.ov_chk.config(state='normal' if ov_ok else 'disabled')
         if not ov_ok:
             self.ov_on.set(False)
@@ -934,7 +934,7 @@ class App(tk.Tk):
     def save_patched(self):
         if not self.rom: return
         try:
-            A, tcs = self.entered_addresses()                        # the addresses box: used for building AND testing
+            A, tcs = self.entered_addresses()
             ig = self._ig_values() if self.ig_on.get() else None
             rv = None
             if self.rv_on.get():
@@ -1031,7 +1031,7 @@ class App(tk.Tk):
                                          initialdir=os.path.dirname(self.rom_path), defaultextension='.bin', filetypes=[('ECU files', '*.bin')])
         if not p: self.progress(None, 'Not saved'); return
         over = os.path.abspath(p) == os.path.abspath(self.rom_path)
-        if over and os.path.exists(p):                                   # saving over the open file: the old one into backups
+        if over and os.path.exists(p):                                   # the old file goes into backups
             b = core.backup(p)
             self.log_to(self.log1, f'Old version kept as {b}')
         open(p, 'wb').write(rom); self.saved_paths.append(p); self.current_file = p
@@ -1076,7 +1076,6 @@ class App(tk.Tk):
         f = ttk.Frame(t); f.pack(fill='x', padx=px(8))
         self.conn_lbl = ttk.Label(f, text='Not connected - connect with the bar at the bottom of the window.',
                                   wraplength=px(860)); self.conn_lbl.grid(row=1, column=0, columnspan=3, sticky='w', **PAD)
-        # pedal check
         g = ttk.LabelFrame(t, text='Pedal check: confirms which RAM bytes are the brake and clutch switches'); g.pack(fill='x', padx=px(8), pady=px(6))
         ttk.Label(g, text='Ignition on, engine off. Press each button and do what it says; each capture takes a few seconds.',
                   wraplength=px(840)).grid(row=0, column=0, columnspan=5, sticky='w', **PAD)
@@ -1090,7 +1089,6 @@ class App(tk.Tk):
         self.btn_confirm = ttk.Button(g, text='Use these addresses', command=self.save_switches, state='disabled')
         self.btn_confirm.grid(row=2, column=3, columnspan=2, sticky='e', **PAD)
         self.found_lbl = ttk.Label(g, text='', wraplength=px(840)); self.found_lbl.grid(row=3, column=0, columnspan=5, sticky='w', **PAD)
-        # TCS button (optional): overrun sport mode + rotational idle
         k = ttk.LabelFrame(t, text='Optional - TCS button, for overrun "sport mode"'); k.pack(fill='x', padx=px(8), pady=px(6))
         tcs_help = ttk.Label(k, text='Ignition ON, engine OFF, parked. Capture with TCS on (normal), then press '
                                      'the DSC button ONCE (TCS OFF light on) and capture again. Keep switching back and forth: '
@@ -1178,22 +1176,27 @@ class App(tk.Tk):
     def attach_addons(self):
         """the features that live in their own modules. Order matters: each wraps core.patch, the last one outermost"""
         nb = self.nb
-        obdxwin.install(self); elm327.install(self)            # more adapters in the interface list
-        patchrm.attach(self)                                   # remove unticked patches (first: innermost)
-        fsplus.attach(self)                                    # brap, smart flat shift
-        vdyno.attach(self)                                     # virtual dyno from a log
+        obdxwin.install(self); elm327.install(self)
+        patchrm.attach(self)                                   # first: innermost
+        fsplus.attach(self)
+        vdyno.attach(self)
         lcpop.attach(self)                                     # launch pops (before cutchain)
-        shiftctl.attach(self)                                  # upshift hold, autoblip, anti-stall
-        flames.attach(self)                                    # exhaust flames (after shiftctl, before heatguard)
+        shiftctl.attach(self)
+        flames.attach(self)                                    # after shiftctl, before heatguard
         heatguard.attach(self)
-        cutchain.attach(self)                                  # per-firing dwell cut (before livesw)
+        cutchain.attach(self)                                  # before livesw
+        try:                                                   # drive control (Ford burble, anti-jerk, fuel-cut return)
+            import drivectl
+            drivectl.attach(self)
+        except ImportError:
+            drivectl = None
         self.cut_rb['chain'].grid()
         if core.settings().get('cut_method', 'chain') == 'chain': self.cut_method.set('chain')
-        livesw.attach(self)                                    # live switches (after every patch above)
+        livesw.attach(self)                                    # after every patch above
         lcpop.attach_live(self); heatguard.attach_live(self)
         flames.attach_live(self)
-        multimap.attach(self)                                  # 95 / 99 octane maps (outside livesw)
-        self.patch_notes()                                     # what each patch does; patches that can't go together
+        multimap.attach(self)                                  # outside livesw
+        self.patch_notes()
         w = min(px(1300), int(self.winfo_screenwidth() * 0.95))        # more tabs: keep the buttons at the top right clear of them
         self.geometry(f'{w}x{min(px(800), int(self.winfo_screenheight() * 0.9))}')
         self.addon_order = {}                                  # section -> its place among its neighbours
@@ -1224,20 +1227,25 @@ class App(tk.Tk):
                     chk.bind('<ButtonRelease-1>', lambda e: self.after_idle(lambda: setattr(self, '_ticked', None)), add='+')
 
     def addons_for(self, A):
-        """show the add-ons' sections only for the calibration they are made for (no file open: all of them)"""
-        ok = not A or livesw.supported(A)
-        mine = {self.sections[k] for k in ADDON_SECTIONS if k in self.sections}
+        """show the add-ons' sections only for the calibrations they are made for (no file open: all of them). The
+        Ford-derived extras: every calibration ported for them; live switches and the 95/99 maps: LFJ1EE"""
+        sup = {'fsx_brap': fsplus.supported, 'fsx_smart': fsplus.supported, 'lcpop': lcpop.supported,
+               'shiftctl': shiftctl.supported, 'flames': flames.supported, 'heatguard': heatguard.supported}
+        if sys.modules.get('drivectl'): sup['drivectl'] = sys.modules['drivectl'].supported
+        ok_of = {k: not A or bool(sup.get(k, livesw.supported)(A)) for k in ADDON_SECTIONS}
+        show = {self.sections[k]: ok_of[k] for k in ADDON_SECTIONS if k in self.sections}
         for order in self.addon_order.values():
-            if all(bool(w.winfo_manager()) == ok for w, _ in order if w in mine): continue
+            if all(bool(w.winfo_manager()) == show[w] for w, _ in order if w in show): continue
             for w, _ in order: w.pack_forget()
             for w, info in order:
-                if ok or w not in mine: w.pack(**info)
+                if show.get(w, True): w.pack(**info)
+        cc = not A or cutchain.supported(A)
         self.cut_rb['chain'].pack_forget()
-        if ok: self.cut_rb['chain'].grid()
+        if cc: self.cut_rb['chain'].grid()
         elif self.cut_method.get() == 'chain': self.cut_method.set('dwell')
-        if not ok:
-            for v in ('fsx_ben', 'fsx_smen', 'fsx_lcen', 'pop_on', 'lsw_on', 'mm_on', 'heg_on'):
-                if hasattr(self, v): getattr(self, v).set(False)
+        for v, k in (('fsx_ben', 'fsx_brap'), ('fsx_smen', 'fsx_smart'), ('pop_on', 'lcpop'),
+                     ('lsw_on', 'livesw'), ('mm_on', 'multimap'), ('heg_on', 'heatguard')):
+            if not ok_of[k] and hasattr(self, v): getattr(self, v).set(False)
 
     # ------------------------------------------------------------------ bottom bar: connection + progress
     def _build_bottom_bar(self):
@@ -1416,7 +1424,7 @@ class App(tk.Tk):
         for b in list(self.snap_btns.values()) + list(self.tcs_btns.values()): b.config(state='normal')
         if err:
             self.log_to(self.log3, f'Capture failed: {err}'); return
-        if which in self.tcs_btns:                                   # TCS button captures (any number of each, alternating)
+        if which in self.tcs_btns:
             if self.tcs_seq and self.tcs_seq[-1] == which:
                 self.log_to(self.log3, 'Same TCS state twice in a row: that capture is not used. Press the DSC button and '
                                        'capture the other state - alternating is what rules out bytes that just drift.')

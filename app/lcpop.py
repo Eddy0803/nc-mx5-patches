@@ -1,4 +1,4 @@
-"""Launch pops (LFJ1EE): launch control that holds like a tuned VW / Audi. The pops work on the car
+"""Launch pops (LFJ1EE, and every calibration ported for the Ford-derived extras; the addresses below are LFJ1EE's): launch control that holds like a tuned VW / Audi. The pops work on the car
 (18 Dec 2026); the extra fuel is not yet tested on a car.
 
 The plain launch cut drops every spark above Launch RPM and brings them all back 100 rpm lower: a slow bounce. Near the
@@ -29,7 +29,7 @@ Where it hooks in (all put back on removal):
   - the fuel loop's call to 0x42D26 (literal 0x17C04), which sets the global fuel multiplier FFFF745C from the file
     just before the three pulse-width routines (0x42D38, 0x42D9E, 0x42E04) multiply by it: while the pops hold, the
     multiplier is raised by the extra fuel %, so the mixture runs a little rich. Nothing else reads FFFF745C.
-fsplus's own launch crackle (skip 1 in N, which can't hold the revs) is switched off in the file.
+It took the place of fsplus's launch crackle (skip 1 in N, which couldn't hold the revs): that is withdrawn.
 
 Flash 0xE7800-0xE7FFF. RAM FFFF3C50-3C6F (keep-alive, behind multimap's): +0 u32 the chosen pops a second
 (0x50, file's default, Hz, ~Hz; anything else = the file's default), the rest is working data set up at each start.
@@ -48,7 +48,7 @@ PREV_CHAIN, PREV_SPARK, PREV_SUP, PREV_DATA, SLOT_LA, SLOT_EN, HOOK, VER = (AREA
 TBL = {'HZ': AREA + 0x20, 'RET': AREA + 0x24, 'PED': AREA + 0x28, 'TMAX': AREA + 0x2C, 'WIN': AREA + 0x30,
        'CEIL': AREA + 0x34, 'FF0': AREA + 0x38, 'KF': AREA + 0x3C, 'KI': AREA + 0x40, 'TD': AREA + 0x44,
        'FUEL': AREA + 0x48}
-PREV_FUEL = AREA + 0x4C                 # the fuel loop's routine (0x42D26); 0xFFFFFFFF in files made before extra fuel
+PREV_FUEL = AREA + 0x4C                 # the fuel loop's routine (0x42D26); 0xFFFFFFFF in files without extra fuel
 FUEL_LIT, FUEL_FN, GMUL = 0x17C04, 0x42D26, 0xFFFF745C
 CODE = AREA + 0x60
 VERSION = 0x4C435031                    # 'LCP1'
@@ -75,6 +75,22 @@ f32 = lambda b, a: struct.unpack_from('>f', b, a)[0]
 
 def supported(A):
     return FX.supported(A)
+
+
+def fuel(A=None):
+    """-> (the fuel loop's literal, the factory routine it calls), per calibration (LFJ1EE: 0x17C04, 0x42D26)"""
+    A = A or AD.LFJ1EE
+    return A.get('fuel_lit') or FUEL_LIT, A.get('fuel_fn') or FUEL_FN
+
+
+def gmul(A=None):
+    """the global fuel multiplier (LFJ1EE FFFF745C)"""
+    return (A or AD.LFJ1EE).get('fuel_gmul') or GMUL
+
+
+def dwell_ram(A=None):
+    """the coil charge time, u16 x 4 us (LFJ1EE FFFF4D98)"""
+    return (A or AD.LFJ1EE).get('dwell_ram') or DWELL_RAM
 
 
 # ---------------------------------------------------------------- ECU code
@@ -107,12 +123,26 @@ def _k(name, fr, via='r1'):
     return f'    li {via},{name}\n    fmov.s @{via},{fr}\n'
 
 
-def _src():
+def _snips(tag='x'):
+    """text helpers for one assembly source (own label counter) -> (go, least, most):
+    go(cond, to): go to `to` when T == cond, any distance;  least(fr, c) / most(fr, c): fr = max / min(fr, the float at
+    symbol c), NaN -> c, by way of tmp"""
     n = [0]
-    def off(cond, to='p_off'):
-        """go to `to` when T == cond (any distance)"""
+    def go(cond, to):
         n[0] += 1
-        return f'    {"bf" if cond else "bt"} x{n[0]}\n    bra {to}\n    nop\nx{n[0]}:\n'
+        return f'    {"bf" if cond else "bt"} {tag}{n[0]}\n    bra {to}\n    nop\n{tag}{n[0]}:\n'
+    def least(fr, c, tmp='fr0'):
+        n[0] += 1
+        return f'{_k(c, tmp)}    fcmp/gt {tmp},{fr}\n    bt y{n[0]}\n    fmov {tmp},{fr}\ny{n[0]}:\n'
+    def most(fr, c, tmp='fr0'):
+        n[0] += 1
+        return f'{_k(c, tmp)}    fcmp/gt {fr},{tmp}\n    bt y{n[0]}\n    fmov {tmp},{fr}\ny{n[0]}:\n'
+    return go, least, most
+
+
+def _src():
+    go = _snips()[0]
+    off = lambda cond, to='p_off': go(cond, to)
     cmds = ''.join(f'    cmp/eq #{p - 256},r0\n    bt s_y\n' for p in HZ_PIDS + (PID,))
     return f'''
 ; =============== RATE -> r0 = pops a second asked for (0 = off). Uses r0-r3, fr0, fpul
@@ -615,16 +645,17 @@ _CACHE = {}
 
 def assemble(A=None):
     A = A or AD.LFJ1EE
-    if 'c' in _CACHE: return _CACHE['c']
     sym = dict(S=S, SLOT_LA=SLOT_LA, SLOT_EN=SLOT_EN, PREV_CHAIN=PREV_CHAIN, PREV_SPARK=PREV_SPARK, PREV_SUP=PREV_SUP,
                PREV_DATA=PREV_DATA, CLUTCH=A['clutch'], SPEED=A['speed'], PEDAL=A.get('igncut_pedal') or A['pedal_in'],
-               ECT=A['ect'], RPM=A['rpm'], T_SPLIT=IG.TBL['VSPLIT'], T_DW=IG.TBL['DW'], DWELL_RAM=DWELL_RAM,
-               PASS_LIT=PASS_LIT, LATCH=IG.RAM_LATCH, PREV_FUEL=PREV_FUEL, GMUL=GMUL,
+               ECT=A['ect'], RPM=A['rpm'], T_SPLIT=IG.TBL['VSPLIT'], T_DW=IG.TBL['DW'], DWELL_RAM=dwell_ram(A),
+               PASS_LIT=PASS_LIT, LATCH=IG.RAM_LATCH, PREV_FUEL=PREV_FUEL, GMUL=gmul(A),
                **{'T_' + k: a for k, a in TBL.items()})
+    key = tuple(sorted(sym.items()))                # (the addresses differ per calibration)
+    if key in _CACHE: return _CACHE[key]
     consts = ''.join(f'{k}:\n    .long {u32(struct.pack(">f", v), 0):#x}\n' for k, v in CONSTS.items())
     code, L = sh2text.assemble(_fpu(_src()) + '\n' + consts, CODE, sym)
     assert CODE + len(code) <= AREA_END, f'launch pops code ends 0x{CODE + len(code):05X}'
-    _CACHE['c'] = (code, L)
+    _CACHE[key] = (code, L)
     return code, L
 
 
@@ -648,18 +679,15 @@ def _lit(rom, value):
 
 
 def install(rom, A, vals=None):
-    assert supported(A), 'launch pops: LFJ1EE with the COP ignition cut only'
+    assert supported(A), 'launch pops: the COP ignition cut on a calibration ported for them only'
+    FUEL_LIT, FUEL_FN = fuel(A)
     keep = read_tables(rom) if installed(rom, A) else dict(DEFAULTS)
     remove(rom, A)
     keep.update(vals or {})
     assert all(b == 0xFF for b in rom[AREA:AREA_END]), f'flash 0x{AREA:05X}-0x{AREA_END - 1:05X} is not empty'
     sites = OB.find_sites(rom)
     assert sites and u32(rom, sites[0]) == OB.CODE, 'launch pops need the OBD live data patch'
-    if FX.installed(rom, A):
-        rom[FX.TBL['LCEN']:FX.TBL['LCEN'] + 4] = struct.pack('>f', 0.0)      # the old crackle
-        hook = FX.assemble(A)[1]['P_RICOIL']
-    else:
-        hook = RI.coil_addrs(A)[1]
+    hook = FX.assemble(A)[1]['P_RICOIL'] if FX.installed(rom, A) else RI.coil_addrs(A)[1]
     assert u32(rom, hook) == RI.COIL, 'the ignition cut COP coil hook is not installed'
     la, en = _lit(rom, FX._ig_la(rom)), _lit(rom, FX._ig_en(rom))
     sp = AD.spark_info(A)['term_lit']
@@ -679,8 +707,8 @@ def install(rom, A, vals=None):
     else:
         notes.append(f'launch pops: extra fuel not added (0x{FUEL_LIT:X} holds 0x{u32(rom, FUEL_LIT):X}, not 0x{FUEL_FN:X})')
     v = read_tables(rom)
-    fuel = f', +{v["FUEL"]:g} % fuel' if u32(rom, FUEL_LIT) == L['FUEL'] else ''
-    return [f'launch pops: {v["HZ"]:g} a second, +{v["RET"]:g} deg{fuel}, above {v["PED"]:g} % pedal, '
+    fuel_s = f', +{v["FUEL"]:g} % fuel' if u32(rom, FUEL_LIT) == L['FUEL'] else ''
+    return [f'launch pops: {v["HZ"]:g} a second, +{v["RET"]:g} deg{fuel_s}, above {v["PED"]:g} % pedal, '
             f'stops after {v["TMAX"]:g} s'] + notes
 
 
@@ -694,6 +722,7 @@ def remove(rom, A=None):
     if FL and FL.installed(rom, A) and any(AREA <= u32(rom, s) < AREA_END for s in (FL.PREV_FUEL, FL.PREV_CHAIN, FL.PREV_SUP, FL.PREV_DATA)):
         FL.remove(rom, A)
     hook, sp = u32(rom, HOOK), AD.spark_info(A)['term_lit']
+    FUEL_LIT = fuel(A)[0]
     rom[hook:hook + 4] = rom[PREV_CHAIN:PREV_CHAIN + 4]
     rom[sp:sp + 4] = rom[PREV_SPARK:PREV_SPARK + 4]
     rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[PREV_SUP:PREV_SUP + 8]
@@ -713,16 +742,17 @@ class Emu:
         X0 = livesw._cpu()
 
         class X(X0):
-            def step(self, pc, slot=False):
-                op = struct.unpack_from('>H', self.rom, pc)[0]
+            def decode(self, op):
+                n, m = (op >> 8) & 15, (op >> 4) & 15
                 if op & 0xF0FF == 0x400B:                                   # jsr: the target is read before the slot
-                    t = self.r[(op >> 8) & 15]; self.PR = pc + 4; self.step(pc + 2, True); return t
-                if op & 0xF00F == 0x600E:                                   # exts.b Rm,Rn
-                    self.setr((op >> 8) & 15, self.sx8(self.r[(op >> 4) & 15] & 0xFF)); return pc + 2
-                if op & 0xF00F == 0xF00B:                                   # fmov.s FRm,@-Rn
-                    n = (op >> 8) & 15; self.setr(n, self.r[n] - 4)
-                    self.wmem(self.r[n], struct.pack('>f', self.fr[(op >> 4) & 15])); return pc + 2
-                return super().step(pc, slot)
+                    def h(c, pc, slot): t = c.r[n]; c.PR = pc + 4; c.step(pc + 2, True); return t
+                elif op & 0xF00F == 0x600E:                                 # exts.b Rm,Rn
+                    def h(c, pc, slot): c.setr(n, c.sx8(c.r[m] & 0xFF)); return pc + 2
+                elif op & 0xF00F == 0xF00B:                                 # fmov.s FRm,@-Rn
+                    def h(c, pc, slot): c.setr(n, c.r[n] - 4); c.wmem(c.r[n], struct.pack('>f', c.fr[m])); return pc + 2
+                else:
+                    return super().decode(op)
+                return h
         self.X, self.rom, self.A, self.ram = X, bytearray(rom), A, bytearray(0x10000)
         self.L = assemble(A)[1]
         self.passes = {u32(self.rom, PASS_LIT)}
@@ -730,7 +760,8 @@ class Emu:
         self.en_at = u32(self.rom, u32(self.rom, SLOT_EN))
         if self.en_at >= 0xFFFF0000: self.w(self.en_at, 1.0)
         self.inputs(rpm=800, clutch=0, pedal=0, speed=0, ect=85)
-        self.ram[DWELL_RAM - 0xFFFF0000:DWELL_RAM - 0xFFFF0000 + 2] = struct.pack('>H', 800)
+        self.DW = dwell_ram(A)
+        self.ram[self.DW - 0xFFFF0000:self.DW - 0xFFFF0000 + 2] = struct.pack('>H', 800)
 
     def w(self, a, v):
         d = struct.pack('>f', v)
@@ -743,7 +774,7 @@ class Emu:
 
     def b(self, off): return self.ram[S + off - 0xFFFF0000]
 
-    def dwell(self): return struct.unpack_from('>H', self.ram, DWELL_RAM - 0xFFFF0000)[0]
+    def dwell(self): return struct.unpack_from('>H', self.ram, self.DW - 0xFFFF0000)[0]
 
     def inputs(self, rpm=None, clutch=None, pedal=None, speed=None, ect=None):
         A = self.A
@@ -813,6 +844,7 @@ def selftest(rom, A, full=False):
     fails = []
     def check(what, ok, info=''):
         if not ok: fails.append(f'FAIL  {what} {info}')
+    FUEL_LIT, FUEL_FN = fuel(A); GMUL, DWELL_RAM = gmul(A), dwell_ram(A)
     try:
         code, L = assemble(A); sp = AD.spark_info(A)['term_lit']
         check('hooks in place', u32(rom, u32(rom, HOOK)) == L['POP'] and u32(rom, sp) == L['RETARD']
@@ -852,7 +884,7 @@ def selftest(rom, A, full=False):
         check('extra retard while holding', abs(on - base - DEFAULTS['RET']) < 0.01, f'{base} -> {on}')
         e.ram[S + 5 - 0xFFFF0000] = 1; check('none while cranking, whatever the RAM holds', abs(ret(250.0) - base) < 0.01)
         e.table('RET', 90.0); hold(); check('extra retard never over 30', abs(ret() - base - 30.0) < 0.01); e.table('RET', 25.0)
-        # ---- extra fuel (the ECU's own routine is stood in for by one that sets the multiplier to 1.0)
+        # ---- extra fuel (stand-in routine sets the multiplier to 1.0)
         stub = next(a for a in range(0x1000, len(e.rom) - 4, 2) if u32(e.rom, a) == 0x000B0009)
         e.rom[PREV_FUEL:PREV_FUEL + 4] = struct.pack('>I', stub)
         def gm(rpm=2990.0):
@@ -877,8 +909,7 @@ def selftest(rom, A, full=False):
         e.ram[S - 0xFFFF0000:S + 32 - 0xFFFF0000] = b'\x5A' * 32
         check('garbage in the memory: the file\'s value', st(e.request(b'\x01\xBF'))['hz'] == 15)
         up(); check('  and a clean start', hold() in ('cut', 'spark'))
-        # ---- holding the revs 
-        # (at a save one launch RPM and strength per rate, a different one each time round; full: all nine per rate)
+        # ---- holding the revs (save: one launch RPM and strength per rate; full: all nine)
         for n_, hz in enumerate(HZS[1:]):
             e.request(bytes([1, PID, HZ_PIDS[HZS.index(hz)]]))
             for la in (2500.0, 3000.0, 4000.0) if full else ((2500.0, 3000.0, 4000.0)[n_ % 3],):
@@ -1077,8 +1108,8 @@ def attach(app):
 
     def set_defaults(stt=None):
         _set_defaults(stt)
-        v = (stt or {}).get('lcpop'); old = ((stt or {}).get('fsx') or {}).get('LCEN', 0) > 0
-        app.pop_on.set(bool(v) or old)                          # a file with the old crackle: offer its replacement
+        v = (stt or {}).get('lcpop')
+        app.pop_on.set(bool(v))
         for k, var in app.pop_vars.items(): var.set(f'{(v or DEFAULTS)[k]:g}')
 
     def save_patched():
@@ -1090,7 +1121,6 @@ def attach(app):
                 want = check_form({k: var.get() for k, var in app.pop_vars.items()})
             except ValueError as e:
                 messagebox.showerror('NC Patcher', str(e)); return
-        if hasattr(app, 'fsx_lcen'): app.fsx_lcen.set(False)    # the old crackle: replaced
         st['want'] = want
         try:
             _save()

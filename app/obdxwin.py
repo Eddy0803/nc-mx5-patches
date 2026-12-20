@@ -8,7 +8,7 @@ install(app) adds the OBDX to tab 1's interface list next to the J2534 interface
 Choosing one gives the app an obdx.Obdx (binary DVI protocol) instead of a j2534.PassThru. It has
 the same calls (open, version, connect_iso15765, request, close), so tab 1 and the datalog work as with J2534. BLE-only adapters are not supported here.
 """
-import ctypes, threading, time, winreg
+import ctypes, threading, winreg
 from ctypes import wintypes
 import j2534
 import obdx

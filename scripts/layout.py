@@ -49,7 +49,7 @@ REVMATCH_ENTRY = REVMATCH_ENTRY2[0]     # rev-match's second-task-list entry
 
 # Spark-advance hook: [TC's timing hook ->] the ignition cut's RETARD -> the factory spark term.
 TC_SPARK_CODE = TC_SPARK[0]
-RETARD_AT = 0xFE0AE                     # fixed: traction control from 0.9.65 and earlier calls RETARD here
+RETARD_AT = 0xFE0AE                     # fixed: older traction control builds call RETARD here
 
 # Coil-charge call: the shared coil hook decides per firing in priority order (ignition-cut latch + Enable, then TC
 # pending cuts with same-cyl deferral, then rotational-idle pattern with Target hysteresis), then calls the factory

@@ -1,5 +1,5 @@
 """
-The per-firing dwell cut (LFJ1EE). Proven on a car in December 2026: launch control held 2900-3000, 3900-4000 and
+The per-firing dwell cut (LFJ1EE, and every calibration with the Ford-derived extras' addresses). Proven on a car in December 2026: launch control held 2900-3000, 3900-4000 and
 2400-2500 rpm, no stall.
 
 The COP coil literal 0x1A7C0 is only used by a rare special-mode loop on LFJ1EE, so the cut chain hanging off it
@@ -10,19 +10,18 @@ same chain once per firing and cuts by shortening the shared dwell:
   DWFRONT (the ignition cut's dwell literal): calls the ignition cut's DWELL (its latch stays current), then while
           CUT = 1 returns T = 1 and fr3 = the cut dwell (floor 0.2 ms).
   0x1A7C0 goes back to the factory 0x9DD0.
-Flash 0xFB400-0xFB47F. RAM: CUT byte FFFFACF2.
+Flash 0xFB400-0xFB47F (A['cutchain_org'] where a calibration has factory data there: 0xE3C00). RAM: CUT byte FFFFACF2.
+Other calibrations: their own scheduler / its literal (A['sched'], A['sched_lit']) and coil hook (A['coil_sched'],
+A['coil_lit']); the LFJ1EE numbers above are the defaults.
 
 Patch tab: the ignition cut's "Cut method" = "Per-firing dwell" builds the file with the COP chain (and
 fsplus) and adds this on top. Removed (file back to the plain COP build) before any other patch runs.
 """
-import struct, importlib.util, os
+import struct
 import core as _core
-REPO = _core.BASE
 
 
-def _load(rel, name):
-    s = importlib.util.spec_from_file_location(name, os.path.join(REPO, rel))
-    m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
+_load = _core._load
 
 
 SA = _load('scripts/sh_asm.py', 'sh_asm')
@@ -30,24 +29,44 @@ AD = _load('scripts/addrs.py', 'addrs')
 IG = _load('scripts/build_igncut.py', 'build_igncut')
 RI = _load('scripts/build_rotidle.py', 'build_rotidle')
 
-ORG, ORG_END = 0xFB400, 0xFB480
+ORG, ORG_END = 0xFB400, 0xFB480                 # LFJ1EE (the defaults; org(A), sched(A), coil(A) for a calibration)
 SCHED_LIT, SCHED = 0x19E44, 0x9E4E
 COIL_LIT, FACT = 0x1A7C0, 0x9DD0
+SIZE = ORG_END - ORG
 FACT_LITS = (0xFF538, 0xFD724)          # RICOIL and fsplus BRAPCOIL pass exits (pool literals = 0x9DD0)
 CUT = 0xFFFFACF2
 U32 = lambda rom, a: struct.unpack_from('>I', rom, a)[0]
 
 
 def supported(A):
-    return bool(A) and A.get('cal') == 'LFJ1EE'
+    return bool(A) and all(A.get(k) for k in ('sched', 'sched_lit', 'coil_sched', 'coil_lit'))
+
+
+def org(A=None):
+    """where the code goes: 0xFB400, or the calibration's own place"""
+    return (A or AD.LFJ1EE).get('cutchain_org') or ORG
+
+
+def sched(A=None):
+    """-> (the scheduler's task literal, the factory scheduler)"""
+    A = A or AD.LFJ1EE
+    if not A.get('sched_lit') and A.get('cal') != 'LFJ1EE': return None, None
+    return A.get('sched_lit') or SCHED_LIT, A.get('sched') or SCHED
+
+
+def coil(A=None):
+    """-> (the coil hook literal, the factory coil routine)"""
+    A = A or AD.LFJ1EE
+    return A.get('coil_lit') or COIL_LIT, A.get('coil_sched') or FACT
 
 
 def dw_lit(A):
     return AD.dwell_info(A)['dwell_lit']
 
 
-def assemble(chain, prev_dwell):
-    a = SA.Asm(ORG); W = a.w
+def assemble(chain, prev_dwell, A=None):
+    o = org(A)
+    a = SA.Asm(o); W = a.w
     a.L('ADAPT')
     W(0x4F22); W(0x2F46); W(0xFF4B)                         # push pr, r4, fr4
     a.lit('movl', 1, 'P_CUT'); W(0xE001); W(0x2100)         # CUT = 1
@@ -66,55 +85,64 @@ def assemble(chain, prev_dwell):
     a.L('OK'); W(0x000B); W(0x0018)                         # rts ; sett
     a.L('KEEP'); W(0x000B); W(0x4001)                       # rts ; shlr r0 (T back)
     P = lambda v: struct.pack('>I', v)
-    a.pool([('P_CUT', P(CUT)), ('P_CHAIN', P(chain)), ('P_SCHED', P(SCHED)), ('P_PREV', P(prev_dwell)),
+    a.pool([('P_CUT', P(CUT)), ('P_CHAIN', P(chain)), ('P_SCHED', P(sched(A)[1])), ('P_PREV', P(prev_dwell)),
             ('P_DW', P(IG.TBL['DW'])), ('C_MIN', struct.pack('>f', IG.MIN_DWELL))])
     code = a.assemble()
-    assert ORG + len(code) <= ORG_END, hex(ORG + len(code))
+    assert o + len(code) <= o + SIZE, hex(o + len(code))
     return code, a.labels
 
 
-_L = assemble(0, 0)[1]
 _LIT = {k: assemble(0x12345678 if k == 'chain' else 0, 0x12345678 if k == 'prev' else 0)[0].find(struct.pack('>I', 0x12345678))
-        for k in ('chain', 'prev')}
+        for k in ('chain', 'prev')}          # offsets from org(A), the same everywhere
+
+
+def labels(A=None):
+    return assemble(0, 0, A)[1]
+
+
+_L = labels()
 
 
 def installed(rom, A=None):
-    """0x19E44 -> our adapter, and the whole adapter is ours (the TCNR test adapter shares the pointer and its first
-    instructions)"""
-    if U32(rom, SCHED_LIT) != _L['ADAPT']: return False
-    code = assemble(U32(rom, ORG + _LIT['chain']), U32(rom, ORG + _LIT['prev']))[0]
-    return bytes(rom[ORG:ORG + len(code)]) == code
+    """the scheduler's literal -> our adapter, and the whole adapter is ours (the TCNR test adapter shares the pointer and
+    its first instructions)"""
+    o, sl = org(A), sched(A)[0]
+    if sl is None or len(rom) < o + SIZE or U32(rom, sl) != labels(A)['ADAPT']: return False
+    code = assemble(U32(rom, o + _LIT['chain']), U32(rom, o + _LIT['prev']), A)[0]
+    return bytes(rom[o:o + len(code)]) == code
 
 
 def unchain(rom, A=None):
     """back to the plain COP build -> True if it was there"""
     if not installed(rom, A): return False
-    chain, prev = U32(rom, ORG + _LIT['chain']), U32(rom, ORG + _LIT['prev'])
     A = A or AD.LFJ1EE
+    o, (sl, sc), (cl, fact), L = org(A), sched(A), coil(A), labels(A)
+    chain, prev = U32(rom, o + _LIT['chain']), U32(rom, o + _LIT['prev'])
     for l in FACT_LITS:
-        if U32(rom, l) == _L['PASS']: rom[l:l + 4] = struct.pack('>I', FACT)
-    rom[COIL_LIT:COIL_LIT + 4] = struct.pack('>I', chain)
-    rom[SCHED_LIT:SCHED_LIT + 4] = struct.pack('>I', SCHED)
-    if U32(rom, dw_lit(A)) == _L['DWFRONT']: rom[dw_lit(A):dw_lit(A) + 4] = struct.pack('>I', prev)
-    rom[ORG:ORG_END] = b'\xFF' * (ORG_END - ORG)
+        if U32(rom, l) == L['PASS']: rom[l:l + 4] = struct.pack('>I', fact)
+    rom[cl:cl + 4] = struct.pack('>I', chain)
+    rom[sl:sl + 4] = struct.pack('>I', sc)
+    if U32(rom, dw_lit(A)) == L['DWFRONT']: rom[dw_lit(A):dw_lit(A) + 4] = struct.pack('>I', prev)
+    rom[o:o + SIZE] = b'\xFF' * SIZE
     return True
 
 
 def chain(rom, A):
     """the plain COP build -> per-firing dwell cut. AssertionError if the file can't take it."""
-    assert supported(A), 'per-firing dwell cut: LFJ1EE only'
-    assert U32(rom, SCHED_LIT) == SCHED, 'schedule pointer 0x19E44 not stock'
-    head = U32(rom, COIL_LIT)
-    assert head != FACT, 'no COP coil hook (cut chain) in this file'
+    assert supported(A), f'per-firing dwell cut: not ported to {A.get("cal") if A else "this file"}'
+    o, (sl, sc), (cl, fact) = org(A), sched(A), coil(A)
+    assert U32(rom, sl) == sc, f'schedule pointer 0x{sl:X} not stock'
+    head = U32(rom, cl)
+    assert head != fact, 'no COP coil hook (cut chain) in this file'
     prev = U32(rom, dw_lit(A))
     assert 0xFE000 <= prev < 0x100000, f'dwell literal holds 0x{prev:X}: no ignition cut'
-    assert all(b == 0xFF for b in rom[ORG:ORG_END]), 'flash 0xFB400-0xFB47F not empty'
-    code, L = assemble(head, prev)
-    rom[ORG:ORG + len(code)] = code
+    assert all(b == 0xFF for b in rom[o:o + SIZE]), f'flash 0x{o:05X}-0x{o + SIZE - 1:05X} not empty'
+    code, L = assemble(head, prev, A)
+    rom[o:o + len(code)] = code
     for l in FACT_LITS:
-        if U32(rom, l) == FACT: rom[l:l + 4] = struct.pack('>I', L['PASS'])
-    rom[COIL_LIT:COIL_LIT + 4] = struct.pack('>I', FACT)
-    rom[SCHED_LIT:SCHED_LIT + 4] = struct.pack('>I', L['ADAPT'])
+        if U32(rom, l) == fact: rom[l:l + 4] = struct.pack('>I', L['PASS'])
+    rom[cl:cl + 4] = struct.pack('>I', fact)
+    rom[sl:sl + 4] = struct.pack('>I', L['ADAPT'])
     rom[dw_lit(A):dw_lit(A) + 4] = struct.pack('>I', L['DWFRONT'])
     return ['per-firing dwell cut: cut chain runs every firing, cuts by short dwell']
 
@@ -160,7 +188,8 @@ def selftest(rom, A):
     if lcpop.installed(rom, A): rom[lcpop.TBL['HZ']:lcpop.TBL['HZ'] + 4] = struct.pack('>f', 0.0)
     S = lambda a, d: ram.__setitem__(slice(a - 0xFFFF0000, a - 0xFFFF0000 + len(d)), d)
     RB = lambda a: ram[a - 0xFFFF0000]
-    L = assemble(U32(rom, ORG + _LIT['chain']), U32(rom, ORG + _LIT['prev']))[1]
+    o, (_, SCHED), (_, FACT) = org(A), sched(A), coil(A)
+    L = assemble(U32(rom, o + _LIT['chain']), U32(rom, o + _LIT['prev']), A)[1]
     def check(name, ok):
         if not ok: fails.append(name)
     def run(pc, cyl=0, stop=(0xDEAD0,)):

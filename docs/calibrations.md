@@ -6,7 +6,8 @@ NC Patcher includes ready-made ports for **85 manual-gearbox calibrations**: dro
 
 | Patches | Calibrations |
 |---|---|
-| Ignition cut + rev-match + overrun + traction control | 85 (29 of them two-path, see below) |
+| Ignition cut + traction control | 85 (29 of them two-path, see below) |
+| Rev-match with the shift controller, and the other Ford-derived extras | 44 (LFJ1EE and 43 single-path calibrations; each `PORT_REPORT.md` says). Rev-match runs only with the shift controller; the overrun crackle is withdrawn |
 | None: automatic gearbox | 28 |
 
 The `coil_sched` / `coil_lit` addresses (known for 76 of the 85) are only used by the old *Coil hook* cut method. The default *Dwell* method works without them.

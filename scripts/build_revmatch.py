@@ -1,4 +1,4 @@
-﻿"""
+"""
 Downshift rev-match, upshift hold and anti-stall for LFJ1EE (Mazda MX-5 NC, manual).
 Hooks only factory code, so it works on a stock LFJ1EE ROM.
 
@@ -74,10 +74,9 @@ DEFAULTS = {'EN': 0.0, 'MAXPCT': 30.0, 'PMAX': 3.0, 'VMIN': 15.0, 'BRK': None, '
 FLOATS = ('EN', 'MAXPCT', 'PMAX', 'VMIN', 'GAIN', 'DGAIN', 'OFS', 'MAXRPM', 'UPEN', 'UPOFS',
           'ASEN', 'ASRPM', 'ASGAIN', 'ASMAX', 'ASVMAX', 'TGEN', 'TDEF', 'TFON', 'TFOFF', 'MINDEC')
 WORDS = ('MAXT', 'TWIN', 'TFBT', 'CDLY')        # u16 (calls)
-# Gearing (0.9.55): final drive, gear ratios 1st-6th and the speed constant, at 0xFD000 (free flash, not checksummed).
-# Each gear's RPM per km/h is worked out in the ECU as gear ratio * final drive * constant, so a different gearbox or
-# diff is just a table edit. Up to 0.9.54 it was one RPM-per-km/h table per gear at 0xFE328 (OLD_K); installing over
-# that works the ratios back out of it, so the car behaves exactly as before.
+# Gearing: final drive, gear ratios 1st-6th and the speed constant, at 0xFD000 (free flash, not checksummed).
+# Each gear's RPM per km/h is worked out in the ECU as gear ratio * final drive * constant. Older installs had one
+# RPM-per-km/h table per gear at 0xFE328 (OLD_K); installing over them works the ratios back out of it.
 GTBL = {'FD': 0xFD000, 'GR': 0xFD004, 'KC': 0xFD01C}
 GTBL_START, GTBL_END = LY.GEARING
 GEAR_LIMITS = {'FD': (2.0, 6.0), 'GR': (0.3, 6.0), 'KC': (5.0, 15.0)}   # a gear ratio of 0 = no such gear
@@ -93,10 +92,9 @@ RAM_CS = LY.RAM_CLUTCHSLIP[0]     # +0 u8 clutch-up timer, +1 u8 slip-confirm co
                                  # +3 u8 gear when slipping, +4 u16 slip events, +6 u16 last slip RPM
 OLD_K = 0xFE328
 SW_ON, SW_OFF, TAPS, SW_VMAX, CAP_FB_RPM, CAP_FB_T = 0x5AA5, 0xA55A, 3, 3.0, 4000.0, 1100
-# Clutch hold delay: the clutch must stay down this many calls (without coming up) before downshift rev-match or upshift
-# hold may act. Enforced in code: 0 calls (no delay, the old behaviour) .. 91 calls (~500 ms). NC Patcher's slider keeps
-# to the recommended 9..73 calls (~50..400 ms): below that it's effectively no delay (the throttle can open while the
-# clutch still bites), above it the blip may start as the clutch comes back up on a quick shift.
+# Clutch hold delay: the clutch must stay down this many calls before downshift rev-match or upshift hold may act.
+# Enforced in code: 0 .. 91 calls (~500 ms). NC Patcher's slider keeps to 9..73 calls (~50..400 ms): below that the
+# throttle can open while the clutch still bites, above it the blip may start as the clutch comes back up.
 CALL_MS, CD_MIN, CD_MAX = 5.5, 0, 91
 CD_REC_MIN, CD_REC_MAX = 9, 73
 CAP_AS, AS_RUNNING = 20.0, 300.0
@@ -117,7 +115,7 @@ TC_NEXT2_LEGACY = LY.TC_NEXT2_LEGACY       # where TC's second-path pointer used
 #                                 brake OFF -> upshift  : target gear = remembered gear + 1, offset UPOFS (needs UPEN > 0)
 CAP_PCT, CAP_T, GEAR_TOL = 40.0, 600, 0.08
 RAM_STATE = LY.RAM_REVMATCH[0]; RAM_FLAG = RAM_STATE + 2
-# AC50-57 is traction control's PID RAM (build_tc.py), so the switch block moved to AC5C-65 to avoid clobbering it.
+# AC50-57 is traction control's PID RAM (build_tc.py), so the switch block sits at AC5C-65.
 # AC68-6F holds the deceleration estimate. romdrop uses AC08-0B / AC18-21; none of AC5C-6F is touched by stock or romdrop.
 RAM_SW = LY.RAM_REVMATCH_SW[0] # switch + clutch-delay state (AC5C switch, AC5E taps, AC5F last, AC60 window, AC62 conf, AC64 delay)
 RAM_DECV = RAM_SW + 0xC       # f32 previous vehicle speed (for the deceleration estimate)
@@ -522,7 +520,7 @@ def install(rom, table_values=None, keep_common=True, A=None):
     vals.update(gearing_from_k(A['gears'], fd0, factory=gr0))         # factory gearing (the address set's numbers)
     if had_rev and keep_common and gearing:            # gearing tables there already: keep them
         vals.update(gearing)
-    elif had_rev and keep_common:                      # before 0.9.55: work the ratios back from its RPM-per-km/h table
+    elif had_rev and keep_common:
         vals.update(gearing_from_k([struct.unpack_from('>f', rom, OLD_K + 4 * i)[0] for i in range(6)], fd0, factory=gr0))
     if had_rev and keep_common:    # already rev-match (any version): keep every current table value
         for k in FLOATS:

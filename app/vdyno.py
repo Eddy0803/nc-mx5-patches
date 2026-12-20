@@ -256,7 +256,7 @@ def selftest():
     return ('ALL PASS' if not fails else 'SOME FAILED'), fails
 
 
-# ---------------------------------------------------------------- window 
+# ---------------------------------------------------------------- window
 def open_window(app, rows):
     import tkinter as tk
     from tkinter import ttk, messagebox, filedialog
