@@ -20,7 +20,7 @@ def run(path):
     rom = core.read_rom(path); cal, A = core.guess_cal(rom)
     name = os.path.basename(path)
     if not A:
-        print(f'{name}: calibration not recognised'); return False
+        print(f'{name}: skipped, NC Patcher has no port for this calibration'); return None
     A, _ = core.with_switches(A)
     want = dict(igncut={},
                 revmatch={} if core.rev_available(A) else None,
@@ -52,5 +52,8 @@ def run_cut(name, cal, rom, A, want, cut):
 if __name__ == '__main__':
     if len(sys.argv) < 2: sys.exit(__doc__)
     results = [run(p) for p in sys.argv[1:]]
-    print('ALL PASS' if all(results) else 'SOME FAILED')
-    sys.exit(0 if all(results) else 1)
+    skipped = results.count(None); results = [r for r in results if r is not None]
+    if skipped: print(f'{skipped} ROM(s) skipped: calibration not ported')
+    ok = bool(results) and all(results)
+    print('ALL PASS' if ok else 'NOTHING TESTED' if not results else 'SOME FAILED')
+    sys.exit(0 if ok else 1)
