@@ -12,6 +12,11 @@ A point-and-click way to use everything in this repo: drag in your ECU file, cho
    - **Windows SmartScreen** may warn that the app is unrecognised, because it isn't code-signed. Click **More info → Run anyway** if you trust the download. You can check it against the SHA-256 checksum listed on the release.
    - **Opening your ECU file:** drag it from Explorer and drop it **anywhere on the window** (it opens in tab 2), drop it onto **NCPatcher.exe's icon**, or click the drop box in tab 2 to browse. Windows normally blocks drops into programs run as administrator; NC Patcher tells Windows to let them through, but it's simplest not to run it as administrator.
 
+## Updates
+NC Patcher checks GitHub for a newer version when it starts (the strip above the bottom bar: **Check for updates**, and a tick box to switch the check at start off). When there is one, the strip says so; **Update** downloads it, checks it against the signed update list of the release, swaps the exe and restarts. **Later** leaves it for next time. It never updates while connected to the car: disconnect first. If NC Patcher sits in a folder it can't write to, the download page opens instead.
+
+The Android app does the same from its **Car** tab (**Updates**): it downloads the new APK and Android's own installer asks you to confirm. The first time, Android asks you to allow NC Patcher to install apps.
+
 **Requirements:** Windows 10 or 11. For tab 1, a J2534 interface with its **32-bit** J2534 driver installed (OBDX Pro, Tactrix OpenPort 2.0 and most others install one).
 
 ## Report a problem / Request a feature

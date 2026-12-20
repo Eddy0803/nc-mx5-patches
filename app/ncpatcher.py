@@ -38,13 +38,14 @@ import dashboard                  # noqa: E402  tab 4: datalog (channels, gauges
 import elm327, obdxwin            # noqa: E402  ELM327 adapters, OBDX over WiFi / Bluetooth
 import patchrm, fsplus, vdyno, lcpop, shiftctl, heatguard, cutchain, livesw, multimap          # noqa: E402  add-on features
 import flames                     # noqa: E402  exhaust flames (full decat)
+import updatebar                  # noqa: E402  auto-update (the public exe)
 try:
     import dragdrop               # noqa: E402
 except Exception:                 # non-Windows or no comctl32: browsing still works
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '1.2.2 beta'
+VERSION = '1.3 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -345,6 +346,7 @@ class App(tk.Tk):
         self.btn_problem.pack(side='left')
         self.btn_feature = ttk.Button(fb, text='Request a feature', command=lambda: FeedbackDialog(self, 'feature'))
         self.btn_feature.pack(side='left', padx=(px(6), 0))
+        self.updates = updatebar.UpdateBar(self, VERSION, T, px)   # the update strip above the bottom bar
         self.after(50, fb.lift)
         self.t1, self.t3 = ttk.Frame(nb), ttk.Frame(nb)        # t3 = check my car (tab 1), t1 = patch (tab 2)
         nb.add(self.t3, text=' 1. Check my car (J2534) ')
@@ -358,6 +360,7 @@ class App(tk.Tk):
         self.attach_addons()
         self.nb.select(self.t1 if core.settings().get('guide_done') else self.t3)
         self.after(100, self.pump)
+        self.after(1500, self.updates.start)
         self.protocol('WM_DELETE_WINDOW', self.quit_app)
         if dragdrop:                                            # an ECU file dropped anywhere on the window -> tab 2
             self.after(80, lambda: dragdrop.enable_window(self, self.dropped_anywhere))
