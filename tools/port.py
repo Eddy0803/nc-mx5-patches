@@ -269,7 +269,7 @@ def port_overrun(ref, tgt, A, V, cs, log, W):
 
 # ---- the Ford-derived extras (fsplus, per-firing dwell cut, launch pops, shift controller, drive control, flames)
 FORD_RAM = ('eng_load', 'idle_target', 'lambda_meas', 'lambda_want', 'fuel_gmul', 'dwell_ram')
-FORD_AREAS = [(0xE3800, 0xE3C00), (0xE4000, 0xE5C00), (0xE6600, 0xE8000), (0xFD400, 0xFD800)]   # FT, drive control + flames,
+FORD_AREAS = [(0xE3800, 0xE3C00), (0xE3C80, 0xE4000), (0xE4000, 0xE5C00), (0xE6600, 0xE8000), (0xFD400, 0xFD800)]   # FT, drive control + flames,
 #   heat guard + shift controller + launch pops, fsplus. (0xE5C00-E65FF is reserved: not checked.)
 CUTCHAIN_ORGS = (0xFB400, 0xE3C00)          # the per-firing dwell cut: 0xFB400 as on LFJ1EE, else 0xE3C00
 FORD_KAM = range(0xFFFF3C50, 0xFFFF3D94)    # keep-alive RAM of launch pops, shift controller, heat guard, flames, drive control

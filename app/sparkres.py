@@ -37,7 +37,11 @@ AREA, AREA_END = 0xE5C00, 0xE6600
 VER, AT_OUT, AT_A, AT_STOP, AT_SP, PREV_SP, PREV_SUP, PREV_DATA, OUTP = (AREA + 4 * i for i in range(9))
 OUT_PTR = AREA + 0x24                       # what shiftctl's way out reads now: POST
 AT_BITE = AREA + 0x28                       # where shiftctl's BITE literal is (it reads RAM R_BITE now); FFFFFFFF: not hooked
-FADE_T, FADE_R = 0.35, 80.0                  # after a hold or blip the held-back spark comes back at most 80 deg/s for 0.35 s:
+AT_MIG, MIG = AREA + 0x2C, 0x48523021       # 'HR0!': written from 21 Dec on. An older file's HRES 5 (the default then) -> 0: that
+                                            # air, unseen by the shift controller's model, was the push at the clutch (21 Dec logs)
+FADE_T, FADE_R = 1.25, 80.0                  # after a hold or blip the held-back spark comes back at most 80 deg/s for 0.35 s:
+FADE_MIN = 20.0                             # (21 Dec: as the air the shift left goes: retard for the steady load of the pedal now
+                                            # against the measured load, between 20 and 80 deg/s back, for at most FADE_T s)
                                             # the air it was trimming is still in the intake (19 Dec: a push at the clutch)
 BITE_RES = 1.5                              # while the reserve runs a bite must be over BITE + 1.5 x the reserve's torque
 VERSION = 0x53524531                        # 'SRE1'
@@ -45,7 +49,7 @@ NAMES_T = ('RES', 'RT', 'RMAXA', 'RMAXS', 'RMAXB', 'KS', 'KSB', 'LEAD', 'KI', 'R
 TBL = {k: AREA + 0x40 + 4 * i for i, k in enumerate(NAMES_T)}
 CODE = AREA + 0x80
 DEFAULTS = {'RES': 10.0, 'RT': 8.0, 'RMAXA': 20.0, 'RMAXS': 20.0, 'RMAXB': 12.0, 'KS': 8.3, 'KSB': 45.0, 'LEAD': 0.03, 'KI': 0.006,
-            'RDEC': 8.0, 'STOP': 0.04, 'HRES': 5.0, 'KSU': 25.0}   # 19 Dec: KSU 25 (was KS 8.3), KSB 25 -> 45, STOP 0.08 -> 0.04, HRES 5
+            'RDEC': 8.0, 'STOP': 0.04, 'HRES': 0.0, 'KSU': 25.0}   # 19 Dec: KSU 25 (was KS 8.3), KSB 25 -> 45, STOP 0.08 -> 0.04; 21 Dec HRES 5 -> 0
 LIMITS = {'RES': (0.0, 20.0), 'RT': (1.0, 20.0), 'RMAXA': (0.0, 25.0), 'RMAXS': (0.0, 25.0), 'RMAXB': (0.0, 25.0), 'KS': (2.0, 30.0),
           'KSB': (5.0, 60.0), 'LEAD': (0.0, 0.15), 'KI': (0.0, 0.03), 'RDEC': (1.0, 40.0), 'STOP': (0.0, 0.3), 'HRES': (0.0, 10.0), 'KSU': (2.0, 40.0)}
 NAMES = {'RES': 'Torque reserve pulling away (Nm, 0 = off)', 'RT': 'Reserve held for at most (s)',
@@ -445,11 +449,70 @@ f_n:
     fldi0 fr1
     fcmp/gt fr1,fr0
     bf f_e
+; the air the shift left: the steady load for the pedal now (the shift controller's model) against the measured load
+{k('T_KP', 'fr9')}
+    fmul fr3,fr9
+{k('T_IDLE', 'fr0')}
+    fadd fr0,fr9
+{k('T_TZ', 'fr0')}
+    fsub fr0,fr9                ; throttle - TZ
+    fmov fr4,fr10
+{least('fr10', 'C_700', 'fr0')}
+{k('C_001', 'fr0')}
+    fmul fr0,fr10               ; q = rpm / 1000
+{k('T_L0', 'fr2')}
+    fdiv fr10,fr2               ; L0 / q
+    fmov fr10,fr1
+    fldi1 fr0
+    fadd fr0,fr10
+    fadd fr0,fr0
+    fdiv fr0,fr10
+    fmov fr1,fr11
+    fdiv fr10,fr11
+    fadd fr11,fr10
+    fdiv fr0,fr10
+    fmov fr1,fr11
+    fdiv fr10,fr11
+    fadd fr11,fr10
+    fdiv fr0,fr10               ; sqrt(q)
+{k('T_K', 'fr0')}
+    fmul fr0,fr9
+    fdiv fr10,fr9
+    fadd fr2,fr9
+{least('fr9', 'C_008', 'fr0')}
+{most('fr9', 'C_LMAX', 'fr0')}
+{k('LOAD', 'fr0')}
+{least('fr0', 'C_008', 'fr1')}
+    fdiv fr0,fr9                ; e = that / measured
+    fldi1 fr0
+    fsub fr9,fr0                ; u = 1 - e
+{least('fr0', 'ZERO', 'fr1')}
+{most('fr0', 'C_07', 'fr1')}
+    fmov fr0,fr1
+{k('C_09', 'fr2')}
+    fmul fr2,fr1
+    fldi1 fr2
+    fadd fr2,fr1
+{k('C_NM', 'fr2')}
+    fmul fr2,fr0
+    fdiv fr1,fr0                ; the retard that air wants
+    fcmp/gt fr8,fr0
+    bf f_a
+    fmov fr0,fr8
+f_a:
 {ld('r7', R_RET, 'fr0')}
 {k('C_FADER', 'fr1')}
     fmul fr7,fr1
-    fsub fr1,fr0                ; the last retard - 80 deg/s
+    fsub fr1,fr0                ; the last retard - 80 deg/s: no quicker
     fcmp/gt fr8,fr0
+    bf f_b
+    fmov fr0,fr8
+f_b:
+{ld('r7', R_RET, 'fr0')}
+{k('C_FADEM', 'fr1')}
+    fmul fr7,fr1
+    fsub fr1,fr0                ; the last retard - 20 deg/s: no slower
+    fcmp/gt fr0,fr8
     bf f_e
     fmov fr0,fr8
 f_e:
@@ -638,7 +701,7 @@ d_3:
 CONSTS = {'C_500': 500.0, 'C_2': 2.0001, 'C_HALF': 0.5, 'C_008': 0.08, 'C_1P2': 1.2, 'C_800': 800.0, 'C_6000': 6000.0, 'C_10': 10.0,
           'C_NM': NM, 'C_20': 20.0, 'C_MHALF': -0.5, 'C_M2': -2.0, 'C_P2': 2.0, 'C_4': 4.0, 'C_01': 0.1, 'C_005': 0.05, 'C_5': 5.0,
           'C_M400': -400.0, 'C_3000': 3000.0, 'C_1': 1.0, 'C_03': 0.3, 'C_09': 0.9, 'C_25': 25.0, 'C_214': 2.14, 'C_07': 0.7,
-          'C_15': 1.5, 'C_250': 250.0, 'C_FADET': FADE_T, 'C_FADER': FADE_R, 'C_BRES': BITE_RES * NM, 'C_095': 0.95, 'C_097': 0.97, 'C_12': 12.0, 'C_50': 50.0, 'C_255': 255.0, 'ZERO': 0.0}
+          'C_15': 1.5, 'C_250': 250.0, 'C_FADET': FADE_T, 'C_FADER': FADE_R, 'C_FADEM': FADE_MIN, 'C_700': 700.0, 'C_001': 0.001, 'C_LMAX': SH.LMAX, 'C_BRES': BITE_RES * NM, 'C_095': 0.95, 'C_097': 0.97, 'C_12': 12.0, 'C_50': 50.0, 'C_255': 255.0, 'ZERO': 0.0}
 _CACHE = {}
 
 
@@ -646,7 +709,8 @@ def assemble(A=None):
     A = A or AD.LFJ1EE
     if 'c' in _CACHE: return _CACHE['c']
     sym = dict(SR=SR, SS=SH.S, RPM=A['rpm'], SPEED=A['speed'], PEDAL=A['pedal_in'], DFCO=SH.DFCO, LOAD=SH.LOAD, CLUTCH=A['clutch'],
-               T_BRK=RV.TBL['BRK'], T_A=SH.TBL['A'], T_SBITE=SH.TBL['BITE'], T_KP=SH.TBL['KP'], FLAG=RV.RAM_FLAG, OUTP=OUTP, PREV_SP=PREV_SP,
+               T_BRK=RV.TBL['BRK'], T_A=SH.TBL['A'], T_SBITE=SH.TBL['BITE'], T_KP=SH.TBL['KP'],
+               T_IDLE=SH.TBL['IDLE'], T_TZ=SH.TBL['TZ'], T_K=SH.TBL['K'], T_L0=SH.TBL['L0'], FLAG=RV.RAM_FLAG, OUTP=OUTP, PREV_SP=PREV_SP,
                PREV_SUP=PREV_SUP, PREV_DATA=PREV_DATA, **{'T_' + k: a for k, a in TBL.items()})
     consts = ''.join(f'{k}:\n    .long {u32(struct.pack(">f", v), 0):#x}\n' for k, v in CONSTS.items())
     code, L = sh2text.assemble(LP._fpu(_src()) + '\n' + consts, CODE, sym)
@@ -665,6 +729,8 @@ def read_tables(rom):
     for k, a in TBL.items():
         v = f32(rom, a); lo, hi = LIMITS[k]
         out[k] = v if v == v and lo - 1e-6 <= v <= hi + 1e-6 else DEFAULTS[k]
+    if installed(rom) and u32(rom, AT_MIG) != MIG and abs(out['HRES'] - 5.0) < 1e-4:
+        out['HRES'] = 0.0                       # a file from before 21 Dec: its HRES 5 was the default then (see AT_MIG)
     return out
 
 
@@ -673,7 +739,8 @@ def _sites(rom):
     the BITE literal"""
     L = SH.assemble()[1]; lo, hi = SH.CODE, SH.AREA_END
     find = lambda v, a=lo, b=hi: [i for i in range(a, b, 4) if u32(rom, i) == v]
-    out = find(SH.OLD_CS) + find(SH.OLD_CS, SH.FT_CODE, SH.FT_END)     # (its way out is in the flat-foot block now)
+    out = find(SH.OLD_CS) + find(SH.OLD_CS, SH.FT_CODE, SH.FT_END) + find(SH.OLD_CS, SH.IC_CODE, SH.IC_END)   # (its way out:
+    # the flat-foot block, now the idle creep block after it)
     stop, bite = find(SH.TBL['STOP']), find(SH.TBL['BITE'])
     a = find(SH.TBL['A'], lo, L['s_sig'])
     assert len(out) == 1 and len(a) == 1 and len(stop) == 1 and len(bite) == 1, \
@@ -699,6 +766,7 @@ def install(rom, A, vals=None):
     rom[CODE:CODE + len(code)] = code
     rom[OUT_PTR:OUT_PTR + 4] = struct.pack('>I', L['POST'])
     rom[AT_BITE:AT_BITE + 4] = struct.pack('>I', bite)
+    rom[AT_MIG:AT_MIG + 4] = struct.pack('>I', MIG)
     rom[bite:bite + 4] = struct.pack('>I', SR + R_BITE)
     rom[out:out + 4] = struct.pack('>I', OUT_PTR)
     rom[a:a + 4] = struct.pack('>I', SR + R_AE)
@@ -789,7 +857,7 @@ def pull_away(e, bite=50.0, over=2.0, pedal=0.0, brake=0, idle=1000.0, secs=3.2,
     G = RV.GTBL; g1 = f32(e.rom, G['GR']) * f32(e.rom, G['FD']) * f32(e.rom, G['KC']); J = NM
     a = D['A'] * v_['a']; loss = lambda R: a * 0.12 + v_['drag'] * (600 + 330 * R / 1000)
     js = 0.0; R, v, t, th, lock, out = idle, 0.0, 0.0, D['IDLE'], False, []
-    idl = th_i = D['TZ'] + (loss(idle) / a - D['L0']) * idle / 1000 / D['K'] / v_['k']
+    idl = th_i = SH.throttle_for(loss(idle) / a, idle, v_['k'])
     l = loss(idle) / a; h = [th_i] * 85; rnd = random.Random(1); dis = [0.0] * 20
     while t < secs + wait:
         te = t - wait; cl = int(0.3 < t and te < switch); n = R + rnd.gauss(0, noise)
@@ -802,7 +870,7 @@ def pull_away(e, bite=50.0, over=2.0, pedal=0.0, brake=0, idle=1000.0, secs=3.2,
             js += ((v_['jump'] if u > 2.3 else 0.0) - js) * q / 0.05
             idl = max(th_i - 1.5, min(th_i + 2.5, idl)); dis.append(r - fs - js); x = v_['x0'] + dis[-20]
             th += (idl + _tpm(u) * v_['f'] - th) * q / 0.035; h.append(th)
-            ls = min(1.0, max(0.12, D['L0'] + D['K'] * v_['k'] * (h[-85] - D['TZ']) * 1000 / max(R, 400)))
+            ls = SH.load_ss(h[-85], max(R, 400), v_['k'])
             l += (ls - l) * q / (D['CA'] * v_['c'] * 1000 / max(R, 400))
             cap = 0.0 if te < 0 else bite * min(2.0, te / over)
             Te = a * l * _eta(x) / _eta(v_['x0']) - loss(R) - max(0.0, 600 - R) * 4; hold_ = grade + brake
@@ -831,7 +899,7 @@ def shift(e, gear, v0, dec, down, secs=1.6, var=None, cutfuel=True, spark=True):
         u = e.call(rpm=R, speed=v, pedal=0.0, clutch=1, brake=int(down), load=l, fuel=0.0 if cut else 1.0); r = e.ret if spark else 0.0
         for _ in range(11):
             q = 0.0005; th += (D['IDLE'] + D['KP'] * u - th) * q / 0.035; h.append(th); x = h[-1 - n_]; dis.append(r); a = D['A'] * v_['a']
-            ls = min(1.0, max(0.12, D['L0'] + D['K'] * v_['k'] * (x - D['TZ'] - v_['tz']) * 1000 / max(R, 600)))
+            ls = SH.load_ss(x, max(R, 600), v_['k'], v_['tz'])
             l += (ls - l) * q / (D['CA'] * v_['c'] * 1000 / max(R, 600))
             cut = cutfuel and th < D['IDLE'] + 0.4 and R > 1900 and t > 0.12
             R = max(700.0, R + q * ((a * 0.12 - 500 if cut else a * l * _eta(v_['x0'] + dis[-20]) / _eta(v_['x0'])) - a * 0.12
@@ -887,13 +955,14 @@ def selftest(rom, A, full=False):
         if full: cases += [('fast clutch', dict(bite=70.0, over=0.35)), ('weak throttle', dict(var=dict(f=0.6))), ('strong engine', dict(var=dict(k=1.25, a=1.1))),
                            ('weak engine', dict(var=dict(k=0.82, c=1.3, a=0.85, drag=1.2))), ('waited 12 s', dict(wait=12.0)),
                            ('clutch up in neutral', dict(bite=0.0)), ('no idle spark jump', dict(var=dict(jump=0.0)))]
-        for nm, kw in cases:
+        at12 = lambda o_: next(x[2] for x in o_ if x[0] >= 1.2)          # speed while both still pull (21 Dec: at the end it
+        for nm, kw in cases:                                                # favoured an anti-stall flare past its target)
             o = pull_away(fresh(), **kw); o0 = pull_away(base(), spark=False, **kw)
             low, low0 = min(x[1] for x in o if x[0] >= 0), min(x[1] for x in o0 if x[0] >= 0)
             pre, pre0 = [x[1] for x in o if -0.6 < x[0] < 0], [x[1] for x in o0 if -0.6 < x[0] < 0]
             dip, dip0 = sum(pre) / len(pre) - low, sum(pre0) / len(pre0) - low0                  # from each one's own idle
             check(f'pulling away, {nm}: no deeper dip, idle held before', dip <= dip0 + 25 and max(pre) - min(pre) < 120 and max(pre) < 1130
-                  and o[-1][2] >= o0[-1][2] - 0.6 and o[-1][1] > 400, f'dip {dip:.0f} (without {dip0:.0f}), {min(pre):.0f}..{max(pre):.0f}, {o[-1][2]:.1f} km/h')
+                  and at12(o) >= at12(o0) - 0.6 and o[-1][1] > 400, f'dip {dip:.0f} (without {dip0:.0f}), {min(pre):.0f}..{max(pre):.0f}, {o[-1][2]:.1f} km/h')
             if nm == 'gentle': check('  gentle: the dip at least a third smaller', dip < dip0 * 0.67, f'{dip:.0f} {dip0:.0f}')
             check(f'  {nm}: never past the limits', max(x[4] for x in o) <= 20.01 and max(x[3] for x in o) <= 12.01)
             moving = [x[4] for x in o if x[2] > 3.0]
@@ -916,14 +985,28 @@ def selftest(rom, A, full=False):
         # ---- landing exactly on the next gear (19 Dec: the car felt pushed as the clutch came up)
         for nm, g_, v_, dec, down, by in (('upshift 3>4', 3, 70.0, 0.0, False, 0.65), ('blip 4>3', 4, 70.0, 20.0, True, 0.7)):
             o = shift(fresh(), g_, v_, dec, down, secs=1.2)
-            t25 = next((y[0] for i, y in enumerate(o) if all(abs(z[1]) < 25 for z in o[i:i + 40])), 9.9)
+            # (21 Dec: no hidden reserve air any more, HRES 0: a little under after landing is allowed, over is not: over pushes)
+            t25 = next((y[0] for i, y in enumerate(o) if all(-60 < z[1] < 25 for z in o[i:i + 40])), 9.9)
             low = min(y[1] for y in o if y[0] > 0.15) if not down else min(y[1] for y in o if y[0] > t25)
-            check(f'{nm}: within 25 rpm of the next gear by {by} s, never more than 30 over or under after',
-                  t25 < by and low > -30 and max(y[1] for y in o if y[0] > t25) < 30, f'{t25:.2f} s, {low:+.0f}')
+            check(f'{nm}: within 25 rpm of the next gear by {by} s, never more than 30 over or 60 under after',
+                  t25 < by and low > -60 and max(y[1] for y in o if y[0] > t25) < 30, f'{t25:.2f} s, {low:+.0f}')
         e = fresh(); o = shift(e, 3, 70.0, 0.0, False, secs=0.32); r0 = e.ret
         fade = [e.call(rpm=2400.0, speed=70.0, pedal=20.0, clutch=1, brake=0, load=0.3, fuel=1.0) and e.ret for _ in range(10)]
         check('the hold ends with the spark held back: it comes back at most 80 deg/s', r0 > 5 and e.state == 0 and
               all(a_ - b_ <= FADE_R * 0.0056 + 1e-3 for a_, b_ in zip([r0] + fade, fade)) and fade[-1] < r0, f'{r0:.1f} -> {fade[-1]:.1f}')
+        # 21 Dec: the clutch up with the shift's air still in (load over what the pedal now gives): the spark follows the air
+        def after(load, pedal=0.0, n=40):
+            x = fresh(); shift(x, 3, 70.0, 0.0, False, secs=0.32); r_ = x.ret
+            return r_, [(x.call(rpm=2400.0, speed=70.0, pedal=pedal, clutch=0, brake=0, load=load, fuel=1.0), x.ret)[1] for _ in range(n)]
+        r0, hi = after(0.45); _, lo = after(0.12); _, ped = after(0.45, pedal=25.0)
+        steps = list(zip([r0] + hi, hi))
+        check('  the shift\'s air still in: the spark comes back between 20 and 80 deg/s', r0 > 5 and
+              all(FADE_MIN * 0.0055 - 1e-3 <= a_ - b_ <= FADE_R * 0.0056 + 1e-3 for a_, b_ in steps if a_ > 0.5), f'{r0:.1f} -> {hi[10]:.1f} {hi[-1]:.1f}')
+        check('    slower than with the air gone', hi[15] > lo[15] + 4, f'{hi[15]:.1f} {lo[15]:.1f}')
+        check('    the driver on the pedal: at once (80 deg/s)', ped[8] <= lo[8] + 0.1, f'{ped[8]:.1f} {lo[8]:.1f}')
+        x = fresh(); shift(x, 3, 70.0, 0.0, False, secs=0.32)
+        gone = [(x.call(rpm=2400.0, speed=70.0, pedal=0.0, clutch=0, brake=0, load=0.6, fuel=1.0), x.ret)[1] for _ in range(round(FADE_T / 0.0055) + 5)]
+        check('    all back within FADE_T, whatever the air', gone[-1] == 0.0, f'{gone[-1]:.1f}')
         if u32(rom, PREV_DATA):
             e = fresh(); idle(e, 300)
             r, t = e.ask(PIDS[0]), e.ask(PIDS[1])

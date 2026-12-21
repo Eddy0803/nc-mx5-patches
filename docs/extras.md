@@ -40,6 +40,7 @@ One engine speed controller for the upshift hold, the downshift blip and the ant
 - **Pulling away without throttle:** the revs rise by about 150 rpm as the clutch bites, so the engine pulls the car away without stalling. **The car can move without your foot on the accelerator.** With the brake on there is no rise.
 - It works out the pedal it needs from the engine's measured load and how fast the revs change, instead of a fixed pedal per rpm of error.
 - **Anti-stall standing still:** for 2 seconds after it, a hold or a blip has acted, it doesn't learn the idle, doesn't look for the clutch biting, and catches the revs only once they are really low. The idle it learns is never above the ECU's own target idle + 100 rpm.
+- **Idle creep in gear (on by default):** copied from Ford's idle drive. In gear (the neutral switch), clutch up, rolling at 1-20 km/h with your foot off and the revs near idle, it fades in a little pedal (1.7 % warm, 2.5 % cold) plus more if the revs dip under the ECU's target idle (at most 5 %). The idle doesn't sag when the clutch is up and the car creeps smoothly. It fades out when you press the accelerator, go faster or the revs rise 300 above the target idle, and stops at once when the clutch goes down or you select neutral. The log's "Shift pedal asked" shows it. Calibrations whose neutral switch can't be found don't get it.
 - **Flat-foot upshift (off by default):** foot flat as you press the clutch, brake off, at least 20 km/h: the throttle shuts so the revs fall to the next gear about 2-3 times faster than with the spark cut alone, and opens again just before they get there. Once per clutch press, at most 1 second. A blip after the clutch is in, or the brake on (heel and toe), never shuts it. The flat-shift ignition cut keeps working. The ECU's throttle cross-check is relaxed while it is shut, as for a blip. Try it somewhere safe first.
 - The **3 brake taps** switch is not available with it. Use *Autoblip* on the Live switches tab.
 
@@ -128,7 +129,7 @@ For the first seconds after a launch-control launch, the slip traction control a
 | Live switches | `FB480`–`FBBFF` | `FFFF3C00`–`3C31` | `81`–`9B`, `A1`–`B5`, `C1`–`CC`, `DE` |
 | 95 / 99 maps | `FBC00`–`FBFFF`, `E8000`–`EAFFF` | `FFFF3C40`–`3C4B` | `CD` `CF` `D8` `D9` |
 | Launch pops | `E7800`–`E7FFF` | `FFFF3C50`–`3C6F` | `9C`–`9F` `B6` `BF` `EE`–`F0` |
-| Shift controller | `E6A00`–`E77FF`, `E3800`–`E3BFF` (flat-foot upshift) | `FFFF3C70`–`3CCF` | `71`–`75` |
+| Shift controller | `E6A00`–`E77FF`, `E3800`–`E3BFF` (flat-foot upshift), `E3C80`–`E3FFF` (idle creep) | `FFFF3C70`–`3CCF`, `FFFF3DF8`–`3DFB` | `71`–`75` |
 | Heat guard | `E6600`–`E69FF` | `FFFF3CD0`–`3CDF` | `76` `77` |
 | Brap, smart flat shift | `FD400`–`FD7FF` | `FFFFAC90`–`AC99`, `ACC4`–`ACC7` | |
 | Exhaust flames | `E5000`–`E5BFF` | `FFFF3D00`–`3D3F` | `7A`–`7D` |

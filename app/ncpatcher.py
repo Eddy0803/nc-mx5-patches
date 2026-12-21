@@ -46,7 +46,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '1.3.2 beta'
+VERSION = '2.0 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -270,6 +270,18 @@ def autowrap(label, container, margin=16):
     container.bind('<Configure>', lambda e: label.config(wraplength=max(px(200), e.width - px(margin))), add='+')
 
 
+# the patch tab's five patches: each groups several of the old ones (their own boxes are its options) under one box
+GROUPS = (('g_drive', 'Drivability, Launch Control and Multimap'),
+          ('g_tc', 'Traction control'),
+          ('g_live', 'Live tab extras and datalog values'),
+          ('g_flames', 'Exhaust flames'),
+          ('g_injl', 'Injector learning'))
+GROUP_OF = {'igncut': 'g_drive', 'revmatch': 'g_drive', 'obd': 'g_drive', 'heatguard': 'g_drive', 'livesw': 'g_drive',
+            'tc': 'g_tc', 'tqd': 'g_tc',
+            'tqlog': 'g_live', 'crankcut': 'g_live',
+            'flames': 'g_flames', 'injl': 'g_injl'}
+GROUP_MAIN = {'g_drive': ('igncut', 'revmatch', 'obd', 'heatguard'), 'g_tc': ('tc',), 'g_live': ('tqlog', 'crankcut'),
+              'g_flames': ('flames',), 'g_injl': ('injl',)}              # ticked with a patch that had nothing on
 # the sections of features made for LFJ1EE only
 ADDON_SECTIONS = ('fsx_brap', 'fsx_smart', 'lcpop', 'shiftctl', 'flames', 'heatguard', 'livesw', 'multimap', 'crankcut')
 
@@ -280,7 +292,7 @@ class Section(ttk.Frame):
     remembered (settings.json, 'sections')."""
     def __init__(self, parent, key, title, var=None, check_text='Install / keep this patch', check_state='normal'):
         super().__init__(parent, relief='groove', borderwidth=1)
-        self.key = key
+        self.key, self.var = key, var
         hdr = ttk.Frame(self); hdr.pack(fill='x', padx=px(4), pady=px(2))
         self.arrow = ttk.Label(hdr, text='\u25b8', width=2, cursor='hand2')
         self.arrow.pack(side='left')
@@ -430,7 +442,7 @@ class App(tk.Tk):
         self.drop1.pack(fill='x', padx=px(8), pady=px(4))
         self.info1 = ttk.Label(t, text='', wraplength=px(860)); self.info1.pack(anchor='w', **PAD); autowrap(self.info1, t)
         # the ECU's RAM addresses the patches read: shown, and editable, before the patches are built
-        a = ttk.LabelFrame(t, text='ECU addresses the patches use (RAM)'); a.pack(fill='x', padx=px(8), pady=(0, px(6)))
+        a = ttk.LabelFrame(t, text='ECU addresses the patches use (RAM)'); a.pack(fill='x', padx=px(8), pady=(0, px(6))); self.addr_box = a
         self.addr = {k: tk.StringVar() for k in ('clutch', 'brake', 'tcs', 'tcsm', 'tcsv')}
         self.addr_src = {}
         for r, (k, label) in enumerate((('clutch', 'Clutch switch'), ('brake', 'Brake switch'))):
@@ -456,10 +468,17 @@ class App(tk.Tk):
         for k in ('tcs', 'tcsm', 'tcsv'): self.addr[k].trace_add('write', lambda *_: self.tcs_changed())
         # one open/shut section per patch; a patch that needs another sits inside that one's section (self.sections)
         self.sections = {}
+        self.groups, self.grp_on, self.grp_saved, self._grp_sync = {}, {}, {}, False
         def section(key, title, var, parent=None, **kw):
+            if key in GROUP_OF: parent = self.groups[GROUP_OF[key]].sub          # inside its patch (one of the five)
             sec = Section(parent if parent is not None else t, key, title, var, **kw)
             sec.pack(fill='x', padx=px(8), pady=(0, px(4))); self.sections[key] = sec; return sec
         self.make_section = section
+        for g, title in GROUPS:                                # the five patches; the old patches are their options
+            self.grp_on[g] = tk.BooleanVar(value=False)
+            sec = Section(t, g, title, self.grp_on[g]); sec.pack(fill='x', padx=px(8), pady=(0, px(4)))
+            self.groups[g] = sec
+            self.grp_on[g].trace_add('write', lambda *_, g=g: self.group_toggled(g))
         # ignition cut
         self.ig_on = tk.BooleanVar(value=True)
         sig = section('igncut', 'Ignition-cut rev limiter, launch control, flat-foot shift', self.ig_on)
@@ -1205,13 +1224,69 @@ class App(tk.Tk):
         flames.attach_live(self)
         if drivectl: drivectl.attach_live(self)
         multimap.attach(self)                                  # outside livesw
-        crankcut.attach(self); crankcut.attach_live(self)      # fuel cutoff switch (outermost)
+        crankcut.attach(self); crankcut.attach_live(self)      # fuel cutoff switch
         self.patch_notes()
+        _sd = self.set_defaults                                # every add-on wraps it: the five patches' boxes follow
+        def set_defaults(st=None):                             # their options after all of them
+            self.grp_saved = {}; _sd(st); self.sync_groups()
+        self.set_defaults = set_defaults
+        for g in self.groups:
+            for sec in self.group_members(g): sec.var.trace_add('write', lambda *_: self.sync_groups())
+        self.sync_groups()
         w = min(px(1300), int(self.winfo_screenwidth() * 0.95))        # more tabs: keep the buttons at the top right clear of them
         self.geometry(f'{w}x{min(px(800), int(self.winfo_screenheight() * 0.9))}')
         self.addon_order = {}                                  # section -> its place among its neighbours
         for k in ADDON_SECTIONS:
             if k in self.sections: self.addon_order.setdefault(self.sections[k].master, [(w, w.pack_info()) for w in self.sections[k].master.pack_slaves()])
+
+    def group_members(self, g):
+        """the sections (options) inside the patch g, at any depth, that have their own box"""
+        root = str(self.groups[g]) + '.'
+        return [sec for sec in self.sections.values() if str(sec).startswith(root) and sec.var is not None and sec.chk is not None]
+
+    def group_toggled(self, g):
+        """the patch's box ticked or unticked by hand. Off: every option in it unticked, and what they (and the options
+        elsewhere that need one of them) were is remembered. On: back as they were, or its main options (GROUP_MAIN)"""
+        if self._grp_sync: return
+        self._grp_sync = True
+        try:
+            boxes = [sec for sec in self.sections.values() if sec.var is not None and sec.chk is not None]
+            if not self.grp_on[g].get():
+                on = [sec for sec in boxes if sec.var.get()]
+                for sec in self.group_members(g): sec.var.set(False)
+                self.grp_saved[g] = [sec for sec in on if not sec.var.get()]
+            else:
+                want = self.grp_saved.pop(g, None) or [self.sections[k] for k in GROUP_MAIN[g] if k in self.sections
+                                                       and self.sections[k].winfo_manager() and str(self.sections[k].chk.cget('state')) != 'disabled']
+                for _ in range(2):                             # twice: an option comes after the one it needs
+                    for sec in want: sec.var.set(True)
+                if not self.groups[g].is_open: self.groups[g].toggle()
+        finally:
+            self._grp_sync = False
+        self.sync_groups()
+
+    def sync_groups(self):
+        """a patch's box is ticked while any option in it is; a patch with no option for this calibration is not shown"""
+        if self._grp_sync: return
+        self._grp_sync = True
+        try:
+            for g, sec in self.groups.items():
+                on = any(m.var.get() for m in self.group_members(g))
+                if self.grp_on[g].get() != on: self.grp_on[g].set(on)
+                vis = any(c.winfo_manager() for c in sec.sub.winfo_children())
+                if vis and not sec.winfo_manager(): sec.pack(fill='x', padx=px(8), pady=(0, px(4)), **self.group_place(g))
+                elif not vis and sec.winfo_manager(): sec.pack_forget()
+        finally:
+            self._grp_sync = False
+
+    def group_place(self, g):
+        """where the patch g goes when shown again: after the one before it that is shown, or before the next one"""
+        keys = [k for k, _ in GROUPS]; i = keys.index(g)
+        for k in reversed(keys[:i]):
+            if self.groups[k].winfo_manager(): return {'after': self.groups[k]}
+        for k in keys[i + 1:]:
+            if self.groups[k].winfo_manager(): return {'before': self.groups[k]}
+        return {'after': self.addr_box}
 
     def patch_notes(self):
         """a line on what each patch does at the top of its folder, and the patches that can't both be in one file:
@@ -1256,6 +1331,7 @@ class App(tk.Tk):
         for v, k in (('fsx_ben', 'fsx_brap'), ('fsx_smen', 'fsx_smart'), ('pop_on', 'lcpop'),
                      ('lsw_on', 'livesw'), ('mm_on', 'multimap'), ('heg_on', 'heatguard')):
             if not ok_of[k] and hasattr(self, v): getattr(self, v).set(False)
+        self.sync_groups()
 
     # ------------------------------------------------------------------ bottom bar: connection + progress
     def _build_bottom_bar(self):

@@ -105,9 +105,9 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
 
 **Supported calibrations:** 85 manual calibrations are built in (see [calibrations.md](calibrations.md)), so most stock files are recognised straight away. Calibrations without rev-match (4 of them) have rev-match and traction control greyed out.
 
-**Each patch is a folder:** click its title (the arrow) to open or shut it. Its **Install / keep this patch** box is on the title line, so you can tick or untick a patch with its folder shut. A patch that needs another one sits inside that one's folder: **traction control** is inside the **ignition cut**, because its timing pull chains through it. The app remembers which folders you left open.
+**There are five patches, each a folder with its options inside:** Drivability, Launch Control and Multimap; Traction control; Live tab extras and datalog values; Exhaust flames; Injector learning. Click a title (the arrow) to open or shut it. A patch's box is ticked while any of its options is. Unticking it unticks them all; ticking it again puts them back, and on a file that has none of them it ticks the main ones. An option that needs another one is greyed out until that is ticked.
 
-**Unticked patches are left as they are:** "Install / keep this patch" off means the app doesn't touch that patch, it doesn't remove it. To stop one working, untick its "on" box (e.g. **Traction control on**) and save.
+**Unticked patches are taken out:** with **Remove the patches I untick** on (next to Save, the default), saving removes everything you unticked. Switch it off to leave unticked patches in the file as they are.
 
 **Unsupported calibration:** the app says so. A manual calibration that isn't built in can be ported with `tools/port.py` ([porting.md](porting.md)); NC Patcher then recognises it, and a port of your own is used instead of a built-in one for the same calibration.
 

@@ -567,6 +567,7 @@ def attach(app):
     st = attach_core()
     if not hasattr(app, 'make_section'): return
     app.ccut_on = tk.BooleanVar(value=False)
+    app.dep_rules = getattr(app, 'dep_rules', []) + [('ccut_on', 'crankcut', ('ob_on',))]      # patchrm greys it out without OBD live data
     fr = app.make_section('crankcut', 'Fuel cutoff switch, crank without starting - needs OBD live data', app.ccut_on).content
     ttk.Label(fr, text='A switch on the Live switches tab (and the phone\'s Live tab) that cuts every injector, and the spark '
                        'when the ignition cut uses the per-firing dwell cut, so the engine cranks but does not start: oil '

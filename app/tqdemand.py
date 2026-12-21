@@ -406,7 +406,7 @@ def attach(app):
     if not hasattr(app, 'make_section'): return
     app.tqd_keep, app.tqd_en = tk.BooleanVar(), tk.BooleanVar()
     sec = app.make_section('tqd', 'Torque-demand pedal (prototype)', app.tqd_keep)
-    if 'obd' in app.sections: sec.pack_configure(before=app.sections['obd'])
+    if 'obd' in app.sections and app.sections['obd'].master is sec.master: sec.pack_configure(before=app.sections['obd'])
     fr = sec.content
     ttk.Checkbutton(fr, text='Pedal asks for torque (Nm), not throttle angle', variable=app.tqd_en).grid(
         row=0, column=0, columnspan=4, sticky='w', padx=4, pady=2)

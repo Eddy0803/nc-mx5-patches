@@ -2837,7 +2837,8 @@ def attach(app):
     sec = app.make_section('flames', 'Exhaust flames - only for a car with no catalytic converter (full decat)', app.fl_on,
                            check_text='On')
     ov = app.sections['overrun']
-    sec.pack_configure(after=ov if ov.winfo_manager() else app.sections['revmatch'])   # after the overrun crackle, or rev-match while that is hidden
+    near = ov if ov.winfo_manager() else app.sections['revmatch']                      # after the overrun crackle, or rev-match while that is hidden
+    if near.master is sec.master: sec.pack_configure(after=near)                    # (when they are in the same patch)
     fr = sec.content
     app.fl_decat_chk = ttk.Checkbutton(fr, text=NAMES['DECAT'], variable=app.fl_decat)
     app.fl_decat_chk.grid(row=0, column=0, columnspan=3, sticky='w', padx=4, pady=(2, 4))
