@@ -4,7 +4,7 @@ Every release carries update.json (version, files with size and SHA-256) and upd
 bytes). An update counts only if the signature matches PUBLIC_KEY, so a hijacked GitHub account can't push one.
 Test hook: with the environment variable NCP_UPDATE_TEST set to a folder holding update.json, update.json.sig and the
 files, that folder stands in for GitHub."""
-import hashlib, json, os, re, sys, urllib.error, urllib.parse, urllib.request
+import hashlib, http.client, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 import ed25519
 
 PUBLIC_KEY = bytes.fromhex('1a150eded60d7292ee2ecb3b9f7f56951c922f663f72c10f33d67dd301e7ea7e')
@@ -12,6 +12,8 @@ PUBLIC_REPO = 'Eddy0803/nc-mx5-patches'
 RELEASES_PAGE = f'https://github.com/{PUBLIC_REPO}/releases'
 UA = 'NCPatcher-updater'
 MAX_SIZE = 300 * 1024 * 1024
+TRIES = 5                                                        # a download gives up after this many tries in a row that bring nothing new
+RETRY_WAIT = 1.0                                                 # s between two such tries
 
 
 class UpdateError(Exception):
@@ -82,18 +84,20 @@ def _hdr(headers, name):
     return None
 
 
-def _get(fetch, url, ch, accept):
-    """follow redirects by hand: the token goes only to GitHub's API over https, never to a storage host"""
+def _get(fetch, url, ch, accept, start=0):
+    """follow redirects by hand: the token goes only to GitHub's API over https, never to a storage host.
+    start: ask for the file from that byte on (a server may still answer 200 with all of it)"""
     for _ in range(5):
         u = urllib.parse.urlsplit(url)
         h = {'User-Agent': UA, 'Accept': accept}
         if ch.token and u.scheme == 'https' and u.netloc == 'api.github.com': h['Authorization'] = f'Bearer {ch.token}'
+        if start: h['Range'] = f'bytes={start}-'
         status, headers, body = fetch(url, h)
         if status in (301, 302, 303, 307, 308):
             url = urllib.parse.urljoin(url, _hdr(headers, 'Location') or '')
             if urllib.parse.urlsplit(url).scheme not in ('https', 'local'): raise UpdateError('redirected off https')
             continue
-        if status != 200:
+        if status != 200 and not (start and status == 206):
             raise UpdateError(f'{url.split("?")[0]}: HTTP {status}', status=status)
         return headers, body
     raise UpdateError('too many redirects')
@@ -175,23 +179,39 @@ def find_update(ch, which=None, fetch=None, log=print):
 
 
 def download(up, which, dest_dir, ch, progress=None, fetch=None, name=None):
-    """download up.files[which] into dest_dir (as name, default the uploaded name); size and SHA-256 checked, else the file is deleted and UpdateError raised"""
+    """download up.files[which] into dest_dir (as name, default the uploaded name); size and SHA-256 checked, else the file is deleted and UpdateError raised.
+    A connection that ends early is opened again and the download goes on from there (some networks cut long ones off)"""
     f = up.files.get(which)
     if not f or not f.get('url'): raise UpdateError(f'this update has no {which} file')
     if not (isinstance(f.get('size'), int) and 0 < f['size'] <= MAX_SIZE): raise UpdateError('the update file size is not sane')
     final = os.path.join(dest_dir, name or os.path.basename(f['name'])); part = final + '.part'
     try:
-        _, body = _get(_fetcher(fetch), f['url'], ch, 'application/octet-stream')
-        h, got = hashlib.sha256(), 0
-        with open(part, 'wb') as out, _closing(body):
-            while True:
-                chunk = body.read(256 * 1024)
-                if not chunk: break
-                got += len(chunk)
-                if got > f['size']: raise UpdateError('the download is bigger than the update list says')
-                out.write(chunk); h.update(chunk)
-                if progress: progress(min(got / f['size'], 1.0))
-        if got != f['size']: raise UpdateError(f'the download stopped early ({got} of {f["size"]} bytes)')
+        h, got, best, idle, why = hashlib.sha256(), 0, 0, 0, None
+        with open(part, 'wb') as out:
+            while got < f['size']:
+                if idle:
+                    if idle >= TRIES:
+                        raise UpdateError(f'the download stopped early ({best} of {f["size"]} bytes)' + (f': {why}' if why else ''))
+                    time.sleep(RETRY_WAIT)
+                idle += 1                                        # until this try gets further than any before it
+                try:
+                    headers, body = _get(_fetcher(fetch), f['url'], ch, 'application/octet-stream', got)
+                except (OSError, http.client.HTTPException) as e:
+                    why = e; continue
+                with _closing(body):
+                    if got and not re.match(rf'bytes {got}-', _hdr(headers, 'Content-Range') or ''):
+                        out.seek(0); out.truncate(); h, got = hashlib.sha256(), 0       # the whole file again: start over
+                    while True:
+                        try:
+                            chunk = body.read(256 * 1024)
+                        except (OSError, http.client.HTTPException) as e:
+                            why = e; break
+                        if not chunk: break
+                        got += len(chunk)
+                        if got > f['size']: raise UpdateError('the download is bigger than the update list says')
+                        out.write(chunk); h.update(chunk)
+                        if got > best: best, idle = got, 0
+                        if progress: progress(min(got / f['size'], 1.0))
         if h.hexdigest() != f['sha256']: raise UpdateError('the download does not match the update list (SHA-256)')
         os.replace(part, final)
         if progress: progress(1.0)

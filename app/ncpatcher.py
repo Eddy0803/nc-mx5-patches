@@ -46,7 +46,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '2.0 beta'
+VERSION = '2.0.1 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 

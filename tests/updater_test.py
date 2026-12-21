@@ -230,6 +230,63 @@ def test_short_download_deletes_file():
         assert os.listdir(d) == []
 
 
+class Cut:
+    """a host that ends every connection after `n` bytes; ranges: it can go on from a byte; how: 'end' or 'error'"""
+    def __init__(self, fake, n, ranges=True, how='end', refuse=0):
+        self.fake, self.n, self.ranges, self.how, self.refuse, self.asked = fake, n, ranges, how, refuse, []
+
+    def __call__(self, url, headers):
+        status, hd, body = self.fake(url, headers); data = body.read()
+        if status != 200 or data != EXE: return status, hd, io.BytesIO(data)
+        self.asked.append(headers.get('Range'))
+        if len(self.asked) > 1 and self.refuse: self.refuse -= 1; raise OSError('no route')
+        start = int(headers['Range'][6:-1]) if 'Range' in headers and self.ranges else 0
+        s = io.BytesIO(data[start:start + self.n])
+        if self.how == 'error':
+            read = s.read
+            def broken(k=-1):
+                b = read(k)
+                if not b: raise ConnectionResetError('reset')
+                return b
+            s.read = None; s = type('S', (), {'read': staticmethod(broken), 'close': staticmethod(lambda: None)})()
+        return (206, {'Content-Range': f'bytes {start}-{len(data) - 1}/{len(data)}'}, s) if start else (200, {}, s)
+
+
+def cut(n, **kw):
+    """-> (the file or None, the Range headers asked, progress)"""
+    U.RETRY_WAIT = 0
+    try:
+        fake = Fake([release()]); up = U.find_update(pub(), fetch=fake, log=quiet); c, prog = Cut(fake, n, **kw), []
+        with tempfile.TemporaryDirectory() as d:
+            try: p = U.download(up, 'pc', d, pub(), progress=prog.append, fetch=c)
+            except U.UpdateError as e: assert os.listdir(d) == []; return None, c.asked, str(e)
+            return open(p, 'rb').read(), c.asked, prog
+    finally:
+        U.RETRY_WAIT = 1.0
+
+
+def test_cut_off_download_goes_on():
+    n = len(EXE) // 7 + 1
+    data, asked, prog = cut(n)
+    assert data == EXE and asked == [None] + [f'bytes={n * i}-' for i in range(1, len(asked))] and len(asked) > 5, asked
+    assert prog == sorted(prog) and prog[-1] == 1.0
+
+
+def test_connection_reset_and_refused_goes_on():
+    assert cut(len(EXE) // 2 + 1, how='error')[0] == EXE
+    assert cut(len(EXE) // 2 + 1, refuse=U.TRIES - 2)[0] == EXE
+
+
+def test_gives_up_when_nothing_more_comes():
+    data, asked, err = cut(len(EXE) // 2 + 1, refuse=99)
+    assert data is None and len(asked) <= U.TRIES + 1 and 'stopped early' in err and 'no route' in err, (asked, err)
+
+
+def test_host_that_cannot_resume():
+    data, asked, err = cut(len(EXE) // 2 + 1, ranges=False)          # always the start again: ends, with nothing left behind
+    assert data is None and len(asked) <= U.TRIES + 1 and 'stopped early' in err, (asked, err)
+
+
 def test_progress_called():
     fake = Fake([release()]); up = U.find_update(pub(), fetch=fake, log=quiet); got = []
     with tempfile.TemporaryDirectory() as d:
