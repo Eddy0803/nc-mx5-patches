@@ -1,9 +1,12 @@
 # NC Patcher (Windows app)
 
-A point-and-click way to use everything in this repo: drag in your ECU file, choose the features, save a patched file and flash it. It knows 85 manual calibrations out of the box (see [calibrations.md](calibrations.md)), and connects to the car through a J2534 interface to find the pedal switch addresses, with a guide for the first run. It has five tabs, **1. Check my car**, **2. Patch my ECU file**, **3. Edit tables**, **4. Datalog** and **Flash**, plus **Report a problem** and **Request a feature** buttons at the top. It works with any J2534 interface (Tactrix OpenPort 2.0, OBDX, ...) and writes to the ECU only from the **Flash** tab (and the Live switches and live tuning, if your file has them).
+A point-and-click way to use everything in this repo: open your ECU file, choose the features, save a patched file and flash it. It knows 85 manual calibrations out of the box (see [calibrations.md](calibrations.md)) and can find the pedal switch addresses on your car, with a guide for the first run.
 
-**Version 2.1 is a beta:**
-- **Proven:** patching gives exactly the same results as the scripts, and that's tested.
+The tabs are **1. Check my car**, **2. Patch my ECU file**, **3. Edit tables**, **4. Datalog**, **Live switches** and **Flash**. **Report a problem** and **Request a feature** are at the top. It works with any J2534 interface (Tactrix OpenPort 2.0, OBDX, ...), an OBDX Pro over WiFi or Bluetooth, or an ELM327 adapter. It writes to the ECU only from the **Flash** tab, and changes values in the running ECU only through **Live switches** and live tuning, if your file has them.
+
+There is also an [Android app](#android-app).
+
+**Version 2.1 is a beta.** Patching gives exactly the same results as the scripts, and every file is run through emulator tests before it is saved.
 
 ## Download and run
 1. Go to the repo's **Releases** page and download `NCPatcher.exe` from the latest release.
@@ -16,7 +19,7 @@ NC Patcher checks GitHub for a newer version when it starts (the strip above the
 
 The Android app does the same from its **Car** tab (**Updates**): it downloads the new APK and Android's own installer asks you to confirm. The first time, Android asks you to allow NC Patcher to install apps.
 
-**Requirements:** Windows 10 or 11. For tab 1, a J2534 interface with its **32-bit** J2534 driver installed (OBDX Pro, Tactrix OpenPort 2.0 and most others install one).
+**Requirements:** Windows 10 or 11. To connect to the car: a J2534 interface with its **32-bit** driver installed (OBDX Pro, Tactrix OpenPort 2.0 and most others install one), an OBDX Pro over WiFi or Bluetooth, or an ELM327 adapter on a COM port.
 
 ## Report a problem / Request a feature
 Two buttons at the top right of the window, on every tab. They open a short form that goes to the project, so problems can be fixed and ideas considered:
@@ -31,8 +34,8 @@ Two buttons at the top right of the window, on every tab. They open a short form
 - **Paths and file names are removed:** ECU file names often include names, plates or car details. The names of every file opened or saved in the session are replaced with `<file>`, any path with `<path>`, and your Windows user name is hidden. That applies to the log, the details and your own description.
 - It goes to the project's Google Form. **Save to file...** keeps a copy instead (or as well), for example to post as a GitHub issue.
 
-## Tab 1: Check my car (J2534)
-**Start here.** The patches need to know which RAM bytes your ECU uses for the **clutch and brake switches**. This tab finds them on your car, step by step. **This tab only reads.** The one thing it can change on the car is what you press on the *Live switches* tab (LFJ1EE files with that feature, see [extras.md](extras.md#live-switches)).
+## Tab 1: Check my car
+**Start here.** The patches need to know which RAM bytes your ECU uses for the **clutch and brake switches**. This tab finds them on your car, step by step. **This tab only reads.**
 
 The first time you open the app, a **guide** at the top of this tab walks you through it. It shows one instruction at a time and highlights the button to press:
 1. **Plug in your interface,** ignition ON, engine OFF. Choose the interface in the bar at the bottom of the window and click **Connect**. The app identifies the ECU by reading its calibration ID.
@@ -56,16 +59,9 @@ The first time you open the app, a **guide** at the top of this tab walks you th
 - **Supported calibrations:** if the calibration's usual address is among the best candidates, that one is used, and it's reported as confirmed. If it isn't, the best candidate is used and you're told it's **not the usual address**, so you can capture again if in doubt.
 - **Ranking:** loading this car's ECU file in tab 2 first (optional) ranks first the bytes the ECU's code actually reads. On a real LFJ1EE capture this put the true brake and clutch bytes at the top of about 650 changing bytes.
 
-**Optional - TCS button** (for overrun sport mode): finds the RAM byte that follows the DSC button.
-1. Engine **running**, parked in neutral with the handbrake on.
-2. Press **Capture: TCS ON (normal)**, then press the DSC button once (TCS OFF light on) and press **Capture: TCS OFF (pressed once)**.
-3. Keep alternating: at least **3 captures of each**. Two captures of the same state in a row aren't used, because alternating is what rules out bytes that just drift or flicker.
-4. Press **Find the TCS byte**, then **Use it**. It's remembered for your calibration, like the clutch and brake.
-5. **Check it:** turn on Live values and press the DSC button a few times. TCS must show OFF exactly when the light is on.
+**The TCS button box** was for the overrun crackle's sport mode, which is withdrawn. You can skip it.
 
-If no byte follows the button, your car's ECU isn't told the TCS state, and sport mode can't be used. If several bytes follow it equally well, any of them works: the ECU can keep the same signal in more than one place.
-
-**Live values** show RPM, speed, pedal, clutch, brake and (once found) TCS, so you can check the addresses respond.
+**Live values** show RPM, speed, pedal, clutch and brake, so you can check the addresses respond.
 
 They also show the **four wheel speeds** the ABS unit sends the ECU over CAN (message `0x4B0`, front left, front right, rear left, rear right), and the **rear slip**: how much faster the rear wheels turn than the fronts. The factory software only uses the rear two; the fronts are received but unused. Traction control uses them to measure real wheelspin, so please check them on your car before turning it on:
 - **Driving straight:** all four should match the speedo, and the slip should sit near 0%.
@@ -73,25 +69,26 @@ They also show the **four wheel speeds** the ABS unit sends the ECU over CAN (me
 - **Hard braking:** the slip goes negative if the rears slow first.
 
 If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, ignition on but not moving yet on some cars).
+
 ## Tab 2: Patch my ECU file
-1. **Drag your ECU file** (the 1 MB `.bin` you read with NC Flash) onto the window (anywhere, on either tab), or onto NCPatcher.exe's icon, or click the box to browse. The app identifies the calibration and shows whether the patches are already installed, with their current settings.
+1. **Drag your ECU file** (the 1 MB `.bin` you read with the Flash tab or another tool) onto the window (anywhere), or onto NCPatcher.exe's icon, or click the box to browse. The app identifies the calibration and shows whether the patches are already installed, with their current settings.
 2. **Check the ECU addresses box** (clutch switch, brake switch, and optionally the TCS byte). See below.
 3. **Tick the patches you want** and set the main options:
 
    | Patch | Options |
    |---|---|
-   | Ignition cut | launch RPM, flat-shift RPM, retard, offset, flat-shift pedal threshold, split speed, hysteresis. **Cut method:** leave it on *Dwell*. See [ignition-cut.md](ignition-cut.md) |
-   | Rev-match | rev-match, upshift hold, anti-stall and the downshift on/off switch, each on or off; a slider for the clutch hold delay (recommended 50–400 ms: how long the clutch must be down before the throttle opens) |
+   | Ignition cut | launch RPM, flat-shift RPM, retard, offset, flat-shift pedal threshold, split speed, hysteresis. **Cut method:** *Dwell*, or *Per-firing dwell* for brap and launch pops. See [ignition-cut.md](ignition-cut.md) |
+   | Shift controller (with rev-match) | downshift blip, upshift hold and anti-stall, each on or off; how hard you must be braking for a blip; a slider for the clutch hold delay (recommended 50–400 ms). See [extras.md](extras.md#shift-controller) and [rev-match.md](rev-match.md) |
    | Traction control | on or off, **Slip allowed** (km/h, plus % of speed: how much faster a rear wheel may turn than the front on its side; raise it if it cuts too early), only above a pedal %. Needs the ignition cut. See [traction-control.md](traction-control.md) |
-   | OBD live data | no settings: the ECU also answers extra OBD-II PIDs with the four wheel speeds and the patches' live states, so tab 4 and an OpenPort can log them while you drive. Only adds answers; never changes how the engine runs. See [obd-live-data.md](obd-live-data.md) |
+   | OBD live data | no settings: the ECU also answers extra OBD-II PIDs with the four wheel speeds and the patches' live states, so tab 4 and an OpenPort can log them while you drive. The Live switches tab needs it. See [obd-live-data.md](obd-live-data.md) |
 
-   Fine tuning (gains, offsets, gearing) is done in NC Flash. The overrun crackle is withdrawn 19 Dec 2026: drive control's Ford burble takes its place.
+   The other options (drive control, launch pops, heat guard, engine care, ghost cam and so on) are in [extras.md](extras.md). Fine tuning is done in tab 3.
 
-   **Clutch hold delay slider:** how long the clutch must stay down before rev-match or upshift hold opens the throttle. If you let the clutch up sooner, nothing happens. Start at the default 150 ms. Raise it if the car jolts as you press the clutch (the throttle is opening while the clutch still bites); lower it if the revs are late on quick downshifts. The slider covers the recommended 50–400 ms: shorter is effectively no delay, and longer risks the blip starting as the clutch comes back up. NC Flash's table accepts the full 0–500 ms the ECU code allows (0 = no delay). If your file has a value outside the slider's range, the app shows it with a `*` and keeps it unless you move the slider.
+   **Clutch hold delay slider:** how long the clutch must stay down before rev-match or upshift hold opens the throttle. If you let the clutch up sooner, nothing happens. Start at the default 150 ms. Raise it if the car jolts as you press the clutch (the throttle is opening while the clutch still bites); lower it if the revs are late on quick downshifts. The slider covers the recommended 50–400 ms: shorter is effectively no delay, and longer risks the blip starting as the clutch comes back up. The table in tab 3 accepts the full 0–500 ms the ECU code allows (0 = no delay). If your file has a value outside the slider's range, the app shows it with a `*` and keeps it unless you move the slider.
 
    **"Why these limits?"** in the rev-match box explains every rev-match limit: what it is, whether the code enforces it, and why it's set there. The same information, in more detail, is in [rev-match.md](rev-match.md#safety-limits-and-why-theyre-set-where-they-are).
 4. **Click "Save patched file...".** The app patches a copy in memory with the addresses from the box, runs the emulator tests on it with the same addresses, and only lets you save if they pass. Your original file is never changed.
-5. **Click "Show the new tables in NC Flash"** the first time, and again after each NC Patcher update. Close NC Flash first. It backs up NC Flash's definition file for your calibration, then:
+5. **Only if you also use NC Flash:** click **Show the new tables in NC Flash** the first time, and again after each NC Patcher update. Close NC Flash first. It backs up NC Flash's definition file for your calibration, then:
    - adds the patch tables, and updates ones an older version added;
    - removes old entries earlier versions added that are no longer used (only this project's own, matched by exact name and address; other patches' tables are left alone).
    
@@ -100,10 +97,10 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
 
 **ECU addresses box:** the RAM bytes the patches read, filled in when you drop a file. Each one says where its value came from:
 - **Clutch and brake switches:** the addresses from the car check (tab 1) if you've done it; otherwise the calibration's usual addresses (on calibrations other than LFJ1EE, do the car check first).
-- **TCS byte** (optional, for overrun sport mode): its address, the bit **mask**, and the value when TCS is **off**, all hex. Filled in from the TCS capture in tab 1, or from the file if it already has one. Overrun **Sport mode only** needs a valid TCS byte in the box.
+- **TCS byte** (optional): it was for the overrun crackle's sport mode, which is withdrawn. Nothing uses it now, so leave it empty.
 - **You can edit them** if you know your car's addresses (hex, in RAM `FFFF0000`–`FFFFBFFF`). A wrong entry is refused when you save, with the reason. The patches are built, and the emulator tests run, with exactly what's in the box, and the log lists them. Addresses you type in are remembered for that calibration and shown as *entered by hand*.
 
-**Supported calibrations:** 85 manual calibrations are built in (see [calibrations.md](calibrations.md)), so most stock files are recognised straight away. Calibrations without rev-match (4 of them) have rev-match and traction control greyed out.
+**Supported calibrations:** 85 manual calibrations are built in (see [calibrations.md](calibrations.md)), so most stock files are recognised straight away. All 85 get the ignition cut and traction control; 44 also get the shift controller with rev-match and the other Ford-derived extras.
 
 **There are five patches, each a folder with its options inside:** Drivability, Launch Control and Multimap; Traction control; Live tab extras and datalog values; Exhaust flames; Injector learning. Click a title (the arrow) to open or shut it. A patch's box is ticked while any of its options is. Unticking it unticks them all; ticking it again puts them back, and on a file that has none of them it ticks the main ones. An option that needs another one is greyed out until that is ticked.
 
@@ -115,6 +112,7 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
 
 ## Tab 3: Edit tables
 Edit any table in the ECU file loaded in tab 2.
+- **Live:** with a live tuning file in the car (LFJ1EE), three tables can be changed while the engine runs. See [extras.md](extras.md#live-tuning).
 - **Which tables:** it reads the NC Flash definition already on your PC for that calibration (`%APPDATA%\NCFlash\metadata\<cal>.xml`), so you see every factory table plus the patch tables. Tables of patches installed in your file that the definition doesn't have yet (for example after an update that added a patch) are added automatically, and the info line says how many; **Show the new tables in NC Flash** in tab 2 puts them in the definition for NC Flash too. **Load definition...** opens another NC Flash or EcuFlash definition file. Nothing from NC Flash is included in the app.
 - **Navigator:**
   - **Search** at the top.
@@ -142,7 +140,7 @@ Edit any table in the ECU file loaded in tab 2.
   - **Status line:** shows the compare value of the selected cell.
   - **Copy ticked from compare** copies the ticked tables (values and axes) into your file.
 - **Only the cells you change are written.** Cells changed since the file was loaded have an amber border, and those tables are marked edited.
-- **Saving:** **Save edited file...** suggests the open file's name; saving over it moves a copy of the old version into a `backups` folder beside it (named with the date and time, so earlier ones are kept), or type a new name. The edits are in the same file tab 2 patches, so **Save patched file** in tab 2 includes them too. Flash with NC Flash, which recalculates the checksums.
+- **Saving:** **Save edited file...** suggests the open file's name; saving over it moves a copy of the old version into a `backups` folder beside it (named with the date and time, so earlier ones are kept), or type a new name. The edits are in the same file tab 2 patches, so **Save patched file** in tab 2 includes them too. Flash it from the Flash tab; the checksums are recalculated for you.
 
 ## Tab 4: Datalog
 Logs from the car through the connection made in tab 1, **with the engine running**. Read-only, over OBD-II (standard mode $01 and Mazda's mode $22): the NC refuses memory (RAM) reads once the engine runs, so nothing is read by address.
@@ -171,6 +169,9 @@ The tab is laid out like a scan-tool dashboard (HP Tuners' VCM Scanner style). T
 
   **Defaults**, **All** and **None** set the ticks; fewer channels give more samples per second. Check a log appears and the values look right.
 
+## Live switches tab
+Switches and sliders that work with the engine running (the Android app calls it **Live**): autoblip, launch RPM and the braking limit for blips, the 95 / 99 maps, drive control's burble, heat guard, launch pops, flames, the fuel cutoff switch, ghost cam and the radiator fan. It shows **only what the file in the car has**. Each one is described in [extras.md](extras.md).
+
 ## Flash tab
 Reads and flashes the ECU with NC Patcher's own loader, through the connection you made in tab 1. Engine **off**, ignition **on**, a battery charger connected.
 - **Fast read:** the whole 1 MB, saved in the Flash folder. That copy is replaced after each verified flash, so **keep your first read somewhere safe**.
@@ -182,7 +183,10 @@ Reads and flashes the ECU with NC Patcher's own loader, through the connection y
 
 The Flash tab is in the released `NCPatcher.exe`. Its code is not in this repository, so a program you start from the source doesn't have it.
 
-## How it reads memory (and why it's beta)
+## Android app
+`NCPatcher-<version>.apk` in the same release. Android 8 or later, 64-bit. It reads, patches, flashes and datalogs from a phone, and has the table editor and the Live tab. It connects through an OBDX Pro (WiFi / Bluetooth) or a USB ELM327 cable. Live tuning is only in the Windows program.
+
+## How it reads memory
 The NC's "read memory by address" request format isn't publicly documented. On connecting, the app **tries a few standard encodings** and keeps the one that returns the calibration ID out of ROM, so it checks itself. If every read is refused, it tries a standard (non-programming) diagnostic session once. If it can't connect on yours, the log shows each format's reply; please open an issue with it.
 
 ## Building it yourself
@@ -203,6 +207,9 @@ The result is `dist\NCPatcher.exe`. Source:
 | `app/defs.py` | reads NC Flash / EcuFlash definitions and table values |
 | `app/editor.py` | tab 3, the table editor |
 | `app/logger.py` | tab 4, the datalog and the OpenPort `logcfg.txt` |
+| `app/obdx.py`, `app/obdxwin.py`, `app/elm327.py` | OBDX Pro over WiFi / Bluetooth, and ELM327 adapters |
+| `app/updater.py`, `app/updatebar.py` | the updater |
+| `app/shiftctl.py`, `app/drivectl.py`, ... | the [extra features](extras.md#addresses), one file each |
 | `app/theme.py` | the dark theme |
 | `app/make_icon.py` | draws `app/ncpatcher.ico`, the app icon (needs Pillow; only to regenerate it) |
 

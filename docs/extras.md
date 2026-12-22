@@ -1,18 +1,21 @@
 # Extra features
 
-These build on the main patches. **Live switches and the 95 / 99 maps are for LFJ1EE only.** The rest (per-firing dwell cut, flat-shift extras, shift controller, launch pops, drive control, heat guard, exhaust flames) work on LFJ1EE and the 43 other calibrations ported for them (each `patches/<cal>/PORT_REPORT.md` says, under "Ford-derived extras"). Calibrations with the two-path throttle software (LFLM\*, LFLP\*, LFGM\*, LF9HEE, ...) and LFDJEA / LFDKEB / LFDNEB don't get them. Where a calibration can't take a feature, NC Patcher doesn't show it. Tick them in tab 2, inside the section of the patch they need.
+These build on the main patches. Tick them in tab 2, inside the patch they belong to. There are two kinds:
+- **44 calibrations (LFJ1EE and 43 others):** per-firing dwell cut, shift controller, drive control, launch pops, brap and smart flat shift, heat guard, exhaust flames. The table in [calibrations.md](calibrations.md#manual-calibrations) shows which. NC Patcher doesn't show them for the others.
+- **LFJ1EE only:** everything marked so below.
 
 > Every file is run through emulator tests before NC Patcher saves it, but that isn't the same as driving. Test one feature at a time, somewhere safe, with a datalog running.
 
 | Feature | Needs |
 |---|---|
 | [Per-firing dwell cut](#per-firing-dwell-cut) | ignition cut |
-| [Live switches](#live-switches) | ignition cut, rev-match, OBD live data |
-| [Shift controller](#shift-controller) | rev-match |
+| [Live switches](#live-switches) | ignition cut, rev-match, OBD live data (LFJ1EE only) |
+| [Shift controller](#shift-controller) | nothing: it goes in with rev-match, which it runs on |
+| [Drive control](#drive-control) | the shift controller |
 | [Launch pops](#launch-pops) | per-firing dwell cut, OBD live data |
 | [Brap and smart flat shift](#brap-and-smart-flat-shift) | per-firing dwell cut, rev-match for smart flat shift |
 | [Heat guard](#heat-guard) | rev-match |
-| [95 / 99 octane maps](#95--99-octane-maps) | live switches |
+| [95 / 99 octane maps](#95--99-octane-maps) | live switches (LFJ1EE only) |
 | [Exhaust flames](#exhaust-flames) | a car with **no catalytic converter**; rev-match and the shift controller for standing flames; per-firing dwell cut for long orange; OBD live data for the Live card |
 | [Torque reserve and fast spark](#torque-reserve-and-fast-spark) | the shift controller (LFJ1EE only) |
 | [Engine care](#engine-care) | nothing (OBD live data for its log values; LFJ1EE only) |
@@ -39,15 +42,35 @@ Adds a **Live switches** tab. The tab shows only what the file in the car has. W
 The ECU remembers the choice when you switch the ignition off. A battery disconnect or a flash goes back to the settings in the file. Amber means the change waits until that feature is idle; autoblip changes when the clutch is up.
 
 ## Shift controller
-One engine speed controller for the upshift hold, the downshift blip and the anti-stall. It **replaces rev-match's own three** in LFJ1EE files. The on/off boxes, clutch hold delay and braking limit in the rev-match section still apply.
-- **Upshift, clutch in:** holds the RPM of the next gear up.
+One engine speed controller, after Ford's, for the upshift hold, the downshift blip and the anti-stall. It **replaces rev-match's own three** on every calibration that takes it. The on/off boxes, clutch hold delay and braking limit in its section are described in [rev-match.md](rev-match.md).
+- **Upshift, clutch in:** holds the RPM of the next gear up. It only ever adds throttle: your own pedal always goes through in full.
 - **Downshift, clutch in while braking hard enough:** blips to the next gear down. Never from 2nd to 1st.
 - **Pulling away without throttle:** the revs rise by about 150 rpm as the clutch bites, so the engine pulls the car away without stalling. **The car can move without your foot on the accelerator.** With the brake on there is no rise.
 - It works out the pedal it needs from the engine's measured load and how fast the revs change, instead of a fixed pedal per rpm of error.
 - **Anti-stall standing still:** for 2 seconds after it, a hold or a blip has acted, it doesn't learn the idle, doesn't look for the clutch biting, and catches the revs only once they are really low. The idle it learns is never above the ECU's own target idle + 100 rpm.
 - **Idle creep in gear (on by default):** copied from Ford's idle drive. In gear (the neutral switch), clutch up, rolling at 1-20 km/h with your foot off and the revs near idle, it fades in a little pedal (1.7 % warm, 2.5 % cold) plus more if the revs dip under the ECU's target idle (at most 5 %). The idle doesn't sag when the clutch is up and the car creeps smoothly. It fades out when you press the accelerator, go faster or the revs rise 300 above the target idle, and stops at once when the clutch goes down or you select neutral. The log's "Shift pedal asked" shows it. Calibrations whose neutral switch can't be found don't get it.
 - **Flat-foot upshift (off by default):** foot flat as you press the clutch, brake off, at least 20 km/h: the throttle shuts so the revs fall to the next gear about 2-3 times faster than with the spark cut alone, and opens again just before they get there. Once per clutch press, at most 1 second. A blip after the clutch is in, or the brake on (heel and toe), never shuts it. The flat-shift ignition cut keeps working. The ECU's throttle cross-check is relaxed while it is shut, as for a blip. Try it somewhere safe first.
-- The **3 brake taps** switch is not available with it. Use *Autoblip* on the Live switches tab.
+
+## Drive control
+Goes in with the shift controller. Four things taken from a Ford Fiesta ST's ECU, with Ford's own numbers where it has them. Each can be switched off.
+- **Burble:** a fast lift off the accelerator keeps the fuel on for a moment, with very late spark, so it burns into the exhaust. Then the factory fuel cut takes over. At most 0.5 s (0.25 s at 6000 rpm), at lambda 0.92 up to 3500 rpm and 1.0 from 4000. It needs a warm engine (70 °C).
+
+  | Mode | It arms above |
+  |---|---|
+  | Off | never |
+  | Normal | 7000 rpm and 90 % pedal |
+  | Sport (to start with) | 2000 rpm and 30 % pedal |
+  | Track | 3000 rpm and 30 % pedal |
+
+- **Anti-jerk:** after a fast pedal move the driveline winds up and bounces. This feels the bounce in the engine speed and holds back a little spark (8° at most) each time the revs swing up.
+- **Smooth fuel-cut return:** when the fuel comes back after coasting, the spark starts 10° late and comes back over 0.3 s, so the torque arrives as a ramp and not a step. Less in the higher gears.
+- **Flat shift and launch spark targets:** while the ignition cut holds a flat shift, the spark goes to 25° after top dead centre. In a launch it slides there over the last 1000 rpm below the launch RPM.
+
+The factory never lets the spark go below −13.5°. Drive control lowers that limit to −20°, as Ford's, for the **whole engine**, and puts Mazda's back when you take it out.
+
+Late spark makes the exhaust hotter. The [heat guard](#heat-guard) counts the burble and stops it when the allowance is used up. **Check your local laws:** some places treat a deliberate burble as an illegal modification.
+
+The mode, anti-jerk and fuel-cut return can also be changed on the Live switches tab. Log 61 (spark held back) and 62 (what is acting).
 
 ## Launch pops
 Holds the launch RPM by firing some cylinders and skipping others, 8 to 25 times a second, with late sparks. The unburnt fuel goes off in the exhaust, like the launch control of a tuned VW or Audi. Low numbers sound like a machine gun, high ones like popcorn. It stops after 5 seconds (adjustable) until you release the clutch, and then the plain launch cut takes over.
@@ -96,7 +119,7 @@ Test plan, on private ground with a datalog of RPM, ignition advance, lambda, co
 ## Torque reserve and fast spark
 Air is slow: the throttle and intake take 0.1-0.3 s to change the torque. The spark acts on the next firing. This uses both around the shift controller, like recent factory ECUs:
 - **Pulling away** (clutch down, brake off, below 10 km/h, no accelerator): a little more air, with the spark held back so the revs stay at idle. As the clutch bites and the revs sag, the spark comes back at once. It ends when the clutch has bitten, or fades out after 8 s.
-- **Upshift hold and downshift blip:** the spark brings the revs onto the target faster than the throttle alone, and a little air is kept ready under the held-back spark to catch a dip. When the hold or blip ends, the spark comes back gradually (at most 80° a second), so there is no push as the clutch comes up.
+- **Upshift hold and downshift blip:** the spark brings the revs onto the target faster than the throttle alone. When the hold or blip ends, the spark comes back in step with the air left over (between 20° and 80° a second), so there is no push as the clutch comes up. *Upshift: air kept ready under the spark* is 0 (off) to start with.
 - Limits: 20° held back (12° while the clutch bites), never more than 25°. Holding spark back makes the exhaust hotter, so it only does it for short times.
 
 Log the shift controller PIDs (71-75) with 78 (spark held back) and 79 (reserve pedal) the first time.
@@ -113,7 +136,6 @@ Log values: 63 (**Full-throttle fuel trim %**) and 64 (**ECU lambda aim**, the E
 A switch on the Live tab that lets the engine crank without starting: for oil priming after an oil change, a compression test or checking the starter. It cuts every injector the way the factory's own fuel cuts do. With the per-firing dwell cut in the file the spark is cut too. The fuel pump keeps running.
 - It only switches on with the engine stopped (under 400 rpm), and it is **off at every key-on**.
 - On needs two PIDs in one request, so a scan tool reading PIDs can't switch it on by accident.
-
 
 ## Ghost cam
 A lumpy big-cam idle at a standstill: more intake cam advance, a slow spark swing and a slightly higher idle. It makes no coil or injector cuts.
@@ -137,22 +159,19 @@ Change three tables while the engine runs: **VCT Target**, **Spark Target (High 
 ## Injector learning
 For new injectors. While you drive in closed loop, the ECU learns how far the injector flow (IPW Base) and dead time (Injector Battery Offset) are off. It learns from how the fuel trims change with the pulse width. NC Patcher reads what it learned over OBD, with the engine running or not, and writes corrected values into your file. It learns only when warm (70 °C), between 800 and 5000 rpm, at 12-15.5 V. A fuelling error that is the same at every pulse width (MAF scaling after an intake change, too) lands in IPW Base.
 
-
 ## ECU torque in the datalog
 Three more OBD PIDs for the datalogger: E9 the engine torque the ECU calculates, EA the torque limit (DSC, traction control), EB the torque-demand pedal's target. It only adds answers. Tab 4 can put logged torque on an rpm × load map (**Torque map**), next to what the ECU calculates.
 
 ## TC launch profile
 For the first seconds after a launch-control launch, the slip traction control allows follows a curve against time, instead of the fixed slip settings. Early on the tyres can be allowed more slip, then it tapers back to the normal TC settings. TC's own limits are unchanged. A bad table makes it go back to the normal TC values, never to a lower slip target.
 
-
 ## Torque-demand pedal
 **A prototype, off by default.** The pedal asks for torque (a Nm table against pedal and rpm) instead of a throttle angle. It uses the factory torque model and torque limit, so DSC and traction control still work underneath. Log E9 and EA to check the units of the factory torque limit before using it.
-
 
 ## Not only for LFJ1EE
 - **Remove the patches I untick** (tab 2, next to Save): unticking a patch takes it out of the file. Switch the box off to leave unticked patches as they are. With **nothing ticked**, saving always takes every patch out (even with the box off): you get the factory code back, with romdrop and your table edits kept.
 - **Virtual dyno** (tab 4): works out torque and power from a full-throttle pull in one gear. The shape is good. The level depends on the weight, drag and losses you type in.
-- **More adapters:** OBDX Pro over WiFi or Bluetooth, and ELM327-compatible adapters on a COM port. ELM327 adapters are slower, and their support has only been tested against a simulated one.
+- **More adapters:** OBDX Pro over WiFi or Bluetooth, and ELM327-compatible adapters on a COM port. ELM327 adapters are slower.
 
 ## Addresses
 | Feature | Flash | RAM | OBD PIDs (mode $01) |
@@ -162,8 +181,9 @@ For the first seconds after a launch-control launch, the slip traction control a
 | 95 / 99 maps | `FBC00`–`FBFFF`, `E8000`–`EAFFF` | `FFFF3C40`–`3C4B` | `CD` `CF` `D8` `D9` |
 | Launch pops | `E7800`–`E7FFF` | `FFFF3C50`–`3C6F` | `9C`–`9F` `B6` `BF` `EE`–`F0` |
 | Shift controller | `E6A00`–`E77FF`, `E3800`–`E3BFF` (flat-foot upshift), `E3C80`–`E3FFF` (idle creep) | `FFFF3C70`–`3CCF`, `FFFF3DF8`–`3DFB` | `71`–`75` |
+| Drive control | `E4000`–`E4FFF` | `FFFF3D40`–`3D9F` | `61`–`6E` (`63` `64` are engine care's) |
 | Heat guard | `E6600`–`E69FF` | `FFFF3CD0`–`3CDF` | `76` `77` |
-| Brap, smart flat shift | `FD400`–`FD7FF` | `FFFFAC90`–`AC99`, `ACC4`–`ACC7` | |
+| Brap, smart flat shift | `FD400`–`FD7FF` | `FFFFAC90`–`AC99` | |
 | Exhaust flames | `E5000`–`E5BFF` | `FFFF3D00`–`3D3F` | `7A`–`7D` |
 | Torque reserve and fast spark | `E5C00`–`E65FF` | `FFFF3CE0`–`3CFF` | `78` `79` |
 | Engine care | `E2000`–`E27FF` | `FFFF3E00`–`3E3F` | `63` `64` |
@@ -176,4 +196,4 @@ For the first seconds after a launch-control launch, the slip traction control a
 | TC launch profile | `FCC00`–`FCFFF` | `FFFFAC9A`–`AC9D`, `ACF4`–`ACFF` | |
 | Torque-demand pedal | `FCB00`–`FCBFF`, `FDE00`–`FDFFF` | `FFFFAC9E`, `ACE4`–`ACE7` | |
 
-The code and its self-tests are in `app/` (`cutchain.py`, `livesw.py`, `multimap.py`, `lcpop.py`, `shiftctl.py`, `heatguard.py`, `fsplus.py`, `flames.py`, `sparkres.py`, `enginecare.py`, `ghostcam.py`, `fanctl.py`, `livetune.py`, `crankcut.py`, `injlearn.py`, `tqlog.py`, `tqmap.py`, `tcprof.py`, `tqdemand.py`). `python tests/addons.py stock.bin` builds every combination and tests it; `python tests/addons_extra.py stock.bin` does the same for the extras after them.
+The code and its self-tests are in `app/` (`cutchain.py`, `livesw.py`, `multimap.py`, `lcpop.py`, `shiftctl.py`, `drivectl.py`, `heatguard.py`, `fsplus.py`, `flames.py`, `sparkres.py`, `enginecare.py`, `ghostcam.py`, `fanctl.py`, `livetune.py`, `crankcut.py`, `injlearn.py`, `tqlog.py`, `tqmap.py`, `tcprof.py`, `tqdemand.py`). `python tests/addons.py stock.bin` builds every combination and tests it; `python tests/addons_extra.py stock.bin` does the same for the extras after them.

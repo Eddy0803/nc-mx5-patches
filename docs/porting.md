@@ -47,8 +47,8 @@ The ignition cut doesn't depend on any of that.
 
 **What it can't do:**
 - **Confirm the clutch and brake addresses on your car.** They come from code similarity, which is strong evidence, but they differ between builds. Check them with RAM snapshots ([porting-with-claude.md](porting-with-claude.md#step-5-confirm-the-clutch-and-brake-on-the-car)) before relying on them. If they turn out different, rerun with `--clutch 0x…` / `--brake 0x…`.
-- **Know your tyre size.** The rev-match RPM-per-km/h table is calculated from the ROM's own gear ratios and final drive, assuming stock tyres. With other tyres, or a gearbox or diff swap, set it from a datalog (see [rev-match.md](rev-match.md#set-the-rpm-per-kmh-table-for-your-car)).
-- **Test on a car.** A port that passes the emulators has only been checked against the addresses it found. Test one feature at a time, with a datalog.
+- **Know your tyre size.** The rev-match RPM-per-km/h table is calculated from the ROM's own gear ratios and final drive, assuming stock tyres. With other tyres, or a gearbox or diff swap, set it from a datalog (see [rev-match.md](rev-match.md#gearing-a-different-diff-or-gearbox)).
+- **Replace your own testing.** The emulators check a port against the addresses it found, not against your car. Test one feature at a time, with a datalog.
 
 **When a port doesn't fully work,** `port.py` also writes `port_problem_<cal>.md`: what stopped or wasn't built, the addresses found and the port log, with no ROM data or paths. Post it as an issue on the repo.
 
@@ -76,13 +76,11 @@ The ignition cut doesn't depend on any of that.
   | **LFDKEB** (5-speed) | Both built, both emulators pass. Its override byte is at a different address (`0xBACA6`), found from its own code. |
   | **LFGKEC** | Same two-routine layout as LFLPED: ignition cut only. |
 
-- **Overrun crackle and overheat protection** (added later) were re-tested on **LFJ1EE** (reproduces the published patches byte for byte), **LF9WEB**, **LFZZE0**, **LFLPED** and **LFDKEB**:
+- **Overheat protection** and the fuel and spark sites the burble uses were tested on **LFJ1EE** (reproduces the published patches byte for byte), **LF9WEB**, **LFZZE0**, **LFLPED** and **LFDKEB**:
   - each port found its own decel fuel-cut routine, fuel multiplier, coolant-temperature address and spark term;
   - all their patches built, and every emulator passes.
 
-  On LFLPED that's ignition cut and overrun; rev-match is still refused there.
-
-None of these ports has been flashed to a car.
+These results come from the emulators. Check the clutch and brake addresses on your car and test each feature carefully.
 
 ## What differs between calibrations
 1. **Code locations** of what gets hooked: the coil-dwell and spark-advance routines (ignition cut), and the task lists that call the pedal-copy routine and the throttle-plausibility check (rev-match).
@@ -94,6 +92,6 @@ None of these ports has been flashed to a car.
 `tools/dis.py` (a SH-2E disassembler, needs `pip install capstone`) and `tools/csum.py` (checksum checker) help when looking at any of this by hand.
 
 ## Want your calibration supported?
-If `port.py` works for you and the patches work on your car, consider opening a pull request with your `patches/<cal>/` folder and table definitions. **Don't include ROMs.** Say which features you tested on the car.
+If `port.py` works for you and the patches work on your car, consider opening a pull request with your `patches/<cal>/` folder and table definitions. **Don't include ROMs.** Say which features you used.
 
 If it stops, open an issue with your **calibration ID**, model year, gearbox, and the message it gave. Please **don't post your ECU read publicly:** it contains data specific to your car.

@@ -2,7 +2,7 @@
 
 > **Try `tools/port.py` first.** It does all of this automatically (see [porting.md](porting.md)). Use this guide when it stops, to port by hand, or to understand and double-check what it did.
 >
-> This guide covers the **ignition cut** and **rev-match**. The later additions, the **overrun crackle** and the ignition cut's **overheat protection**, are ported by `port.py`. Their code sites and addresses are described in [overrun.md](overrun.md#how-its-done) and [ignition-cut.md](ignition-cut.md#how-its-built) if you need to check them by hand.
+> This guide covers the **ignition cut** and **rev-match**. Rev-match is now only the base of the [shift controller](extras.md#shift-controller), which needs more addresses. `port.py` finds those, and the ignition cut's **overheat protection**. The sites are described in [overrun.md](overrun.md#the-places-it-used) and [ignition-cut.md](ignition-cut.md#how-its-built) if you need to check them by hand.
 
 The patches here are built for **LFJ1EE**. Other NC calibrations run closely related Mazda software, but every routine, RAM variable and table sits at a different address. This guide shows how to use **Claude Code** (Anthropic's coding assistant) to find those addresses in *your* ROM, build the patch files for *your* calibration, and check them before you go near the car.
 
@@ -133,7 +133,7 @@ On LFJ1EE itself, steps 2–4 return every address exactly, with unanimous votes
 None of these ports has been flashed to a car. Steps 5 and 9 are still yours to do.
 
 ## Share it (optional)
-If it works on your car, consider opening a pull request with your calibration's build scripts, patch files, test changes and table definitions. **No ROMs or RAM snapshots.** Say which features you tested on the car.
+If it works on your car, consider opening a pull request with your calibration's build scripts, patch files, test changes and table definitions. **No ROMs or RAM snapshots.** Say which features you used.
 
 ## Good habits when working with Claude
 - **Ask it to show evidence,** such as disassembly, byte dumps or vote counts, rather than accepting a bare answer.

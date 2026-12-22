@@ -5,7 +5,7 @@ NC Patcher's **Datalog** tab (tab 4) logs your car with the engine running, show
 ## What it can log
 
 - **Standard OBD-II**, any NC: RPM, speed, coolant, intake air, throttle, pedal, load, timing, short- and long-term fuel trim, MAF, **manifold pressure (MAP) and barometric pressure** (kPa), battery voltage, commanded and measured lambda (whichever your ECU supports).
-- **With the OBD live data patch** flashed (tab 2): the four wheel speeds, the clutch and brake switches, throttle added by the patches, and every patch's live state: auto-blip allowed and deceleration, rev-match gear, traction-control level and cuts, overrun on / armed / time left / retard, ignition-cut mode and cut RPM. NC Patcher also works out **Rear slip** from the wheel speeds. See [obd-live-data.md](obd-live-data.md).
+- **With the OBD live data patch** flashed (tab 2): the four wheel speeds, the clutch and brake switches, throttle added by the patches, and every patch's live state: auto-blip allowed and deceleration, rev-match gear, traction-control level and cuts, overrun (the burble) on / armed / time left / retard, ignition-cut mode and cut RPM. NC Patcher also works out **Rear slip** from the wheel speeds. See [obd-live-data.md](obd-live-data.md).
 - **Mazda's own values**, any NC, no patch: **knock retard**, cam timing, throttle plate angle, injector pulse width, target idle, generator, sensor voltages, switches and outputs. See [Mazda's own values](#mazdas-own-values-mode-22) below.
 - **Misfire counts per cylinder** (standard OBD-II mode $06), if your ECU reports them. See [Misfire counts](#misfire-counts-mode-06) below.
 
@@ -25,7 +25,7 @@ Everything you set up (ticks, gauges, chart panes, histograms, math channels, ra
 
 ## 1. Connect
 
-1. Plug in your J2534 interface (OBDX, Tactrix OpenPort 2.0, ...) and turn the ignition on.
+1. Plug in your adapter (J2534, OBDX Pro or ELM327) and turn the ignition on.
 2. In **tab 1**, connect to the car.
 3. Go to **tab 4 (Datalog)**.
 
@@ -85,7 +85,6 @@ The ECU's own misfire monitor reports how many misfires it has counted, per cyli
 - The ECU only updates them now and then, so they're read **once a second** and don't slow the rest of the log.
 - Useful for checking whether the ignition cut, launch or flat shift (which skip sparks on purpose) are counted as misfires: log them with **Ignition cut mode** and RPM, hold the limiter for a few seconds, and see whether the counts jump.
 - Not available in the OpenPort SD-card file (it only logs modes $01 and $22).
-- The first log will show whether the NC answers them.
 
 ## 3. Gauges
 

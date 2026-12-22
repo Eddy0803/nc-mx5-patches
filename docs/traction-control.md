@@ -7,7 +7,7 @@ It compares each **rear** wheel with the **front** wheel on the same side. The f
 
 **Where the wheel speeds come from:** the ABS unit sends all four wheel speeds to the ECU over CAN (message `0x4B0`: front left, front right, rear left, rear right, each km/h × 100 + 10000). The factory software copies all four into RAM but only uses the rears; TC reads all four there. This was checked in the code of all 113 NC stock ROMs. NC Patcher shows the four speeds live (tab 1), so you can check them on your car first.
 
-**It needs the [ignition cut](ignition-cut.md)** for the timing-retard stage (TC's timing hook sits in front of the ignition cut's retard). **Dropped sparks** use the ignition cut: it shortens the shared coil charge time while TC's cut flag (`FFFFAC4B`) is set. (With the old *Coil hook* cut method they skip single coils through the hook at `0xFF400` instead, which never cut on LFJ1EE.) Without the ignition cut, NC Patcher and the installer refuse to install TC.
+**It needs the [ignition cut](ignition-cut.md)** for the timing-retard stage (TC's timing hook sits in front of the ignition cut's retard). **Dropped sparks** use the ignition cut: it shortens the shared coil charge time while TC's cut flag (`FFFFAC4B`) is set. (With the old *Coil hook* cut method they skip single coils through the hook at `0xFF400` instead, which does not cut on LFJ1EE.) Without the ignition cut, NC Patcher and the installer refuse to install TC.
 
 It works alongside every other patch, in any install order, and alongside romdrop (it uses none of romdrop's RAM).
 
@@ -47,7 +47,7 @@ Every task call (~5.5 ms):
 - **Fronts below Min Speed** (5 km/h). Wheel sensors read about 0 at walking pace, so a launch is controlled from just above that.
 - **Below Min Pedal** (20%) or **Min RPM** (2,000 rpm).
 - **Wheel speeds invalid,** or **not updated for ~0.55 s** (CAN lost). It never acts on stale data.
-- **Overrun crackle** never overlaps it: the crackle needs a closed pedal.
+- **The burble** (drive control) never overlaps it: it needs a closed pedal.
 
 When any of these applies, everything goes to zero at once: no timing pulled, no sparks dropped, throttle untouched.
 
@@ -94,7 +94,7 @@ By default the throttle stage scales the engine-side pedal value. With **Throttl
 2. Install TC with **Traction control on** and the defaults, and datalog RPM, speed and pedal.
 3. **Normal driving:** full-throttle pulls on a dry road, and hard corners. It must not cut. If it does, raise Slip Allowed before anything else.
 4. **Then a controlled spin** in a safe, closed place, for example a wet surface in 2nd. It should cut, and the rears should come back towards the fronts.
-5. If anything feels wrong, set Enable to 0 in NC Flash.
+5. If anything feels wrong, set Enable to 0, or untick it, save and flash again.
 
 ## Emulator results
 - Grip (straight, and a corner with the outer wheels 8 km/h faster), and a rear 7.5 km/h faster when 8 is allowed: nothing.

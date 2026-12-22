@@ -12,8 +12,8 @@ It **only adds answers**: it never changes how the engine runs, and the standard
 
 | PID | Value | Bytes | Decoding |
 |---|---|---|---|
-| `F1` | Overrun crackling now (burst active) | 1 | 1 = on |
-| `F2` | Overrun armed (the next lift-off will crackle) | 1 | 1 = armed |
+| `F1` | Overrun burst active: drive control's [burble](extras.md#drive-control) | 1 | 1 = on |
+| `F2` | Overrun armed (the next fast lift will burble) | 1 | 1 = armed |
 | `F3` | **Auto-blip allowed**: rev-match's deceleration gate is open | 1 | 1 = a braked downshift would blip now |
 | `F4` | Deceleration, km/h/s | 1 | 0–255; 0 while accelerating |
 | `F5` | Front-left wheel speed | 2 | km/h = (x − 10000) / 100 |
@@ -26,12 +26,12 @@ It **only adds answers**: it never changes how the engine runs, and the standard
 | `FC` | Brake switch | 1 | 1 = on |
 | `FD` | Throttle added by the patches (engine-side pedal − your pedal) | 1 | % = (x − 128) / 2; rev-match / anti-stall positive, TC throttle closing negative |
 | `FE` | Rev-match remembered gear | 1 | 0–6 |
-| `FF` | Downshift rev-match switched on (brake-tap switch) | 1 | 1 = on |
+| `FF` | Downshift blip switched on (*Autoblip* on the Live tab) | 1 | 1 = on |
 | `E1` | TC dropping this spark | 1 | 1 = cut |
 | `E2` | TC resting (after Max Intervention Time) | 1 | 1 = resting |
 | `E3` | Overrun burst time left | 1 | s = x / 10 |
 | `E4` | Overrun retard | 1 | deg = x / 4 |
-| `E5` | Overrun sport mode | 1 | 1 = on |
+| `E5` | Overrun sport mode (from the withdrawn crackle) | 1 | 0 |
 | `E6` | Ignition cut mode | 1 | 0 off, 1 rev limiter, 2 launch, 3 flat shift |
 | `E7` | Ignition cut cutting now (limiter, launch or flat shift) | 1 | 1 = cutting |
 | `E8` | Ignition cut RPM right now | 2 | rpm (after the overheat cap and, while cutting, the hysteresis; 0 when off) |
@@ -46,6 +46,8 @@ NC Patcher's datalogger also adds a **Rear slip km/h** column, worked out from t
 
 **Auto-blip allowed (F3)** is the same test rev-match makes before a downshift blip: the smoothed deceleration (F4) is at least the "Blip only above deceleration" setting (tab 2 slider / NC Flash). It's 1 whenever that setting is 0, since the gate is off then. It doesn't include the other conditions (clutch, brake, pedal, speed, the on/off switch); it answers "is this braking hard enough?". Log F3 and F4 together on a drive to see where to set the slider: F4 shows how hard your sporty braking and your normal braking actually are.
 
+The [extras](extras.md#addresses) answer more PIDs of their own. **Some of those are commands** (the live switches, flames, fan, ghost cam and others), so only add the ones described as log values to another app.
+
 ## Other OBD apps
 
 Any app that can add a custom mode 01 PID works. Ask for `01F5` and so on. For example, in Torque Pro (A = first byte, B = second):
@@ -53,7 +55,7 @@ Any app that can add a custom mode 01 PID works. Ask for `01F5` and so on. For e
 | Name | Mode and PID | Equation |
 |---|---|---|
 | Front left km/h | `01F5` | `((A*256)+B-10000)/100` |
-| Overrun crackling | `01F1` | `A` |
+| Overrun burst | `01F1` | `A` |
 | Auto-blip allowed | `01F3` | `A` |
 | Deceleration km/h/s | `01F4` | `A` |
 | TC level % | `01F9` | `A*100/255` |
@@ -68,7 +70,7 @@ The ECU's mode $01 handler calls two routines, through literals in its code, for
 
 The two call sites are found by **code signature**, not fixed addresses, so one patch covers several software generations. Three layouts are known, checked on LFJ1EE (stock and with romdrop), LFG3EE, LF9WEB and LFLPEA. On a calibration whose OBD-II code doesn't match one of them, tab 2 greys the patch out.
 
-The literals are in checksummed code, as with the other patches' hooks: flash with a tool that recalculates the checksums (NC Flash does). The routines themselves are in flash the ECU doesn't checksum.
+The literals are in checksummed code, as with the other patches' hooks: flash with a tool that recalculates the checksums (NC Patcher and NC Flash do). The routines themselves are in flash the ECU doesn't checksum.
 
 ## Testing
 

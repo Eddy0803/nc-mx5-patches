@@ -1,5 +1,7 @@
 # Seeing and changing the patch settings in NC Flash / EcuFlash
 
+**You may not need this page:** NC Patcher's tab 3 (and the Android app's Tables tab) shows and edits every table, the patch tables included, with nothing to set up. This is for using NC Flash or EcuFlash as well.
+
 ## Why the new tables don't show up on their own
 NC Flash and EcuFlash only show the tables listed in their **definition file** for your calibration, an XML file that says "table X is at address Y, stored as a float, shown in rpm". The patches put their settings into your ROM, but your definition file doesn't know about them yet. Until you add them, the settings are **in the ROM but invisible.**
 
@@ -31,13 +33,13 @@ If the definitions sit in a protected folder like Program Files, Windows may ref
 
 ### What the script does
 - **Adds** the scalings (units and limits) and the tables for all the patches to the `<rom>` block whose calibration ID is `LFJ1EE`. Scalings go after `<romid>`, tables before `</rom>`.
-  - To add only one patch's tables: `--only igncut`, `--only revmatch`, `--only overrun` or `--only tc`.
+  - To add only one patch's tables: `--only igncut`, `--only revmatch` or `--only tc`.
 - **Updates** what an older version added. Run it (or NC Patcher's **Show the new tables in NC Flash**) again after every update:
   - tables already there are moved to their current categories (for example the rev-match split into Downshift Rev Match / Upshift Hold / Shared);
   - scalings already there are brought up to date when their units or range changed (for example the clutch hold delay's 0–500 ms);
   - anything new is added.
 - **Removes** what earlier versions added and no longer use, so stale tables can't show the wrong bytes:
-  - tables this project has retired: the pre-release Downshift Blip and the ignition cut at `0xFE100`, and the old overrun Strength / Fuel / Lambda tables;
+  - tables this project has retired: the pre-release Downshift Blip and the ignition cut at `0xFE100`, the overrun crackle, rotational idle and clutch-slip protection, and rev-match's own gains and on/off switch;
   - this project's current tables still sitting at an old address (the old line is replaced by the current one);
   - retired scalings, but only when no table in the file still uses them.
   
@@ -59,16 +61,15 @@ Reopen the program and open your **patched** ROM. You should see these categorie
 |---|---|
 | **Engine Limiter - RPM Ignition Cut** | ignition cut, launch control, flat-foot shift |
 | **Engine Limiter - Overheat Protection** | lower rev limit when the coolant is too hot (part of the ignition cut) |
-| **DBW - Downshift Rev Match** | downshift rev-match: Enable, target offset, on/off switch |
-| **DBW - Upshift Hold** | upshift hold: Enable, target offset |
-| **DBW - Rev Match / Upshift Hold - Shared** | settings both use: gain, damping, limits, hold time, clutch hold delay, gearing, brake switch |
-| **DBW - Anti-Stall** | anti-stall |
-| **Spark - Overrun Crackle** | timed overrun crackle |
+| **DBW - Downshift Rev Match** | downshift blip: Enable, braking limit |
+| **DBW - Upshift Hold** | upshift hold: Enable |
+| **DBW - Rev Match / Upshift Hold - Shared** | settings both use: limits, clutch hold delay, gearing, brake switch |
+| **DBW - Anti-Stall** | anti-stall: Enable, Max Speed |
 | **Traction Control - Spark Cut** | traction control ([traction-control.md](traction-control.md)) |
 
-**Limits:** NC Flash lets you type any value into the rev-match tables, but the patch code enforces hard limits (for example 40% throttle, 3.3 s hold, 0–500 ms clutch hold delay). A value beyond a limit is used as the limit. The clutch hold delay table takes anything from 0 to 500 ms (0 = no delay); 50–400 ms is the recommended range, which is what NC Patcher's slider covers. The full list, and why each limit is where it is, is in [rev-match.md](rev-match.md#safety-limits-and-why-theyre-set-where-they-are).
+The [extras](extras.md) have categories of their own. NC Patcher adds the ones your file has with **Show the new tables in NC Flash**.
 
-**Already added the tables with 0.9.19?** Click **Show the new tables in NC Flash** again (or rerun `add_definitions.py`): it updates the clutch hold delay's range from 50–400 to 0–500 ms.
+**Limits:** NC Flash lets you type any value into the rev-match tables, but the patch code enforces hard limits (for example 40% throttle, 0–500 ms clutch hold delay). A value beyond a limit is used as the limit. The clutch hold delay table takes anything from 0 to 500 ms (0 = no delay); 50–400 ms is the recommended range, which is what NC Patcher's slider covers. The full list, and why each limit is where it is, is in [rev-match.md](rev-match.md#safety-limits-and-why-theyre-set-where-they-are).
 
 Every table from these patches ends in "(custom patch)". If the values look like nonsense (for example NaN, or huge numbers), you've opened a ROM **without** the patch, or one with an older version of it at different addresses.
 
@@ -103,7 +104,7 @@ Goal: launch control at 4,500 rpm, flat-foot shift at 5,300 rpm, rev-match and u
 | Engine Limiter - RPM Ignition Cut → **Flat Shift RPM** | 5300 |
 | DBW - Downshift Rev Match → **Rev Match - Enable** | 1 |
 | DBW - Upshift Hold → **Upshift Hold Enable** | 1 |
-| DBW - Rev Match / Upshift Hold - Shared → **RPM per km/h, 1st to 6th** | your car's values (see [rev-match.md](rev-match.md#set-the-rpm-per-kmh-table-for-your-car)) |
+| DBW - Rev Match / Upshift Hold - Shared → **Gearing** | only with a different diff or gearbox (see [rev-match.md](rev-match.md#gearing-a-different-diff-or-gearbox)) |
 
 Then **Save ROM As**, Full Flash, and test each feature as described in [ignition-cut.md](ignition-cut.md#testing) and [rev-match.md](rev-match.md#testing).
 

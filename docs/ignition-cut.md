@@ -1,17 +1,20 @@
 # Ignition-cut rev limiter, launch control and flat-foot shift (LFJ1EE)
 
-Patch file: `patches/lfj1ee/lfj1ee_igncut.patch`. Settings: **Engine Limiter - RPM Ignition Cut** in NC Flash, or `scripts/upgrade_igncut.py`. Other calibrations get a `.patch` from `tools/port.py` / NC Patcher (not shipped in-tree).
+Patch file: `patches/lfj1ee/lfj1ee_igncut.patch`. Settings: NC Patcher tab 2, the **Engine Limiter - RPM Ignition Cut** tables, or `scripts/upgrade_igncut.py`. Other calibrations get a `.patch` from `tools/port.py` / NC Patcher (not shipped in-tree).
 
 ## How the cut works
 Above the cut point, the patch **shortens the coil charge time (dwell)** so far that the coils can't make a spark. The cylinders misfire and the RPM drops.
 - **Fuel keeps flowing.** The factory fuel cut stays in place above it as a backstop.
 - **Timing retard:** while cutting, the spark timing is also retarded by the retard table, which cuts torque further.
 - **Factory behaviour kept:** the factory's own short-dwell mode is left exactly as it was.
-- **Status:** this method holds launch RPM on an LFJ1EE car (December 2026). Test the limiter, launch and flat shift on your own car before relying on them.
+- **Test** the limiter, launch and flat shift on your own car before relying on them.
 
-> **Files made with 0.9.66 to 1.0 beta need saving again.** Those versions skipped single coils through a hook at `0xFF400` instead. On LFJ1EE the factory routine it hooks only runs in a rare mode, so **it never cut on the car**: the revs went past the launch RPM to the factory fuel cut. Every version up to 1.0 beta also changed the timing the wrong way, **advancing** it instead of retarding it. Open the file in NC Patcher 1.1 or later, save it and flash it. The settings are kept. `scripts/upgrade_igncut.py` does the same for the ignition cut.
+> **Files made with 0.9.66 to 1.0 beta need saving again.** Those versions skipped single coils through a hook at `0xFF400` instead. On LFJ1EE the factory routine it hooks only runs in a rare mode, so the revs go past the launch RPM to the factory fuel cut. Every version up to 1.0 beta also changed the timing the wrong way, **advancing** it instead of retarding it. Open the file in NC Patcher 1.1 or later, save it and flash it. The settings are kept. `scripts/upgrade_igncut.py` does the same for the ignition cut.
 
-NC Patcher still offers the old method under **Cut method** (*Coil hook*), for other calibrations where someone wants to test it.
+**Cut method** in NC Patcher:
+- **Dwell** (the default) shortens the charge time for all cylinders together.
+- **Per-firing dwell** decides again for every firing, so single sparks can be dropped. Brap, launch pops and long orange flames need it. See [extras.md](extras.md#per-firing-dwell-cut).
+- **Coil hook** is the old method from the box above.
 
 ## Which cut point applies
 | Situation | Cut point |
@@ -32,11 +35,11 @@ If the coolant gets too hot, the cut point comes down so the engine can't be rev
 - It caps **every** cut point: the normal limiter, launch and flat shift. A lower launch or flat-shift RPM stays as it is.
 - The code never lets it go below **3000 rpm**, so a bad table can't cut near idle.
 
-It's **off by default** (Enable 0). Turn it on in NC Flash.
+It's **off by default** (Enable 0). Turn it on with the *Engine Limiter - Overheat Protection* tables.
 
-### Hysteresis (0.9.57)
+### Hysteresis
 Without hysteresis the cut switches off the moment RPM falls back below the cut point, so the limiter buzzes right on it. With **Hysteresis** set, once cutting has started it carries on until RPM falls that far **below** the cut point, then the sparks come back and it waits for the cut point again:
-- **0 = off** (the default, and how it worked before 0.9.57).
+- **0 = off** (the default).
 - **Example:** limit 6700 rpm, Hysteresis 200: cutting starts above 6700 and stops below 6500, so the revs bounce between about 6500 and 6700 instead of sitting on 6700.
 - It applies to **every** cut point: the normal limiter, launch and flat shift (and after the overheat cap).
 - **At most 500 rpm**, enforced in the code too. A larger value doesn't make the limiter safer: each cut lasts longer, more unburnt fuel reaches the exhaust, and the bounce is harsher. 100–250 rpm is a sensible range to try.
