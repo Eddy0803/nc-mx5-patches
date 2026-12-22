@@ -35,6 +35,15 @@ Available (shift controller, drive control, launch pops, flames, heat guard, per
 | sched | `0x9E4E` | `0x9E4E` |
 | per-firing dwell cut flash | `0xFB400` | `0xFB400` |
 
+## Live tab features, engine care and live tuning
+
+- radiator fan override: available
+- engine care: available
+- 95 / 99 octane maps: available
+- live switches: available
+- ghost cam: available
+- live tuning: available
+
 ## Addresses
 | Name | LFJ1EE | LFG8EG | How found |
 |---|---|---|---|

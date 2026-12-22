@@ -51,5 +51,10 @@
   "tc_ok": true,
   "coil_sched": "0x8AF8",
   "coil_lit": "0x216F4",
-  "coil_table": "0x111C8"
+  "coil_table": "0x111C8",
+  "extras": {
+    "fan": {"lit": "0x1ABC4", "fn": "0xAC482", "masks": "0xC78C4", "req": ["0xFFFFA537", "0xFFFFA538", "0xFFFFA539"], "out": ["0xFFFFA504", "0xFFFFA505", "0xFFFFA506"], "step": "0xFFFFA532", "alloff": "0xFFFF97A4", "area": "0xF1C00", "ram": "0xFFFF3FC0"},
+    "care": {"kn_desc": "0xA3340", "kn_hd": "0xC3C9C", "look_fn": "0x22F8", "base_v": "0xA529C", "cap_fac": "0xE5A74", "capf": "0xFFFF9462", "afr": "0xFFFF76BC", "closed": "0xFFFF76DE", "ready": "0xFFFF6EB8", "wish": "0xFFFF6814", "volts": "0xFFFF67F8", "vdown": "0xFFFF6930", "fuel_gmul": "0xFFFF7500", "lam": "0xFFFF6EB0", "kn_capx": "0xC3B98", "kn_cap": "0xC3BCC", "kn_rpm": "0xC3B70", "kn_lit": "0x52740", "look_lit": "0x31494", "cap_lit": "0x314EC", "capf_lit": "0x314FC", "fuel_lit": "0x1D4FC", "fuel_fn": "0x44FEA", "dfco": "0xFFFF75F8", "fuel_data": [["0xB8000", "0xEE000"]], "area": "0xF1400", "ram": "0xFFFF1680"},
+    "tune": {"lookup": "0x236C", "vct": ["0xC2920", "0xA3268", "0x5DAB8", "0xF", "0xF", "0x5DAC0"], "spark": ["0xDC33C", "0xA48D4", "0x50C04", "0xF", "0xF", "0x50BD8"], "fuel": ["0xD960C", "0xA4710", "0x48E8C", "0xF", "0x8", "0x48E44"], "area": "0xF2800", "ram": "0xFFFF1700"}
+  }
 }

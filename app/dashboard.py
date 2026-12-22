@@ -467,7 +467,7 @@ class Dashboard:
         if self.running: self.running = False; return
         app = self.app
         if not app.pt:
-            messagebox.showinfo('NC Patcher', 'Connect to the car in tab 1 first (any J2534 interface, e.g. Tactrix OpenPort 2.0).'); return
+            messagebox.showinfo('NC Patcher', 'Connect to the car in tab 1 first (a J2534 interface, an OBDX or an ELM327 adapter).'); return
         import ecu as ECU
         try:
             with app.lock:

@@ -1,4 +1,4 @@
-"""Live switches (LFJ1EE).
+"""Live switches.
 
 Switch installed patches on and off from NC Patcher while the car runs, and set the launch RPM. The choice is kept in keep-alive RAM (KAM): it survives key-off; a battery
 disconnect, a flash or a bad checksum falls back to the flashed settings.
@@ -32,10 +32,12 @@ redirected to the copy; removal puts each back from a list kept in flash):
 A change waits while that feature is busy: autoblip while the clutch is down; LC while the ignition cut is
 cutting or the clutch is in at a standstill; FFS while cutting or the clutch is in. MinDecel changes at once.
 
-Flash 0xFB480-0xFBBFF. Not for romdrop'd files (romdrop uses FB9D0 up). KAM block and RAM copies at FFFF3C00-FFFF3C31, in a part
+Flash 0xFB480-0xFBBFF, or 0xF2000-0xF277F where the factory uses that. In a file with romdrop's code (it uses both of those)
+0xF3000-0xF377F: free in every stock ROM and every romdrop patch (see placed). KAM block and RAM copies at FFFF3C00-FFFF3C31, in a part
 of the keep-alive RAM (FFFF2000-3FFF) that no factory code references.
 """
 import struct
+from types import SimpleNamespace
 
 import core as _core
 
@@ -55,14 +57,7 @@ LY = _load('scripts/layout.py', 'layout')
 import sh2text                                              # noqa: E402
 
 VERSION = 3                                 # 2: overrun crackle switch, duration, strength (KAM +30/+31); 3: MinDecel
-AREA, AREA_END = 0xFB480, 0xFBC00         # FB400-FB47F: the TCNR cut test adapter (tcnr_cut.py)
-PREV_SUP, PREV_DATA, PREV_TASK = AREA, AREA + 4, AREA + 8
-DEF_KAM = AREA + 0x10                       # 14 bytes: the KAM block (12) + overrun duration / strength (2)
-SLOT_TCSA, SLOT_TCSM, SLOT_TCSV, INST = AREA + 0x20, AREA + 0x24, AREA + 0x25, AREA + 0x26
-# (AREA + 0x28-0x4F: free, the chop table before version 3)
-REDIR_N, REDIR = AREA + 0x50, AREA + 0x54       # u32 count, then (u32 literal address, u32 original) pairs
 REDIR_MAX = 24
-CODE = AREA + 0x120
 K = 0xFFFF3C00                          # KAM block (+0..+0B) and RAM copies
 KAM_SIG = 0x4C53
 #  +0 u16 sig  +2 u8 ver  +3 u8 flags  +4 u16 LC rpm  +6 u16 MinDecel x 50  +8 u8 7  +9 file id  +A u16 checksum
@@ -86,11 +81,37 @@ SW = LY.RAM_REVMATCH_SW[0]                              # AC5C switch word
 SW_ON, SW_OFF = RV.SW_ON, RV.SW_OFF
 PID_ARM, PID_STATUS = 0xDE, 0xC1
 LC_RPMS = tuple(range(2000, 7001, 500))
-assert not any(a < AREA_END and AREA < e for a, e in LY.FLASH.values()), 'live switches flash overlaps a public patch'
 
 
 def supported(A):
-    return bool(A) and A.get('cal') == 'LFJ1EE'
+    return AD.extra(A, 'switches') is not None
+
+
+def _where(A):
+    a = AD.extra(A, 'switches')['area']         # (LFJ1EE: FB400-FB47F below it is the TCNR cut test adapter's)
+    assert not any(b < a + 0x780 and a < e for b, e in LY.FLASH.values()), 'live switches flash overlaps a public patch'
+    return SimpleNamespace(
+        AREA=a, AREA_END=a + 0x780, PREV_SUP=a, PREV_DATA=a + 4, PREV_TASK=a + 8,
+        DEF_KAM=a + 0x10,                       # 14 bytes: the KAM block (12) + overrun duration / strength (2)
+        SLOT_TCSA=a + 0x20, SLOT_TCSM=a + 0x24, SLOT_TCSV=a + 0x25, INST=a + 0x26,
+        REDIR_N=a + 0x50, REDIR=a + 0x54,       # u32 count, then (u32 literal address, u32 original) pairs
+        CODE=a + 0x120)
+
+
+where = AD.by_extra('switches', _where)         # this calibration's flash (scripts/addrs.py)
+ROMDROP_CODE, ROMDROP_AREA = (0xFC000, 0xFC844), 0xF3000
+
+
+def romdrop_in(rom):
+    """romdrop's own code is in the file (every calibration's romdrop patch has code there; no stock ROM has anything)"""
+    a, e = ROMDROP_CODE
+    return bytes(rom[a:e]) != b'\xFF' * (e - a)
+
+
+def placed(rom, A):
+    """A with the switches' flash for this file: another place when romdrop's code sits in the usual one"""
+    if not supported(A) or not romdrop_in(rom): return A
+    return dict(A, extras=dict(A['extras'], switches=dict(A['extras']['switches'], area=ROMDROP_AREA)))
 
 
 # ---------------------------------------------------------------- host side: requests and answers
@@ -909,16 +930,18 @@ by_no:
 
 
 def _syms(A):
-    return dict(PREV_SUP=PREV_SUP, PREV_DATA=PREV_DATA, PREV_TASK=PREV_TASK, K=K, ARM_CALLS=ARM_CALLS,
-                FS_TBL=TBL_FS, FCUT=A['fuel_cut_rpm'], IG_OFS=IG.TBL['OFS'], INST=INST, KAM_SIG=KAM_SIG,
-                VERSION=VERSION, DEF_KAM=DEF_KAM, DEF_ID=DEF_KAM + 9, SW=SW, SW_ON=SW_ON, SW_OFF=SW_OFF, RI_TCS=RI_TCS,
+    N = where(A)
+    return dict(PREV_SUP=N.PREV_SUP, PREV_DATA=N.PREV_DATA, PREV_TASK=N.PREV_TASK, K=K, ARM_CALLS=ARM_CALLS,
+                FS_TBL=TBL_FS, FCUT=A['fuel_cut_rpm'], IG_OFS=IG.TBL['OFS'], INST=N.INST, KAM_SIG=KAM_SIG,
+                VERSION=VERSION, DEF_KAM=N.DEF_KAM, DEF_ID=N.DEF_KAM + 9, SW=SW, SW_ON=SW_ON, SW_OFF=SW_OFF, RI_TCS=RI_TCS,
                 DECEL_X=DECEL_X, LATCH=IG.RAM_LATCH, CLUTCH=A['clutch'],
                 VSS=A['speed'], VSPLIT=IG.TBL['VSPLIT'])
 
 
 def assemble(A):
-    code, labels = sh2text.assemble(_src(A), CODE, _syms(A))
-    assert CODE + len(code) <= AREA_END, f'live switches code too long (ends 0x{CODE + len(code):05X})'
+    N = where(A)
+    code, labels = sh2text.assemble(_src(A), N.CODE, _syms(A))
+    assert N.CODE + len(code) <= N.AREA_END, f'live switches code too long (ends 0x{N.CODE + len(code):05X})'
     return code, labels
 
 
@@ -930,10 +953,11 @@ def redirect_areas():
     return [(a, e) for a, e in out]
 
 
-def _redirect_map():
+def _redirect_map(A):
+    N = where(A)
     m = {TBL_LA: K + 0x14, TBL_FS: K + 0x18, TBL_DEC: K + 0x1C,
          OV.TBL['EN']: K + 0x34, OV.TBL['STR']: K + 0x38, OV.TBL['DUR']: K + 0x3C}
-    tcs = {OV.TCS['TCSA']: SLOT_TCSA, OV.TCS['TCSM']: SLOT_TCSM, OV.TCS['TCSV']: SLOT_TCSV}
+    tcs = {OV.TCS['TCSA']: N.SLOT_TCSA, OV.TCS['TCSM']: N.SLOT_TCSM, OV.TCS['TCSV']: N.SLOT_TCSV}
     return m, tcs
 
 
@@ -953,9 +977,12 @@ def obd_installed(rom):
 
 
 def installed(rom, A=None):
-    if not all(b == 0xFF for b in [rom[AREA]]) and struct.unpack_from('>I', rom, OB.ORIG_SUP)[0] != 0xFFFFFFFF:
+    A = placed(rom, A or AD.bundled(rom))
+    if not supported(A): return False
+    N = where(A)
+    if not all(b == 0xFF for b in [rom[N.AREA]]) and struct.unpack_from('>I', rom, OB.ORIG_SUP)[0] != 0xFFFFFFFF:
         try:
-            return struct.unpack_from('>I', rom, OB.ORIG_SUP)[0] == assemble(A or AD.LFJ1EE)[1]['SUP3']
+            return struct.unpack_from('>I', rom, OB.ORIG_SUP)[0] == assemble(A)[1]['SUP3']
         except Exception:
             return False
     return False
@@ -963,13 +990,15 @@ def installed(rom, A=None):
 
 def remove(rom, A=None):
     """put back every pointer and literal; erase the area. -> True if it was there"""
+    A = A or AD.bundled(rom)
     if not installed(rom, A): return False
-    rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[PREV_SUP:PREV_SUP + 8]
-    n = struct.unpack_from('>I', rom, REDIR_N)[0]
+    N = where(placed(rom, A))
+    rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[N.PREV_SUP:N.PREV_SUP + 8]
+    n = struct.unpack_from('>I', rom, N.REDIR_N)[0]
     for k in range(min(n, REDIR_MAX)):
-        at, orig = struct.unpack_from('>2I', rom, REDIR + 8 * k)
+        at, orig = struct.unpack_from('>2I', rom, N.REDIR + 8 * k)
         rom[at:at + 4] = struct.pack('>I', orig)
-    rom[AREA:AREA_END] = b'\xFF' * (AREA_END - AREA)
+    rom[N.AREA:N.AREA_END] = b'\xFF' * (N.AREA_END - N.AREA)
     return True
 
 
@@ -995,11 +1024,12 @@ def g_ok(rpm, limit):
     return limit == limit and rpm < limit
 
 
-def file_id(rom):
+def file_id(rom, A):
     """one byte that changes with the file (everything outside our own area and the checksum table): KAM made for
     another file is not used"""
     import zlib
-    b = bytes(rom[:AREA]) + bytes(rom[AREA_END:0xFF650]) + bytes(rom[0xFF650 + 12 * 35:])
+    N = where(placed(rom, A))
+    b = bytes(rom[:N.AREA]) + bytes(rom[N.AREA_END:0xFF650]) + bytes(rom[0xFF650 + 12 * 35:])
     return (zlib.crc32(b) & 0xFF) or 1
 
 
@@ -1019,23 +1049,24 @@ def defaults(rom, A):
     lc = max(ok) if ok else LC_RPMS[0]
     if not ok or not g_ok(lc, limit): flags &= ~8
     dec = _f(rom, TBL_DEC); dec = RV.DEFAULTS['MINDEC'] if dec != dec else max(0.0, min(40.0, dec))
-    b = bytearray(struct.pack('>HBBHHBB', KAM_SIG, VERSION, flags, lc, round(dec * DECEL_X), DECEL_MARK, file_id(rom)))
+    b = bytearray(struct.pack('>HBBHHBB', KAM_SIG, VERSION, flags, lc, round(dec * DECEL_X), DECEL_MARK, file_id(rom, A)))
     d, t = _f(rom, OV.TBL['DUR']), _f(rom, OV.TBL['STR'])
     dur = round(snap(d, OV_DURS, 2.0) * 10); stp = snap(t, OV_STRS, 0) if t == t and t > 0 else 0
     return bytes(b) + struct.pack('>H', (~(sum(b) + dur + stp)) & 0xFFFF) + bytes([dur, stp])
 
 
 def install(rom, A, vals=None):
-    assert supported(A), 'live switches: LFJ1EE only'
+    assert supported(A), 'live switches: not available for this calibration'
+    A = placed(rom, A); N = where(A)
     remove(rom, A)
     assert obd_installed(rom), 'live switches need the OBD live data patch'
     assert RV.installed(rom, A) if hasattr(RV, 'installed') else True, 'live switches need rev-match'
     assert bytes(rom[A['dwell_site']:A['dwell_site'] + 26]) == AD.dwell_hook(A), 'live switches need the ignition cut'
     ptrs = _task_pointers(rom, A)
     assert ptrs, 'live switches need rev-match in the pedal-copy chain'
-    assert all(b == 0xFF for b in rom[AREA:AREA_END]), f'flash 0x{AREA:05X}-0x{AREA_END - 1:05X} is not empty'
+    assert all(b == 0xFF for b in rom[N.AREA:N.AREA_END]), f'flash 0x{N.AREA:05X}-0x{N.AREA_END - 1:05X} is not empty'
     code, L = assemble(A)
-    m, tcs = _redirect_map()
+    m, tcs = _redirect_map(A)
     redir = [(p, LY.REVMATCH_CODE, L['TASK3']) for p in ptrs]
     for a0, a1 in redirect_areas():
         for at in range(a0, a1, 4):
@@ -1047,16 +1078,16 @@ def install(rom, A, vals=None):
     inst = (1 if _f(rom, RV.TBL['EN']) > 0 else 0) | (2 if rotidle_in(rom) else 0) | \
            (4 if smart_ffs_in(rom) and _f(rom, TBL_FS) > 0 else 0) | (8 if _f(rom, IG.TBL['EN']) > 0 else 0) | \
            (16 if overrun_in(rom) else 0)
-    rom[PREV_SUP:PREV_SUP + 8] = rom[OB.ORIG_SUP:OB.ORIG_SUP + 8]
-    rom[PREV_TASK:PREV_TASK + 4] = struct.pack('>I', LY.REVMATCH_CODE)
-    rom[DEF_KAM:DEF_KAM + 14] = defaults(rom, A)
-    rom[SLOT_TCSA:SLOT_TCSA + 4] = struct.pack('>I', RI_TCS)
-    rom[SLOT_TCSM], rom[SLOT_TCSV], rom[INST] = 0x01, 0x01, inst
-    rom[REDIR_N:REDIR_N + 4] = struct.pack('>I', len(redir))
+    rom[N.PREV_SUP:N.PREV_SUP + 8] = rom[OB.ORIG_SUP:OB.ORIG_SUP + 8]
+    rom[N.PREV_TASK:N.PREV_TASK + 4] = struct.pack('>I', LY.REVMATCH_CODE)
+    rom[N.DEF_KAM:N.DEF_KAM + 14] = defaults(rom, A)
+    rom[N.SLOT_TCSA:N.SLOT_TCSA + 4] = struct.pack('>I', RI_TCS)
+    rom[N.SLOT_TCSM], rom[N.SLOT_TCSV], rom[N.INST] = 0x01, 0x01, inst
+    rom[N.REDIR_N:N.REDIR_N + 4] = struct.pack('>I', len(redir))
     for k, (at, orig, new) in enumerate(redir):
-        rom[REDIR + 8 * k:REDIR + 8 * k + 8] = struct.pack('>2I', at, orig)
+        rom[N.REDIR + 8 * k:N.REDIR + 8 * k + 8] = struct.pack('>2I', at, orig)
         rom[at:at + 4] = struct.pack('>I', new)
-    rom[CODE:CODE + len(code)] = code
+    rom[N.CODE:N.CODE + len(code)] = code
     rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = struct.pack('>2I', L['SUP3'], L['DATA3'])
     on = [n for i, n in enumerate(NAMES) if inst >> i & 1] + (['overrun'] if inst & 16 else [])
     return [f'live switches: {", ".join(on)} switchable from the apps; {len(redir)} literals redirected']
@@ -1157,7 +1188,7 @@ def _cpu():
 
 def selftest(rom, A):
     E = _load('tests/sh2emu.py', 'sh2emu'); f2b, b2f = E.f2b, E.b2f
-    X = _cpu()
+    A = placed(rom, A); X, N = _cpu(), where(A)
 
     rom = bytearray(rom); ram = bytearray(0x10000)
     S = lambda a, d: ram.__setitem__(slice(a - 0xFFFF0000, a - 0xFFFF0000 + len(d)), d)
@@ -1166,8 +1197,8 @@ def selftest(rom, A):
     def check(name, ok, info=''):
         if not ok: fails.append(f'FAIL  {name} {info}')
     code, L = assemble(A)
-    psup, pdata = struct.unpack_from('>2I', rom, PREV_SUP)
-    prev_task = struct.unpack_from('>I', rom, PREV_TASK)[0]
+    psup, pdata = struct.unpack_from('>2I', rom, N.PREV_SUP)
+    prev_task = struct.unpack_from('>I', rom, N.PREV_TASK)[0]
     BUF = 0xFFFFE100
     def data(pid):
         """-> ('pass', None) handed on, or ('here', bytes)"""
@@ -1209,7 +1240,7 @@ def selftest(rom, A):
     check('unknown PIDs reach the next handler (other add-ons, the factory)', data(0x0C)[0] == 'pass' and data(0xEC)[0] == 'pass')
     # ---- fresh RAM: power-up
     task()
-    check('power-up with an empty KAM: flashed settings, KAM valid', kam_ok() and kam()[:12] == bytes(rom[DEF_KAM:DEF_KAM + 12]))
+    check('power-up with an empty KAM: flashed settings, KAM valid', kam_ok() and kam()[:12] == bytes(rom[N.DEF_KAM:N.DEF_KAM + 12]))
     s0 = st()
     check('status: installed bits; "file settings in use" after a reset', not s0['kam_valid'] and s0['installed'] >= {'lc'}, str(s0))
     # ---- arming
@@ -1296,8 +1327,8 @@ def selftest(rom, A):
     ram[kk:kk + 0x30] = bytes([0xA3, 0x5A, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x08, 0xA5, 0xF9, 0x58]) + bytes(0x24)
     S(SW, struct.pack('>H', SW_ON)); task()
     j = st()
-    check('junk KAM with the switch word already set: the file\'s settings load', kam() == bytes(rom[DEF_KAM:DEF_KAM + 12])
-          and j['lc_rpm'] == rom[DEF_KAM + 4] << 8 | rom[DEF_KAM + 5], j)
+    check('junk KAM with the switch word already set: the file\'s settings load', kam() == bytes(rom[N.DEF_KAM:N.DEF_KAM + 12])
+          and j['lc_rpm'] == rom[N.DEF_KAM + 4] << 8 | rom[N.DEF_KAM + 5], j)
     cmd(0x82); task(); task()
     check('junk KAM: a change then sticks', kam_ok() and st()['lc_rpm'] == 2500, st())
     ram[:] = keep_ram
@@ -1310,14 +1341,14 @@ def selftest(rom, A):
           and fl(0x14) == (keep[4] << 8 | keep[5] if keep[3] & 8 else 0) and fl(0x1C) == (keep[6] << 8 | keep[7]) / DECEL_X and st()['kam_valid'])      # kept, not reloaded from flash
     ram2 = bytearray(0x10000); ram2[K - 0xFFFF0000:K - 0xFFFF0000 + KL] = ram[K - 0xFFFF0000:K - 0xFFFF0000 + KL]; ram2[K - 0xFFFF0000 + 0x0A] ^= 0x55; ram[:] = ram2
     task()
-    check('a torn / corrupt KAM block: back to the flashed settings', kam() == bytes(rom[DEF_KAM:DEF_KAM + 12])
+    check('a torn / corrupt KAM block: back to the flashed settings', kam() == bytes(rom[N.DEF_KAM:N.DEF_KAM + 12])
           and not st()['kam_valid'])
     cmd(0xC8); cmd(0x82)
-    keep = kam(); old_id = rom[DEF_KAM + 9]; rom[DEF_KAM + 9] = (old_id % 255) + 1          # another file flashed
+    keep = kam(); old_id = rom[N.DEF_KAM + 9]; rom[N.DEF_KAM + 9] = (old_id % 255) + 1          # another file flashed
     ram2 = bytearray(0x10000); ram2[K - 0xFFFF0000:K - 0xFFFF0000 + KL] = ram[K - 0xFFFF0000:K - 0xFFFF0000 + KL]; ram[:] = ram2
     task()
-    check('KAM made for a different file: the new file\'s settings, not the old ones', kam() == bytes(rom[DEF_KAM:DEF_KAM + 12])
-          and kam() != keep); rom[DEF_KAM + 9] = old_id
+    check('KAM made for a different file: the new file\'s settings, not the old ones', kam() == bytes(rom[N.DEF_KAM:N.DEF_KAM + 12])
+          and kam() != keep); rom[N.DEF_KAM + 9] = old_id
     # ---- preemption: the engine task (with a brake-tap) interrupting a command at every instruction
     def preempt_sweep(pid):
         bad = []
@@ -1339,7 +1370,7 @@ def selftest(rom, A):
     bad = preempt_sweep(0x85)
     check('a brake-tap during an LC RPM command, at every instruction: KAM stays valid and the tap holds', not bad, str(bad[:5]))
     # ---- redirected literals
-    m, tcs = _redirect_map()
+    m, tcs = _redirect_map(A)
     la = [at for a0, a1 in redirect_areas() for at in range(a0, a1, 4) if struct.unpack_from('>I', rom, at)[0] == TBL_LA]
     check('no literal in the patches still reads the flashed Launch RPM', not la, str([hex(x) for x in la]))
     de = [at for a0, a1 in DEC_AREAS for at in range(a0, a1, 4) if struct.unpack_from('>I', rom, at)[0] == TBL_DEC]
@@ -1403,11 +1434,11 @@ class EmuEcu:
     """answers mode $01 requests by running the installed live-switches code (and one task call per request) in the
     emulator. request(payload) -> reply bytes, like the J2534 / OBDX links. For tests only."""
     def __init__(self, rom, A):
-        self.rom, self.A = bytearray(rom), A
+        A = placed(rom, A); self.rom, self.A = bytearray(rom), A
         self.X = _cpu(); self.ram = bytearray(0x10000)
-        self.L = assemble(A)[1]
-        self.psup, self.pdata = struct.unpack_from('>2I', self.rom, PREV_SUP)
-        self.prev_task = struct.unpack_from('>I', self.rom, PREV_TASK)[0]
+        N, self.L = where(A), assemble(A)[1]
+        self.psup, self.pdata = struct.unpack_from('>2I', self.rom, N.PREV_SUP)
+        self.prev_task = struct.unpack_from('>I', self.rom, N.PREV_TASK)[0]
         self.task()
 
     def version(self): return 'emulated ECU'

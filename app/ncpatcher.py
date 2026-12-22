@@ -285,8 +285,10 @@ GROUP_OF = {'igncut': 'g_drive', 'revmatch': 'g_drive', 'obd': 'g_drive', 'heatg
             'flames': 'g_flames', 'injl': 'g_injl'}
 GROUP_MAIN = {'g_drive': ('igncut', 'revmatch', 'obd', 'heatguard', 'enginecare'), 'g_tc': ('tc',), 'g_live': ('tqlog', 'crankcut', 'fanctl'),
               'g_flames': ('flames',), 'g_injl': ('injl',)}              # ticked with a patch that had nothing on
-# the sections of features made for LFJ1EE only
-ADDON_SECTIONS = ('fsx_brap', 'fsx_smart', 'lcpop', 'shiftctl', 'flames', 'heatguard', 'livesw', 'multimap', 'crankcut', 'ghostcam', 'fanctl', 'enginecare')
+# the sections of features not every calibration can take
+ADDON_SECTIONS = ('fsx_brap', 'fsx_smart', 'lcpop', 'shiftctl', 'flames', 'heatguard', 'livesw', 'multimap', 'crankcut', 'ghostcam', 'fanctl', 'enginecare',
+                  'tqlog', 'injl', 'tqd', 'tcp')
+SECTION_MOD = {'fsx_brap': 'fsplus', 'fsx_smart': 'fsplus', 'injl': 'injlearn', 'tqd': 'tqdemand', 'tcp': 'tcprof'}   # (the others: the section's own name)
 
 
 class Section(ttk.Frame):
@@ -1019,7 +1021,9 @@ class App(tk.Tk):
         st = core.state(rom, A)
         asked = (('Brap / smart flat shift', st.get('fsx'), self.fsx_ben.get() or self.fsx_smen.get()), ('Launch pops', st.get('lcpop'), self.pop_on.get()),
                  ('Flames', st.get('flames'), self.fl_on.get()),
-                 ('Live switches', st.get('livesw'), self.lsw_on.get()), ('95 / 99 octane maps', st.get('multimap'), self.mm_on.get()))
+                 ('Live switches', st.get('livesw'), self.lsw_on.get()), ('95 / 99 octane maps', st.get('multimap'), self.mm_on.get()),
+                 ('Torque reserve and fast spark', st.get('sparkres'), hasattr(self, 'srs_on') and self.srs_on.get()),
+                 ('Ghost cam', st.get('ghostcam'), hasattr(self, 'gc_on') and self.gc_on.get()))
         left = [n for n, have, want in asked if want and not have]
         if left and not messagebox.askokcancel(APP, 'Not added to the file: ' + ', '.join(left) + '.\n\n' +
                                                ('\n'.join(n for n in notes if ' not ' in n) or 'What they need is not ticked (see the line under each one).') +
@@ -1089,7 +1093,7 @@ class App(tk.Tk):
         self.scroll3 = ScrollArea(outer); self.scroll3.pack(fill='both', expand=True)
         t = self.scroll3.inner
         intro = ttk.Label(t, text='Start here: this finds the RAM bytes your ECU uses for the clutch and brake switches, which the patches '
-                                  'need. Connect with a J2534 interface (OBDX, Tactrix OpenPort, ...). This tab only READS from the ECU - '
+                                  'need. Connect with a J2534 interface (OBDX, Tactrix OpenPort, ...) or an ELM327 adapter (vLinker, OBDLink, ...). This tab only READS from the ECU - '
                                   'it never writes or flashes.', wraplength=px(860))
         intro.pack(anchor='w', **PAD); autowrap(intro, t)
         gd = tk.Frame(t, bg=T.SURFACE, highlightthickness=1, highlightbackground=T.ACCENT, highlightcolor=T.ACCENT)
@@ -1134,8 +1138,10 @@ class App(tk.Tk):
 
     # ---- the guide: one instruction at a time, with the button to press highlighted
     GUIDE = {
-        'connect': 'Step 1 of 7 - Plug your J2534 interface into the OBD port under the dash and turn the ignition ON '
-                   '(engine OFF). Choose the interface below and press Connect.',
+        'connect': 'Step 1 of 7 - Plug your J2534 interface or ELM327 adapter into the OBD port under the dash and turn the '
+                   'ignition ON (engine OFF). Choose it below and press Connect.\n\nELM327 on a USB cable: it is in the list as '
+                   '"ELM327 - USB (COM...)". Not there? Plug it into the PC; if it still isn\'t, install its USB driver. '
+                   'ELM327 over Bluetooth: pair it in Windows first.',
         'none1': 'Step 2 of 7 - Feet off all the pedals. Press "1. No pedals pressed" and keep still until the bar is full.',
         'brake': 'Step 3 of 7 - HOLD the brake pedal down, press "2. HOLD the brake", and keep holding until the bar is full.',
         'none2': 'Step 4 of 7 - Let go of the brake. Press "3. No pedals again".',
@@ -1327,12 +1333,8 @@ class App(tk.Tk):
                     chk.bind('<ButtonRelease-1>', lambda e: self.after_idle(lambda: setattr(self, '_ticked', None)), add='+')
 
     def addons_for(self, A):
-        """show the add-ons' sections only for the calibrations they are made for (no file open: all of them). The
-        Ford-derived extras: every calibration ported for them; live switches and the 95/99 maps: LFJ1EE"""
-        sup = {'fsx_brap': fsplus.supported, 'fsx_smart': fsplus.supported, 'lcpop': lcpop.supported,
-               'shiftctl': shiftctl.supported, 'flames': flames.supported, 'heatguard': heatguard.supported}
-        if sys.modules.get('drivectl'): sup['drivectl'] = sys.modules['drivectl'].supported
-        ok_of = {k: not A or bool(sup.get(k, livesw.supported)(A)) for k in ADDON_SECTIONS}
+        """show the add-ons' sections only for the calibrations they can go in (no file open: all of them)"""
+        ok_of = {k: not A or bool(sys.modules[SECTION_MOD.get(k, k)].supported(A)) for k in ADDON_SECTIONS}
         show = {self.sections[k]: ok_of[k] for k in ADDON_SECTIONS if k in self.sections}
         for order in self.addon_order.values():
             if all(bool(w.winfo_manager()) == show[w] for w, _ in order if w in show): continue
@@ -1343,9 +1345,8 @@ class App(tk.Tk):
         self.cut_rb['chain'].pack_forget()
         if cc: self.cut_rb['chain'].grid()
         elif self.cut_method.get() == 'chain': self.cut_method.set('dwell')
-        for v, k in (('fsx_ben', 'fsx_brap'), ('fsx_smen', 'fsx_smart'), ('pop_on', 'lcpop'),
-                     ('lsw_on', 'livesw'), ('mm_on', 'multimap'), ('heg_on', 'heatguard'), ('enc_on', 'enginecare')):
-            if not ok_of[k] and hasattr(self, v): getattr(self, v).set(False)
+        for k in ADDON_SECTIONS:
+            if not ok_of[k] and k in self.sections and self.sections[k].var is not None: self.sections[k].var.set(False)
         self.sync_groups()
 
     # ------------------------------------------------------------------ bottom bar: connection + progress
@@ -1365,7 +1366,9 @@ class App(tk.Tk):
         self.conn_state.pack(side='left', padx=(px(4), px(12)))
         self.devs = []
         self.dev_var = tk.StringVar()
-        self.dev_box = ttk.Combobox(left, textvariable=self.dev_var, state='readonly', width=24)
+        self.dev_pick = self.usb_seen = None                             # the one chosen by hand; USB adapters listed before
+        self.dev_box = ttk.Combobox(left, textvariable=self.dev_var, state='readonly', width=27, postcommand=self.refresh_devices)
+        self.dev_box.bind('<<ComboboxSelected>>', lambda e: setattr(self, 'dev_pick', self.devs[self.dev_box.current()]['dll']))
         self.dev_box.pack(side='left')
         self.btn_refresh = ttk.Button(left, text='Refresh', command=self.refresh_devices)
         self.btn_refresh.pack(side='left', padx=(px(6), 0))
@@ -1406,16 +1409,25 @@ class App(tk.Tk):
         self.prog_lbl.config(text=text, fg=T.TEXT2 if frac is not None else T.MUTED)
 
     def refresh_devices(self):
+        """list the interfaces; chosen: a USB adapter plugged in since the last time, else the one picked by hand, else the
+        one last connected with, else the first that works"""
         try:
             self.devs = j2534.list_devices()
         except Exception as e:
-            self.devs = []; self.log_to(self.log3, f'Could not list J2534 interfaces: {e}')
+            self.devs = []; self.log_to(self.log3, f'Could not list the interfaces: {e}')
         names = [f'{d["name"]}' + ('' if d['usable'] else ('   (driver file missing)' if d['bits'] is None else f'   ({d["bits"]}-bit driver - not usable by this 32-bit app)')) for d in self.devs]
         self.dev_box['values'] = names
         usable = [i for i, d in enumerate(self.devs) if d['usable']]
-        if usable: self.dev_box.current(usable[0])
+        usb = [d['dll'] for d in self.devs if d.get('usb')]
+        new = [x for x in usb if self.usb_seen is not None and x not in self.usb_seen]
+        if getattr(j2534, '_elm_installed', False): self.usb_seen = usb
+        if new: self.dev_pick = new[0]
+        at = {self.devs[i]['dll']: i for i in usable}
+        pick = next((at[x] for x in (self.dev_pick, core.settings().get('interface')) if x in at), None)
+        if pick is not None: self.dev_box.current(pick)
+        elif usable: self.dev_box.current(usable[0])
         elif names: self.dev_box.current(0)
-        if not self.devs: self.log_to(self.log3, 'No J2534 interfaces are installed. Install your interface\'s J2534 driver first.')
+        if not self.devs: self.log_to(self.log3, 'No interfaces found. Install your interface\'s driver, or plug in your ELM327 adapter.')
 
     def connect(self):
         if self.pt:
@@ -1433,7 +1445,7 @@ class App(tk.Tk):
             messagebox.showerror(APP, f'{d["name"]} has a {d["bits"]}-bit driver; this app is {j2534.APP_BITS}-bit.'); return
         self.conn_lbl.config(text=f'Connecting to {d["name"]}...'); self.btn_conn.config(state='disabled')
         self.recovery = False
-        self.conn_dev = d['name']; self._conn_state('busy', f'Connecting to {d["name"]}...')
+        self.conn_dev, self.conn_dll = d['name'], d['dll']; self._conn_state('busy', f'Connecting to {d["name"]}...')
         log = lambda s: self.ui(self.log_to, self.log3, s)
 
         def go():
@@ -1476,6 +1488,8 @@ class App(tk.Tk):
             self.conn_lbl.config(text=f'Could not connect: {err}'); self.log_to(self.log3, f'Connect failed: {err}')
             self._conn_state('err', 'Could not connect (details in tab 1)'); return
         self.pt, self.ecu, cal, v = r
+        s = core.settings()
+        if s.get('interface') != self.conn_dll: s['interface'] = self.conn_dll; core.save_settings(s)
         try:
             self.A3 = core.AD.for_cal(cal) if cal else None
         except AssertionError:

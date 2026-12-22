@@ -324,6 +324,190 @@ def port_ford(ref, tgt, A, log, W):
     return None
 
 
+# ---- fan override, engine care, 95 / 99 maps, live switches, ghost cam, live tuning (scripts/addrs.py, 'extras')
+X = REF['extras']
+KAM_END = 0xFFFF3FD0                        # the factory's own marks start here
+TUNE_RAM_MIN, TUNE_RAM_END = 0xFFFF1700, 0xFFFF1FF4
+SPARE = {'care': 0xF1400, 'fan': 0xF1C00, 'switches': 0xF2000, 'tune': 0xF2800}     # flash for a patch whose usual place is taken
+ROOM = {'care': 0x800, 'fan': 0x400, 'switches': 0x780, 'tune': 0xC00, 'ghost': 0x800}
+
+
+def _find_lit(ref, tgt, la):
+    """the literal in tgt read by the code that reads the literal at ref la, or None unless all readers agree"""
+    got = collections.Counter()
+    for pc in range(max(0, la - 1024), la, 2):
+        if u16(ref, pc) >> 12 != 0xD or lit_of(ref, pc)[0] != la: continue
+        t = map_addr(ref, tgt, pc)
+        if t is not None and u16(tgt, t) >> 8 == u16(ref, pc) >> 8: got[lit_of(tgt, t)[0]] += 1
+    return next(iter(got)) if len(got) == 1 else None
+
+
+def _alike(ref, tgt, a, b, n=0x80):
+    """share of the n instructions at ref a / tgt b that are the same apart from addresses"""
+    return sum((u16(ref, a + 2 * i) & mask_of(u16(ref, a + 2 * i))) == (u16(tgt, b + 2 * i) & mask_of(u16(ref, a + 2 * i))) for i in range(n)) / n
+
+
+def _writes(rom, start, n, value):
+    """a fmov.s to value between start and start + n (value loaded into the register just before)"""
+    for pc in range(start, start + n, 2):
+        if u16(rom, pc) >> 12 != 0xD or lit_of(rom, pc)[1] != value: continue
+        reg = u16(rom, pc) >> 8 & 15
+        for x in range(pc + 2, pc + 42, 2):
+            w = u16(rom, x)
+            if w & 0xFF0F == 0xF00A | reg << 8: return True
+            if w >> 12 in (0xD, 0xE, 9, 6) and w >> 8 & 15 == reg: break
+    return False
+
+
+def _ram_used(rom, a, b):
+    """the first address in a..b - 1 the factory code loads, or None"""
+    return next((h[0] for h in ram_refs(rom, range(a, b, 4)) if h[2] == '32-bit literal'
+                 and any(u16(rom, p) >> 12 == 0xD and lit_of(rom, p)[0] == h[1] for p in range(max(0, h[1] - 1022), h[1], 2))), None)
+
+
+def _kam_top(tgt):
+    """the first byte after the factory's own data in FFFF3C00-3FCF (FFFF3C00 = it uses none of it). Its last thing there is
+    a buffer of up to 0xC4 bytes, so that much is kept clear after the last address its code loads"""
+    top = 0xFFFF3C00
+    for pc in range(0x400, 0xC0000, 2):
+        if u16(tgt, pc) >> 12 != 0xD: continue
+        la, v = lit_of(tgt, pc)
+        if la + 4 <= len(tgt) and 0xFFFF3C00 <= v < KAM_END: top = max(top, v + 0xC4)
+    for a in range(0x80000, 0xC0000, 4):
+        if top <= u32(tgt, a) < KAM_END and u32(tgt, a) % 4 == 0 and u32(tgt, a - 4) >> 16 in (0x0001, 0xFFFF): top = u32(tgt, a) + 4
+    return top
+
+
+def port_extras(ref, tgt, A, log):
+    """-> (A['extras'], {feature: why it can't be had})"""
+    out, no = {}, {}
+    free = lambda a, n: all(x == 0xFF for x in tgt[a:a + n])
+    f32 = lambda a: struct.unpack_from('>f', tgt, a)[0]
+    top = _kam_top(tgt)
+
+    def value(v, least=1):
+        got, agree, mapped = vote(ref, tgt, v)
+        if got is None or agree < least or agree < MIN_SHARE * mapped: raise Fail(f'0x{v:X}: no confident answer ({agree}/{mapped} references agree)')
+        return got
+
+    def lit(la, want=None):
+        got = _find_lit(ref, tgt, la)
+        if got is None: raise Fail(f'the code that reads 0x{la:X} was not found')
+        if want is not None and u32(tgt, got) != want: raise Fail(f'0x{got:X} holds 0x{u32(tgt, got):X}, not 0x{want:X}')
+        return got
+
+    def task(fn, same=0.9):
+        got = map_addr(ref, tgt, fn)
+        if got is None or _alike(ref, tgt, fn, got) < same: raise Fail(f'the routine 0x{fn:X} was not found')
+        lits = [x for x in range(0, len(tgt), 4) if u32(tgt, x) == got]
+        if len(lits) != 1: raise Fail(f'the routine 0x{got:X} is called from {len(lits)} places')
+        return lits[0], got
+
+    def place(k, at):
+        for a in (at, SPARE.get(k)):
+            if a and free(a, ROOM[k]): return a
+        raise Fail('no free flash')
+
+    def table(d, rows, cols):
+        r, c, ax, ay, data, z = struct.unpack_from('>2H4I', tgt, d)
+        if r not in rows or c not in cols or z or not all(0xB8000 <= a < 0xE0000 for a in (ax, ay, data)):
+            raise Fail(f'the table descriptor 0x{d:X} is not the expected kind ({r} x {c})')
+        for a, n in ((ax, r), (ay, c)):
+            v = [f32(a + 4 * i) for i in range(n)]
+            if not all(p < q for p, q in zip(v, v[1:])): raise Fail(f'the axis 0x{a:X} does not rise')
+        return [d, data, r, c, ax, ay]
+
+    def fan():
+        x = X['fan']; la, fn = task(x['fn'])
+        o = {'lit': la, 'fn': fn, 'masks': value(x['masks']), 'req': [value(v) for v in x['req']], 'out': [value(v) for v in x['out']],
+             'step': value(x['step']), 'alloff': value(x['alloff'])}
+        if struct.unpack_from('>3H', tgt, o['masks']) != (0x1000, 0x1010, 0x1110): raise Fail('the relay masks differ')
+        for v in o['req'] + o['out']:
+            if not _refs_lit(tgt, fn, 0x120, v): raise Fail(f'the relay driver 0x{fn:X} does not use 0x{v:X}')
+        ram = x['ram'] if top <= x['ram'] else KAM_END - 0x10
+        if ram < top: raise Fail('no free keep-alive RAM')
+        return {**o, 'area': place('fan', x['area']), 'ram': ram}
+
+    def care():
+        x = X['care']; o = {k: value(x[k]) for k in ('kn_desc', 'kn_hd', 'look_fn', 'base_v', 'cap_fac', 'capf', 'afr', 'closed', 'ready',
+                                                    'wish', 'volts', 'vdown', 'fuel_gmul')}
+        # few references each: two must agree, and they must sit as on LFJ1EE
+        (ld, la, _), (o['lam'], ma, _) = vote(ref, tgt, REF['eng_load']), vote(ref, tgt, x['lam'])
+        if min(la, ma) < MIN_AGREE or ld - o['lam'] != REF['eng_load'] - x['lam']: raise Fail('engine load / lambda measured: no confident answer')
+        n, ty, o['kn_capx'], o['kn_cap'] = struct.unpack_from('>2H2I', tgt, o['kn_desc'])
+        o['kn_rpm'] = o['kn_hd'] - (x['kn_hd'] - x['kn_rpm'])
+        rpm = [f32(o['kn_hd'] - 0x34 + 4 * i) for i in range(13)]; capx = [f32(o['kn_capx'] + 4 * i) for i in range(13)]
+        if (n, ty) != (13, 0) or f32(o['kn_rpm']) != 5250 or rpm[10:] != [5500, 6000, 6500] or capx[10:] != [5500, 6000, 6500] \
+                or not all(0 <= f32(o['kn_cap'] + 4 * i) <= 15 for i in range(13)) or not all(0 < f32(o['kn_hd'] + 4 * i) < 1000 for i in range(13)):
+            raise Fail('the knock tables are not laid out as on LFJ1EE')
+        if not 13.5 < f32(o['cap_fac']) < 15: raise Fail('the alternator cap is not a voltage')
+        o['kn_lit'] = lit(x['kn_lit'], o['kn_desc'])
+        for k, v in (('look', 'look_fn'), ('cap', 'cap_fac'), ('capf', 'capf')): o[k + '_lit'] = lit(x[k + '_lit'], o[v])
+        o['fuel_lit'], o['fuel_fn'] = task(x['fuel_fn'])
+        if not _refs_lit(tgt, o['fuel_fn'], 0x40, o['fuel_gmul']): raise Fail('the fuel routine does not set the fuel multiplier')
+        if not A.get('dfco_mult'): raise Fail('the fuel cut multiplier was not found')
+        o['dfco'] = A['dfco_mult']
+        for k in ('lam', 'fuel_gmul'):                      # the same places as the Ford-derived extras' port found them
+            f = A.get({'lam': 'lambda_meas'}.get(k, k))
+            if f and f != o[k]: raise Fail(f'{k}: 0x{o[k]:X}, but the shift controller\'s port says 0x{f:X}')
+        o['fuel_data'] = x['fuel_data'] if A['cal'] == 'LFJ1EE' else [[0xB8000, 0xE0000 if free(0xE0000, 0x1000) else 0xEE000]]
+        ram = next((r for r in (x['ram'], 0xFFFF3F80) if top <= r), 0xFFFF1680)       # (1680: ordinary RAM, the trims start over at key-on)
+        if _ram_used(tgt, ram, ram + 0x40): raise Fail('its RAM is used by the factory code')
+        return {**o, 'area': place('care', x['area']), 'ram': ram}
+
+    def fuel_tables():
+        """the open-loop fuel tables, all read through the first lookup literal: LFJ1EE's four, or six (a third set) on newer software"""
+        x = X['maps']; la = lit(x['lits'][0], value(x['lookup']))
+        try: return [table(value(t[0]), (13, 14, 15), (8, 13)) for t in x['tables'][12:]], None
+        except Fail: pass
+        at = [la + o for o in (-140, -124, -116, -96, 84, -72)]     # above WOT: special, high det, low det; below: special, low, high
+        for pc in at:
+            if u16(tgt, pc) >> 8 != 0xD4: raise Fail(f'the open-loop fuel table load at 0x{pc:X} was not found')
+        return [table(lit_of(tgt, pc)[1], (15,), (8 if i < 3 else 13,)) for i, pc in enumerate(at)], lit_of(tgt, at[2])[0]
+
+    def maps():
+        x = X['maps']; fn = value(x['lookup'])
+        if not AD.ford_ok(A): raise Fail('live switches are not available')
+        if not free(0xFBC00, 0x400): raise Fail('no free flash')
+        t = [table(value(d[0]), (8,) if d[2] == 8 else (13, 14, 15), (15,)) for d in x['tables'][:12]] + fuel_tables()[0]
+        n = 20 * len(t) + 4 * sum(r[2] * r[3] for r in t)
+        if not free(x['alt'], n): raise Fail('no free flash for the second set')
+        return {'lookup': fn, 'lits': [lit(v, fn) for v in x['lits']], 'alt': x['alt'], 'tables': t}
+
+    def switches():
+        if not AD.ford_ok(A): raise Fail('rev-match and the shift controller are not available')
+        return {'area': place('switches', X['switches']['area'])}
+
+    def ghost():
+        x = X['ghost']
+        if not AD.ford_ok(A): raise Fail('the shift controller is not available')
+        if not free(0xE2C00, ROOM['ghost']): raise Fail('no free flash')
+        fn, d = value(x['vct_fn']), table(value(x['vct_desc']), (13, 14, 15), (15,)); la, idle = task(x['idle_fn'], 0.2)      # (the versions differ inside: check what it does instead)
+        if u16(tgt, idle - 4) != 0x000B or not _writes(tgt, idle, 0x400, A['idle_target']): raise Fail('the target-idle task does not write the target idle')
+        return {'vct_lit': lit(x['vct_lit'], fn), 'vct_fn': fn, 'vct_desc': d[0], 'vct_data': d[1], 'vct_cells': d[2] * d[3], 'idle_lit': la, 'idle_fn': idle,
+                'acreq': value(x['acreq']), 'accyc': value(x['accyc'])}
+
+    def tune():
+        x = X['tune']; fn = value(x['lookup']); o = {'lookup': fn}
+        ft, flit = fuel_tables(); wot = ft[1] if flit is None else ft[2]
+        for k, d, la in (('vct', value(x['vct'][1]), None), ('spark', value(x['spark'][1]), None), ('fuel', wot[0], flit)):
+            t = table(d, (13, 14, 15), (8, 15)); la = la or lit(x[k][2], d)
+            o[k] = [t[1], d, la, t[2], t[3], lit(x[k][5], fn)]
+        n = sum(4 * o[k][3] * o[k][4] for k in ('vct', 'spark', 'fuel'))
+        o['area'] = place('tune', x['area'])
+        o['ram'] = next(r for r in (x['ram'], TUNE_RAM_MIN) if r + n <= TUNE_RAM_END)
+        used = _ram_used(tgt, o['ram'], 0xFFFF2000)
+        if used: raise Fail(f'its RAM is used by the factory code (0x{used:X})')
+        return o
+
+    for k, f in (('fan', fan), ('care', care), ('maps', maps), ('switches', switches), ('ghost', ghost), ('tune', tune)):
+        try: out[k] = f()
+        except Fail as ex: no[k] = str(ex)
+    if 'switches' not in out: out.pop('maps', None)
+    log('extras: ' + ', '.join(out) + (f'; not: {no}' if no else ''))
+    return out, no
+
+
 def checksum_cover(tgt, at=0xFF650):
     ents = []
     for k in range(64):
@@ -492,6 +676,7 @@ def port(ref, tgt, cal, args, log):
     if A['ford_problem']:
         W.append('Ford-derived extras (shift controller, drive control, launch pops, flames) NOT available: ' + A['ford_problem'] +
                  '. NC Patcher then offers no rev-match either: it runs only with the shift controller.')
+    A['extras'], A['extras_missing'] = port_extras(ref, tgt, A, log)
     A['verified_on_car'] = False
     return A, V, W, ram_hits
 
@@ -632,7 +817,7 @@ def run_port(ref_path, rom_path, cal, out=None, clutch=None, brake=None, allow_c
     # ---- write addresses + build
     os.makedirs(out, exist_ok=True)
     shc = not A.get('ford_problem')                  # rev-match only goes in with the shift controller (NC Patcher)
-    A.pop('rev_problem', None); A.pop('overrun_problem', None); A.pop('ford_problem', None)
+    A.pop('rev_problem', None); A.pop('overrun_problem', None); A.pop('ford_problem', None); missing = A.pop('extras_missing', {})
     addr_json = os.path.join(out, 'addresses.json')
     open(addr_json, 'w', encoding='utf-8').write(AD.to_json(A))
     IG = _load('build_igncut'); RV = _load('build_revmatch'); OV = _load('build_overrun')
@@ -685,6 +870,7 @@ def run_port(ref_path, rom_path, cal, out=None, clutch=None, brake=None, allow_c
              else '- traction control: **not available** (see warnings)')
     R += [f'- `addresses.json` - the addresses below; `{os.path.basename(defs)}` - NC Flash / EcuFlash table definitions', '',
           '## Warnings and what you still have to do'] + [f'- {w}' for w in W]
+    R += [''] + extras_section(A, missing)
     R += ['', '## Addresses', '| Name | LFJ1EE | ' + cal + ' | How found |', '|---|---|---|---|']
     for k in ('rpm', 'speed', 'pedal_in', 'pedal_out', 'clutch', 'brake', 'dwell_flag', 'spark_term', 'cruise_flag',
               'fuel_cut_rpm', 'factory_short_dwell'):
@@ -764,6 +950,39 @@ def update_ford(ref_path, rom_path, folder, log=print):
     return why
 
 
+EXTRA_NAMES = {'fan': 'radiator fan override', 'care': 'engine care', 'maps': '95 / 99 octane maps', 'switches': 'live switches',
+               'ghost': 'ghost cam', 'tune': 'live tuning'}
+EXTRA_SECTION = '## Live tab features, engine care and live tuning'
+
+
+def extras_section(A, no):
+    """the port report's lines on them"""
+    return [EXTRA_SECTION, ''] + [f'- {n}: ' + ('available' if k in A['extras'] else f'**not available** ({no.get(k, "live switches are not available")})')
+                                  for k, n in EXTRA_NAMES.items()]
+
+
+def update_extras(ref_path, rom_path, folder, log=print):
+    """add (or refresh) A['extras'] in an existing port (folder/addresses.json, everything else kept) and its section in
+    PORT_REPORT.md. -> {feature: why not}"""
+    ref = open(ref_path, 'rb').read(); tgt = open(rom_path, 'rb').read()
+    p = os.path.join(folder, 'addresses.json'); old = open(p, encoding='utf-8').read(); A = AD.from_json(old)
+    if not AD.is_cal(tgt, A): raise Fail(f'{rom_path} is not a stock {A["cal"]} ROM')
+    A['extras'], no = port_extras(ref, tgt, A, log)
+    open(p, 'w', encoding='utf-8').write(AD.to_json(A) + ('\n' if old.endswith('\n') else ''))
+    rp = os.path.join(folder, 'PORT_REPORT.md')
+    if os.path.exists(rp):
+        text = open(rp, encoding='utf-8').read()
+        if EXTRA_SECTION in text:
+            head, rest = text.split(EXTRA_SECTION, 1); nxt = rest.find('\n## ')
+            text = head.rstrip('\n') + '\n' + (rest[nxt:] if nxt >= 0 else '\n')
+        sec = extras_section(A, no)
+        marker = '\n## Addresses'
+        if marker in text: text = text.replace(marker, '\n' + '\n'.join(sec) + '\n' + marker, 1)
+        else: text = text.rstrip('\n') + '\n\n' + '\n'.join(sec) + '\n'
+        open(rp, 'w', encoding='utf-8').write(text)
+    return no
+
+
 # ---------------------------------------------------------------- problem report for a GitHub issue
 ISSUES_URL = 'https://github.com/Eddy0803/nc-mx5-patches/issues/new'
 PATCH_NAMES = {'igncut': 'ignition cut', 'downshift_revmatch': 'rev-match', 'overrun': 'overrun'}
@@ -834,8 +1053,14 @@ def main():
     ap.add_argument('--out', help='output folder (default patches/<cal>)')
     ap.add_argument('--ford-only', action='store_true',
                     help='only add the Ford-derived extras\' addresses to an existing port (keeps the rest of addresses.json)')
+    ap.add_argument('--extras-only', action='store_true',
+                    help='only add the fan / engine care / octane map / live switch / ghost cam / live tuning addresses to an existing port')
     a = ap.parse_args()
     cal = a.cal.upper()
+    if a.extras_only:
+        no = update_extras(a.ref, a.rom, a.out or os.path.join(REPO, 'patches', cal.lower()))
+        for k, n in EXTRA_NAMES.items(): print(f'{n}: ' + (f'NOT available - {no[k]}' if k in no else 'available'))
+        sys.exit(0)
     if a.ford_only:
         why = update_ford(a.ref, a.rom, a.out or os.path.join(REPO, 'patches', cal.lower()))
         print('Ford-derived extras: ' + (f'NOT available - {why}' if why else 'available'))

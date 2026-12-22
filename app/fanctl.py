@@ -1,10 +1,10 @@
-"""Radiator fan override (LFJ1EE): a switch on the apps' Live tab for the engine cooling fan.
+"""Radiator fan override: a switch on the apps' Live tab for the engine cooling fan.
 
   Off   the factory runs the fan as normal (nothing is changed).
   On    the fan runs at the step picked, 1, 2 or 3. The factory can still go higher (a hot engine or the A/C still
         gets more fan), never lower.
 
-How the factory runs it (LFJ1EE): there is no fan speed output, only three relays. Each fan step switches a set of them,
+How the factory runs it (addresses of LFJ1EE; other calibrations: scripts/addrs.py): there is no fan speed output, only three relays. Each fan step switches a set of them,
 from the relay-mask words at 0xBFA00 / 02 / 04 (step 1 / 2 / 3; stock 0x1000, 0x1010, 0x1110: bit 0x1000 = relay 1,
 0x0100 = relay 2, 0x0010 = relay 3). The step (0-3, FFFF9FFE) follows coolant temperature and the A/C; the tasks
 0x98BE8 / 0x98B64 turn it into the relay requests FFFFA003 / 04 / 05, and the driver task 0x98992 (task-table entry
@@ -22,11 +22,12 @@ So: status 01 7F; off 01 7F 7F 7F; on at step 2 01 7F 7F 7F 7F 7F. The app waits
   status 4 bytes: b0 0x50 | on 1 | the factory's all-off now 2   b1 picked step   b2 factory step (FFFF9FFE)
                   b3 relays now (FFFF9FE4 | 9FE5 << 1 | 9FE6 << 2)
 
-Keep-alive RAM FFFF3DE8-3DF7 (survives key-off; a file with other code, or memory lost, starts OFF at step 2):
+Keep-alive RAM, 16 bytes (LFJ1EE FFFF3DE8; survives key-off; a file with other code, or memory lost, starts OFF at step 2):
   +0 u8 0x46  +1 u8 on  +2 u8 step 1-3  +3 u8 0xB9  +4 u32 the file's stamp  +8 u32 TCNT0 at the last 0x7F  +C u8 count
-Flash 0xE2800-0xE2BFF (just below ghost cam).
+Flash 0xE2800-0xE2BFF, or 0xF1C00-0xF1FFF where the factory uses that.
 """
 import struct, zlib
+from types import SimpleNamespace
 
 import core as _core
 import sh2text
@@ -34,34 +35,33 @@ import lcpop as LP
 
 AD, LY, OB = LP.AD, LP.LY, LP.OB
 
-AREA, AREA_END = 0xE2800, 0xE2C00
-VER, PREV_TASK, PREV_SUP, PREV_DATA, STAMP = (AREA + 4 * i for i in range(5))
 VERSION = 0x46414E31                    # 'FAN1'
-CODE = AREA + 0x40
-TASK_LIT, TASK_FN = 0x1564C, 0x98992    # the fan relay driver's entry in the task table
-MASKS = 0xBFA00                         # 3 x u16: the relays of fan step 1 / 2 / 3
-REQ = (0xFFFFA003, 0xFFFFA004, 0xFFFFA005)      # relay 1 / 2 / 3 requests (the driver reads these)
-OUT = (0xFFFF9FE4, 0xFFFF9FE5, 0xFFFF9FE6)      # relay 1 / 2 / 3 as driven
-BITS = (0x1000, 0x0100, 0x0010)
-STEP_NOW = 0xFFFF9FFE                   # the factory's fan step 0-3
-ALLOFF = 0xFFFF9170                     # u8 1: the factory switches every fan relay off
+BITS = (0x1000, 0x0100, 0x0010)         # relay 1 / 2 / 3 in a mask word
 TCNT0 = 0xFFFFF430
-S = 0xFFFF3DE8
-S_END = S + 0x10
 PID = 0x7F
 ARM_TICKS = 20000                       # 5 ms of TCNT0 (4 MHz)
 START_STEP = 2
 OTHER_PIDS = set(range(0x61, 0x7F)) | set(range(0x81, 0xA0)) | set(range(0xA1, 0xC0)) | set(range(0xC1, 0x100))
-assert not any(a < AREA_END and AREA < e for a, e in LY.FLASH.values()), 'fan override flash overlaps a public patch'
 assert PID not in OTHER_PIDS and not any(lo <= PID <= hi for lo, hi in OB.RANGES)
-assert S >= 0xFFFF3DE4 and S_END <= 0xFFFF3E00        # ghost cam ends at 3DE3
 
 u32 = lambda b, a: struct.unpack_from('>I', b, a)[0]
 u16 = lambda b, a: struct.unpack_from('>H', b, a)[0]
 
 
 def supported(A):
-    return bool(A) and A.get('cal') == 'LFJ1EE'
+    return AD.extra(A, 'fan') is not None
+
+
+def _where(A):
+    x = AD.extra(A, 'fan')
+    a = x['area']
+    assert not any(b < a + 0x400 and a < e for b, e in LY.FLASH.values()), 'fan override flash overlaps a public patch'
+    return SimpleNamespace(AREA=a, AREA_END=a + 0x400, VER=a, PREV_TASK=a + 4, PREV_SUP=a + 8, PREV_DATA=a + 12, STAMP=a + 16,
+                           CODE=a + 0x40, S=x['ram'], S_END=x['ram'] + 0x10, TASK_LIT=x['lit'], TASK_FN=x['fn'], MASKS=x['masks'],
+                           REQ=x['req'], OUT=x['out'], STEP_NOW=x['step'], ALLOFF=x['alloff'])
+
+
+where = AD.by_extra('fan', _where)              # this calibration's addresses (scripts/addrs.py)
 
 
 # ---------------------------------------------------------------- ECU code
@@ -254,65 +254,68 @@ d_b3:
     .pool
 '''
 
-_CACHE = {}
-
-
-def assemble(A=None):
-    if 'c' in _CACHE: return _CACHE['c']
-    sym = dict(S=S, STAMP=STAMP, PREV_TASK=PREV_TASK, PREV_SUP=PREV_SUP, PREV_DATA=PREV_DATA, MASKS=MASKS, ALLOFF=ALLOFF,
-               STEP_NOW=STEP_NOW, TCNT0=TCNT0, ARMT=ARM_TICKS, START_STEP=START_STEP,
-               REQ1=REQ[0], REQ2=REQ[1], REQ3=REQ[2], OUT1=OUT[0], OUT2=OUT[1], OUT3=OUT[2])
-    code, L = sh2text.assemble(_SRC, CODE, sym)
-    assert CODE + len(code) <= AREA_END, f'fan override code ends 0x{CODE + len(code):05X}'
-    _CACHE['c'] = (code, L)
+def _assemble(A):
+    N = where(A)
+    sym = dict(S=N.S, STAMP=N.STAMP, PREV_TASK=N.PREV_TASK, PREV_SUP=N.PREV_SUP, PREV_DATA=N.PREV_DATA, MASKS=N.MASKS, ALLOFF=N.ALLOFF,
+               STEP_NOW=N.STEP_NOW, TCNT0=TCNT0, ARMT=ARM_TICKS, START_STEP=START_STEP,
+               REQ1=N.REQ[0], REQ2=N.REQ[1], REQ3=N.REQ[2], OUT1=N.OUT[0], OUT2=N.OUT[1], OUT3=N.OUT[2])
+    code, L = sh2text.assemble(_SRC, N.CODE, sym)
+    assert N.CODE + len(code) <= N.AREA_END, f'fan override code ends 0x{N.CODE + len(code):05X}'
     return code, L
+
+
+assemble = AD.by_extra('fan', _assemble)
 
 
 # ---------------------------------------------------------------- install / remove
 def installed(rom, A=None):
-    return len(rom) >= AREA_END and u32(rom, VER) == VERSION
+    A = A or AD.bundled(rom)
+    return supported(A) and u32(rom, where(A).VER) == VERSION
 
 
-def stamp(rom):
+def stamp(rom, A):
     """a word that changes with the file (all but our own area and the checksum table): the switch's memory made for
     another file starts off"""
-    b = bytes(rom[:AREA]) + bytes(rom[AREA_END:0xFF650]) + bytes(rom[0xFF650 + 12 * 35:])
+    N = where(A)
+    b = bytes(rom[:N.AREA]) + bytes(rom[N.AREA_END:0xFF650]) + bytes(rom[0xFF650 + 12 * 35:])
     v = zlib.crc32(b)
     return v if v not in (0, 0xFFFFFFFF) else VERSION
 
 
-def step_relays(rom, step):
+def step_relays(rom, step, A):
     """-> (relay 1, 2, 3) the factory switches on at fan step 1-3 (from its mask words)"""
-    m = u16(rom, MASKS + 2 * (step - 1))
+    m = u16(rom, where(A).MASKS + 2 * (step - 1))
     return tuple(int(bool(m & b)) for b in BITS)
 
 
 def install(rom, A):
     """-> notes. AssertionError with the reason (file untouched) if it can't go in"""
-    assert supported(A), 'fan override: LFJ1EE only'
-    r = bytearray(rom)
+    assert supported(A), 'fan override: not available for this calibration'
+    N, r = where(A), bytearray(rom)
     remove(r, A)
-    assert all(b == 0xFF for b in r[AREA:AREA_END]), f'flash 0x{AREA:05X}-0x{AREA_END - 1:05X} is not empty'
-    assert u32(r, TASK_LIT) == TASK_FN, f'fan override: the fan driver task entry 0x{TASK_LIT:X} holds 0x{u32(r, TASK_LIT):X}'
+    assert all(b == 0xFF for b in r[N.AREA:N.AREA_END]), f'flash 0x{N.AREA:05X}-0x{N.AREA_END - 1:05X} is not empty'
+    assert u32(r, N.TASK_LIT) == N.TASK_FN, f'fan override: the fan driver task entry 0x{N.TASK_LIT:X} holds 0x{u32(r, N.TASK_LIT):X}'
     sites = OB.find_sites(r)
     assert sites and u32(r, sites[0]) == OB.CODE, 'fan override needs the OBD live data patch (its switch is a PID)'
     code, L = assemble(A)
-    r[AREA:AREA + 20] = struct.pack('>5I', VERSION, TASK_FN, *struct.unpack_from('>2I', r, OB.ORIG_SUP), stamp(r))
-    r[CODE:CODE + len(code)] = code
-    r[TASK_LIT:TASK_LIT + 4] = struct.pack('>I', L['FAN'])
+    r[N.AREA:N.AREA + 20] = struct.pack('>5I', VERSION, N.TASK_FN, *struct.unpack_from('>2I', r, OB.ORIG_SUP), stamp(r, A))
+    r[N.CODE:N.CODE + len(code)] = code
+    r[N.TASK_LIT:N.TASK_LIT + 4] = struct.pack('>I', L['FAN'])
     r[OB.ORIG_SUP:OB.ORIG_SUP + 8] = struct.pack('>2I', L['SUP'], L['DATA'])
     rom[:] = r
-    steps = ', '.join(f'{n}: relay ' + '+'.join(str(i + 1) for i, x in enumerate(step_relays(r, n)) if x) for n in (1, 2, 3))
+    steps = ', '.join(f'{n}: relay ' + '+'.join(str(i + 1) for i, x in enumerate(step_relays(r, n, A)) if x) for n in (1, 2, 3))
     return [f'fan override: switch on the Live tab (off until then: the factory runs the fan); steps {steps}']
 
 
 def remove(rom, A=None):
     """every pointer back, area erased -> True if it was there"""
+    A = A or AD.bundled(rom)
     if not installed(rom, A): return False
-    ours = lambda a: AREA <= u32(rom, a) < AREA_END
-    if ours(TASK_LIT): rom[TASK_LIT:TASK_LIT + 4] = rom[PREV_TASK:PREV_TASK + 4]
-    if ours(OB.ORIG_SUP): rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[PREV_SUP:PREV_SUP + 8]
-    rom[AREA:AREA_END] = b'\xFF' * (AREA_END - AREA)
+    N = where(A)
+    ours = lambda a: N.AREA <= u32(rom, a) < N.AREA_END
+    if ours(N.TASK_LIT): rom[N.TASK_LIT:N.TASK_LIT + 4] = rom[N.PREV_TASK:N.PREV_TASK + 4]
+    if ours(OB.ORIG_SUP): rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[N.PREV_SUP:N.PREV_SUP + 8]
+    rom[N.AREA:N.AREA_END] = b'\xFF' * (N.AREA_END - N.AREA)
     return True
 
 
@@ -337,12 +340,13 @@ class Emu:
                     def h(c, pc, slot): c.setr(n, c.sx8(c.r[m] & 0xFF)); return pc + 2
                     return h
                 return super().decode(op)
-        self.X, self.A, self.ram = X, A or AD.LFJ1EE, bytearray(0x10000)
+        self.X, self.A, self.ram = X, A or AD.bundled(rom), bytearray(0x10000)
+        N = self.N = where(self.A)
         self.rom = bytearray(rom)
         self.L = assemble(self.A)[1]
         self.t = 0
-        self.rom[PREV_TASK:PREV_TASK + 4] = struct.pack('>I', self.STUB)
-        self.rom[PREV_SUP:PREV_SUP + 8] = struct.pack('>2I', self.STUB + 4, self.STUB + 8)
+        self.rom[N.PREV_TASK:N.PREV_TASK + 4] = struct.pack('>I', self.STUB)
+        self.rom[N.PREV_SUP:N.PREV_SUP + 8] = struct.pack('>2I', self.STUB + 4, self.STUB + 8)
 
     def rd(self, a, n=1): o = a - 0xFFFF0000; return bytes(self.ram[o:o + n])
 
@@ -350,8 +354,9 @@ class Emu:
 
     def factory(self, req=(0, 0, 0), step=0, alloff=0):
         """what the factory's own tasks left this pass"""
-        for a, v in zip(REQ, req): self.wr(a, bytes([v]))
-        self.wr(STEP_NOW, bytes([step])); self.wr(ALLOFF, bytes([alloff]))
+        N = self.N
+        for a, v in zip(N.REQ, req): self.wr(a, bytes([v]))
+        self.wr(N.STEP_NOW, bytes([step])); self.wr(N.ALLOFF, bytes([alloff]))
 
     def clock(self, dt):
         self.t = (self.t + round(dt * 4e6)) & 0xFFFFFFFF
@@ -363,7 +368,7 @@ class Emu:
         n = 0
         while pc != self.RET and pc not in stop:
             if pc == self.STUB:                                             # the factory driver
-                for a, o in zip(REQ, OUT): self.wr(o, self.rd(a))
+                for a, o in zip(self.N.REQ, self.N.OUT): self.wr(o, self.rd(a))
                 c.r[0:8] = [0x5A5A5A5A] * 8; pc = c.PR; continue
             pc = c.step(pc); n += 1
             assert n < 3000, 'no end'
@@ -376,7 +381,7 @@ class Emu:
         if fac: self.factory(**fac)
         c = self.run(self.L['FAN'])
         assert c.pc == self.RET and c.r[15] == self.SP and not set(c.tr) & set(range(8, 15)), (c.tr,)
-        return tuple(self.rd(o)[0] for o in OUT)
+        return tuple(self.rd(o)[0] for o in self.N.OUT)
 
     def request(self, payload, gap=0.00002, before=0.03):
         """one mode $01 request, `before` s after the last"""
@@ -392,10 +397,10 @@ class Emu:
         return out
 
     @property
-    def on(self): return self.rd(S + 1)[0]
+    def on(self): return self.rd(self.N.S + 1)[0]
 
     @property
-    def step(self): return self.rd(S + 2)[0]
+    def step(self): return self.rd(self.N.S + 2)[0]
 
 
 def cmd(on, step=None):
@@ -405,15 +410,15 @@ def cmd(on, step=None):
 
 def selftest(rom, A=None, full=False):
     """-> [(ok, what)]"""
-    A = A or AD.LFJ1EE
-    out = []
+    A = A or AD.bundled(rom)
+    N, out = where(A), []
     check = lambda what, ok, info='': out.append((bool(ok), what + (f' ({info})' if info and not ok else '')))
     L = assemble(A)[1]
-    check('hooks in place', u32(rom, TASK_LIT) == L['FAN'] and u32(rom, PREV_TASK) == TASK_FN
+    check('hooks in place', u32(rom, N.TASK_LIT) == L['FAN'] and u32(rom, N.PREV_TASK) == N.TASK_FN
           and u32(rom, OB.ORIG_SUP) == L['SUP'] and u32(rom, OB.ORIG_SUP + 4) == L['DATA'])
-    rel = {n: step_relays(rom, n) for n in (1, 2, 3)}
+    rel = {n: step_relays(rom, n, A) for n in (1, 2, 3)}
     for fill in (0x00, 0xFF, 0x5A, 0x46):
-        e = Emu(rom, A); e.wr(S, bytes([fill]) * (S_END - S))
+        e = Emu(rom, A); e.wr(N.S, bytes([fill]) * (N.S_END - N.S))
         r = [e.task(req=(0, 0, 0)) for _ in range(3)] + [e.task(req=(1, 0, 1), step=2)]
         check(f'memory left at {fill:02X}: off, the factory relays', e.on == 0 and e.step == START_STEP
               and r[:3] == [(0, 0, 0)] * 3 and r[3] == (1, 0, 1))
@@ -452,15 +457,15 @@ def selftest(rom, A=None, full=False):
     check('off: the factory relays again', e.on == 0 and got == (0, 0, 0), f'{got}')
     got = e.task(req=(1, 0, 1)); check('  off: factory step 2 passes as it is', got == (1, 0, 1))
     check('  off keeps the step it switches on at', e.step == 1)
-    e = Emu(rom, A); e.task(); e.request(cmd(True, 2)); e.wr(S + 2, b'\x09'); got = e.task(req=(0, 0, 0))
+    e = Emu(rom, A); e.task(); e.request(cmd(True, 2)); e.wr(N.S + 2, b'\x09'); got = e.task(req=(0, 0, 0))
     check('a wrong step in memory: nothing added', got == (0, 0, 0))
     e = Emu(rom, A); e.task(); e.request(cmd(True, 2)); e.task()
-    e.rom[STAMP:STAMP + 4] = struct.pack('>I', u32(e.rom, STAMP) ^ 1); got = e.task(req=(0, 0, 0))
+    e.rom[N.STAMP:N.STAMP + 4] = struct.pack('>I', u32(e.rom, N.STAMP) ^ 1); got = e.task(req=(0, 0, 0))
     check('another file flashed: off', e.on == 0 and got == (0, 0, 0))
     check('other PIDs go on to the OBD live data patch', Emu(rom, A).request(bytes([1, 0x0C, 0x6F, 0xDB, 0xDC])) == b'\x41')
     c = bytearray(rom); remove(c, A)
-    check('removal puts every pointer back', u32(c, TASK_LIT) == TASK_FN and u32(c, OB.ORIG_SUP) == u32(rom, PREV_SUP)
-          and all(b == 0xFF for b in c[AREA:AREA_END]) and not installed(c, A))
+    check('removal puts every pointer back', u32(c, N.TASK_LIT) == N.TASK_FN and u32(c, OB.ORIG_SUP) == u32(rom, N.PREV_SUP)
+          and all(b == 0xFF for b in c[N.AREA:N.AREA_END]) and not installed(c, A))
     return out
 
 

@@ -173,6 +173,7 @@ def other(name, rom, A):
     # the COP-coil-hook add-ons stay LFJ1EE's (this test asks for the dwell cut)
     ported = shiftctl.supported(A) and bool(want['revmatch'])
     exp = {'shiftctl', 'heatguard', 'flames'} if ported and flames.supported(A) else {'shiftctl'} if ported else set()
+    if ported and livesw.supported(A): exp.add('livesw')
     got = {k for k in KEYS if core.state(b, A).get(k)}
     check(f'{name}: the add-ons it supports go in, no other', got == exp, got ^ exp or '')
     for m in ST: ST[m]['want'] = False
@@ -185,11 +186,27 @@ def other(name, rom, A):
     check(f'{name}: the fixed flat shift RPM is kept', core.state(b, A)['ig']['FS'] == 5500.0)
 
 
+def flash_areas(A, mods):
+    """[(name, start, end)] of these add-ons' flash on this calibration (some sit elsewhere on newer software)"""
+    out = [(k, *v) for k, v in core.RV.LY.FLASH.items()]
+    for m in mods:
+        if not m.supported(A): continue
+        N = m.where(A) if hasattr(m, 'where') and not hasattr(m, 'AREA') else m
+        out.append((m.__name__, N.AREA, N.AREA_END))
+        if m is multimap: out.append(('99 set', N.ALT, N.ALT_END))
+        if m is livesw: out.append(('live switches, romdrop file', m.ROMDROP_AREA, m.ROMDROP_AREA + N.AREA_END - N.AREA))
+        if m is shiftctl: out.append(('flat-foot upshift', m.FT_AREA, m.FT_END))
+    if cutchain.supported(A): out.append(('cutchain', 0xFB400, 0xFB480))
+    return sorted(out, key=lambda x: x[1])
+
+
+def overlaps(areas):
+    return [(x, y) for x, y in zip(areas, areas[1:]) if x[2] > y[1] and not (x[0] in core.RV.LY.FLASH and y[0] in core.RV.LY.FLASH)]
+
+
 def areas():
-    A = [(m.__name__, m.AREA, m.AREA_END) for m in (fsplus, lcpop, shiftctl, heatguard, flames, livesw, multimap)] + [('99 set', multimap.ALT, multimap.ALT_END), ('cutchain', 0xFB400, 0xFB480), ('flat-foot upshift', shiftctl.FT_AREA, shiftctl.FT_END)] + \
-        [(k, *v) for k, v in core.RV.LY.FLASH.items()]
-    A.sort(key=lambda x: x[1]); bad = [(x, y) for x, y in zip(A, A[1:]) if x[2] > y[1] and not (x[0] in core.RV.LY.FLASH and y[0] in core.RV.LY.FLASH)]
-    check('flash areas do not overlap', not bad, bad or '')
+    bad = {A['cal']: b for A in core.AD.known() if (b := overlaps(flash_areas(A, (fsplus, lcpop, shiftctl, heatguard, flames, livesw, multimap))))}
+    check('flash areas do not overlap, on any calibration', not bad, bad or '')
 
 
 def free_ids():

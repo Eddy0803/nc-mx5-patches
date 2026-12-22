@@ -1,4 +1,4 @@
-"""Engine care (LFJ1EE): three things a modern Ford ECU does that this one doesn't.
+"""Engine care: three things a modern Ford ECU does that this one doesn't.
 
 Knock control at high revs. The factory only listens for knock up to 5250 rpm (0xBBCC4): above it the retard step is
   0xBBCB0 = 0.0 deg, so knock there pulls no timing. This raises the limit. Data only:
@@ -31,12 +31,15 @@ Smart alternator. The factory holds about 14 V all the time. Flat out this lower
 PIDs 63 and 64 (the old lean guard's, which drive control answers with 0), for the datalog:
   63  2 bytes  fuel trim in use now (0.1 %, + 32768)      64  2 bytes  target lambda (x 1000)
 
-Keep-alive RAM FFFF3E00-3E3F: +0 u32 the file's stamp  +4 u32 tick (fuel)  +8 f32 steady s  +C f32 trim in use
+RAM, 64 bytes (LFJ1EE FFFF3E00; calibrations with no room in the keep-alive RAM use FFFF1680: there the trims start
+  over at every key-on): +0 u32 the file's stamp  +4 u32 tick (fuel)  +8 f32 steady s  +C f32 trim in use
   +10 6 x f32 trims  +28 f32 alternator seconds used  +2C f32 seconds of normal charge left  +30 u32 tick (alternator)
   +34 f32 the last target  +38 f32 the voltage cap
-Flash 0xE2000-0xE27FF.
+Flash 0xE2000-0xE27FF, or 0xF1400-0xF1BFF where the factory uses that. The addresses above are LFJ1EE's; the other
+calibrations' are in scripts/addrs.py ('care').
 """
 import os, struct, zlib
+from types import SimpleNamespace
 
 import core as _core
 import sh2text
@@ -44,15 +47,8 @@ import lcpop as LP
 
 AD, LY, OB, IG = LP.AD, LP.LY, LP.OB, LP.IG
 
-AREA, AREA_END = 0xE2000, 0xE2800
-VER, PREV_FUEL, PREV_LOOK, PREV_SUP, PREV_DATA, PARTS = (AREA + 4 * i for i in range(6))     # PARTS: bit 0 knock, 1 fuel, 2 alternator
 VERSION = 0x454E4331                    # 'ENC1'
-TBL = {k: AREA + 0x20 + 4 * i for i, k in enumerate(('FTPED', 'FTUP', 'FTDN', 'FTKI', 'ALPED', 'ALDROP', 'ALMIN', 'ALTMAX', 'ALREST',
-                                                     'KNMAX', 'KNCAP'))}
-SAVED = AREA + 0x60                     # factory values the knock part replaced: the rpm limit, 3 High Det threshold cells
-STAMP, ONE = AREA + 0x70, AREA + 0x74   # the file's fuel data; a byte that is 1
-MY_CAP, MY_CAPY = AREA + 0x78, AREA + 0x84      # our cap table: its descriptor, its 13 values
-CODE = AREA + 0xC0
+KEYS = ('FTPED', 'FTUP', 'FTDN', 'FTKI', 'ALPED', 'ALDROP', 'ALMIN', 'ALTMAX', 'ALREST', 'KNMAX', 'KNCAP')
 DEFAULTS = {'FTPED': 50.0, 'FTUP': 10.0, 'FTDN': 5.0, 'FTKI': 1.0, 'ALPED': 70.0, 'ALDROP': 1.5, 'ALMIN': 13.0, 'ALTMAX': 15.0,
             'ALREST': 30.0, 'KNMAX': 7000.0, 'KNCAP': 5.0}
 LIMITS = {'FTPED': (30.0, 100.0), 'FTUP': (0.0, 15.0), 'FTDN': (0.0, 10.0), 'FTKI': (0.1, 2.0), 'ALPED': (50.0, 100.0),
@@ -65,31 +61,36 @@ FLAGS = ('KN', 'FT', 'AL')              # the parts, in PARTS bit order
 TITLES = {'KN': 'Knock control at high revs', 'FT': 'Full-throttle fuel trim', 'AL': 'Smart alternator'}
 OF = {'KN': ('KNMAX', 'KNCAP'), 'FT': ('FTUP', 'FTDN', 'FTPED'), 'AL': ('ALDROP', 'ALMIN', 'ALTMAX', 'ALPED')}
 
-KN_RPM, KN_CAPX, KN_CAP = 0xBBCC4, 0xBBCEC, 0xBBD20         # the limit; the cap table (13 x rpm, 13 x deg)
-KN_LIT, KN_DESC = 0x4F860, 0x92E84      # the retard step routine's own pointer to it
-KN_HD = tuple(0xBBDF0 + 4 * i for i in (10, 11, 12))        # High Det threshold at 5500, 6000, 6500 rpm
 HD_OFF = 9999.0
-FUEL_DATA = ((0xBF5B4, 0xBF690), (0xC97D8, 0xC9C20), (0xCAA00, 0xCE000))       # lambda sensor, MAF, injectors and fuel tables
-LOOK_LIT, LOOK_FN, BASE_V = 0x2FC20, 0x2068, 0x949C4
-CAP_LIT, CAP_FAC, CAPF_LIT, CAPF = 0x2FC78, 0xD82B8, 0x2FC88, 0xFFFF8F92     # the target routine's cap, and the flag that uses it
-AFR, CLOSED, LAM, DFCO = 0xFFFF773C, 0xFFFF75E8, 0xFFFF6E34, 0xFFFF7560
-READY = 0xFFFF6E3C                      # 1: the front lambda sensor is hot and working
-WISH = 0xFFFF67B4                       # the alternator target before the cap (last pass's)
-VOLTS, VDOWN = 0xFFFF6798, 0xFFFF68D0   # generator voltage; the target's falling ramp, V a call (set by 0x32500 just before)
 TCNT0 = 0xFFFFF430
 TC_CUT = LY.RAM_TC[0] + 9               # traction control's level: not 0 for as long as it steps in
-S = 0xFFFF3E00
-S_END = S + 0x40
 CELLS = 6
 PIDS = (0x63, 0x64)
-assert not any(a < AREA_END and AREA < e for a, e in LY.FLASH.values()), 'engine care flash overlaps a public patch'
 assert not any(lo <= p <= hi for p in PIDS for lo, hi in OB.RANGES)
 
 u32, f32 = LP.u32, LP.f32
 
 
 def supported(A):
-    return bool(A) and A.get('cal') == 'LFJ1EE'
+    return AD.extra(A, 'care') is not None
+
+
+def _where(A):
+    x = AD.extra(A, 'care'); a = x['area']
+    assert not any(b < a + 0x800 and a < e for b, e in LY.FLASH.values()), 'engine care flash overlaps a public patch'
+    N = SimpleNamespace(**{k.upper(): v for k, v in x.items()}, AREA_END=a + 0x800, S=x['ram'], S_END=x['ram'] + 0x40)
+    N.VER, N.PREV_FUEL, N.PREV_LOOK, N.PREV_SUP, N.PREV_DATA, N.PARTS = (a + 4 * i for i in range(6))    # PARTS: bit 0 knock, 1 fuel, 2 alternator
+    N.TBL = {k: a + 0x20 + 4 * i for i, k in enumerate(KEYS)}
+    N.SAVED = a + 0x60                  # factory values the knock part replaced: the rpm limit, 3 High Det threshold cells
+    N.STAMP, N.ONE = a + 0x70, a + 0x74     # the file's fuel data; a byte that is 1
+    N.MY_CAP, N.MY_CAPY = a + 0x78, a + 0x84    # our cap table: its descriptor, its 13 values
+    N.CODE = a + 0xC0
+    N.KN_HDX, N.KN_HDY = N.KN_HD - 0x34, N.KN_HD    # High Det threshold table; its cells at 5500, 6000, 6500 rpm:
+    N.KN_HD = tuple(N.KN_HDY + 4 * i for i in (10, 11, 12))
+    return N
+
+
+where = AD.by_extra('care', _where)             # this calibration's addresses (scripts/addrs.py)
 
 
 # ---------------------------------------------------------------- ECU code
@@ -569,7 +570,6 @@ a_put:
 CONSTS = {'C_TICK': 2.5e-7, 'C_14_3': 14.3, 'C_14_7': 14.7, 'C_8': 8.0, 'C_2000': 2000.0, 'C_1000': 1000.0, 'C_4_999': 4.999,
           'C_100': 100.0, 'C_0_99': 0.99, 'C_0_65': 0.65, 'C_1_15': 1.15, 'C_0_3': 0.3, 'C_0_7': 0.7, 'C_3000': 3000.0, 'C_11_4': 11.4, 'C_25': 25.0, 'C_50': 50.0, 'C_99': 99.0, 'C_HALF': 0.5, 'C_1500': 1500.0,
           'C_12': 12.0, 'C_13': 13.0, 'C_FAST': 0.03, 'C_10': 10.0, 'C_LAMK': 1000 / 14.7}
-_CACHE = {}
 
 
 def _fpu(src):
@@ -589,85 +589,88 @@ def _fpu(src):
     return LP._fpu('\n'.join(out))
 
 
-def assemble(A=None):
-    A = A or AD.LFJ1EE
-    if 'c' in _CACHE: return _CACHE['c']
-    sym = dict(S=S, STAMP=STAMP, PARTS=PARTS, READY=READY, WISH=WISH, CAPF=CAPF, CAP_FAC=CAP_FAC, TCNT0=TCNT0, PREV_FUEL=PREV_FUEL, PREV_LOOK=PREV_LOOK, PREV_SUP=PREV_SUP, PREV_DATA=PREV_DATA,
-               CLOSED=CLOSED, AFR=AFR, LAM=LAM, DFCO=DFCO, VOLTS=VOLTS, VDOWN=VDOWN, BASE_V=BASE_V, GMUL=LP.gmul(A),
+def _assemble(A):
+    N = where(A)
+    sym = dict({k: getattr(N, k) for k in ('S', 'STAMP', 'PARTS', 'READY', 'WISH', 'CAPF', 'CAP_FAC', 'PREV_FUEL', 'PREV_LOOK', 'PREV_SUP', 'PREV_DATA',
+                                           'CLOSED', 'AFR', 'LAM', 'DFCO', 'VOLTS', 'VDOWN', 'BASE_V')}, TCNT0=TCNT0, GMUL=N.FUEL_GMUL,
                CLUTCH=A['clutch'], PEDAL=A.get('igncut_pedal') or A['pedal_in'], RPM=A['rpm'], LATCH=IG.RAM_LATCH, TCCUT=TC_CUT,
-               **{'T_' + n: a for n, a in TBL.items()})
+               **{'T_' + n: a for n, a in N.TBL.items()})
     consts = ''.join(f'{n}:\n    .long {u32(struct.pack(">f", v), 0):#x}\n' for n, v in CONSTS.items())
-    code, L = sh2text.assemble(_fpu(_src()) + '\n    .align 4\n' + consts, CODE, sym)
-    assert CODE + len(code) <= AREA_END, f'engine care code ends 0x{CODE + len(code):05X}'
-    _CACHE['c'] = (code, L)
+    code, L = sh2text.assemble(_fpu(_src()) + '\n    .align 4\n' + consts, N.CODE, sym)
+    assert N.CODE + len(code) <= N.AREA_END, f'engine care code ends 0x{N.CODE + len(code):05X}'
     return code, L
+
+
+assemble = AD.by_extra('care', _assemble)
 
 
 # ---------------------------------------------------------------- install / remove
 def installed(rom, A=None):
-    return len(rom) >= AREA_END and u32(rom, VER) == VERSION
+    A = A or AD.bundled(rom)
+    return supported(A) and u32(rom, where(A).VER) == VERSION
 
 
-def read_tables(rom):
+def read_tables(rom, A=None):
     out = {}
-    for k, a in TBL.items():
+    for k, a in where(A or AD.bundled(rom)).TBL.items():
         v = f32(rom, a); lo, hi = LIMITS[k]
         out[k] = v if v == v and lo - 1e-6 <= v <= hi + 1e-6 else DEFAULTS[k]
     return out
 
 
-def read_state(rom):
+def read_state(rom, A=None):
     """-> settings + which parts are on (KN, FT, AL). The rpm limit as it is in the factory table now: it can be edited there"""
-    p = u32(rom, PARTS)
-    out = {**read_tables(rom), **{k: bool(p >> i & 1) for i, k in enumerate(FLAGS)}}
-    v = f32(rom, KN_RPM); lo, hi = LIMITS['KNMAX']
+    A = A or AD.bundled(rom); N = where(A)
+    p = u32(rom, N.PARTS)
+    out = {**read_tables(rom, A), **{k: bool(p >> i & 1) for i, k in enumerate(FLAGS)}}
+    v = f32(rom, N.KN_RPM); lo, hi = LIMITS['KNMAX']
     if out['KN'] and lo <= v <= hi: out['KNMAX'] = v
     return out
 
 
-def stamp(rom):
+def stamp(rom, A=None):
     """a word that changes with the fuel data the trims were learned on"""
-    v = zlib.crc32(b''.join(bytes(rom[a:e]) for a, e in FUEL_DATA))
+    v = zlib.crc32(b''.join(bytes(rom[a:e]) for a, e in where(A or AD.bundled(rom)).FUEL_DATA))
     return v if v not in (0, 0xFFFFFFFF) else VERSION
 
 
 def install(rom, A, vals=None):
     """vals: settings and KN / FT / AL (on or off). -> notes. AssertionError with the reason (file untouched) if it can't go in"""
-    assert supported(A), 'engine care: LFJ1EE only'
-    r = bytearray(rom)
-    v = {**DEFAULTS, **{k: True for k in FLAGS}, **(read_state(r) if installed(r, A) else {}), **(vals or {})}
+    assert supported(A), 'engine care: not available for this calibration'
+    N, r = where(A), bytearray(rom)
+    v = {**DEFAULTS, **{k: True for k in FLAGS}, **(read_state(r, A) if installed(r, A) else {}), **(vals or {})}
     remove(r, A)
     if not any(v[k] for k in FLAGS): rom[:] = r; return []
-    assert all(b == 0xFF for b in r[AREA:AREA_END]), f'flash 0x{AREA:05X}-0x{AREA_END - 1:05X} is not empty'
-    fuel_lit = LP.fuel(A)[0]
-    need = ([(KN_LIT, KN_DESC)] if v['KN'] else []) + ([(LOOK_LIT, LOOK_FN), (CAP_LIT, CAP_FAC), (CAPF_LIT, CAPF)] if v['AL'] else [])
+    assert all(b == 0xFF for b in r[N.AREA:N.AREA_END]), f'flash 0x{N.AREA:05X}-0x{N.AREA_END - 1:05X} is not empty'
+    fuel_lit = N.FUEL_LIT
+    need = ([(N.KN_LIT, N.KN_DESC)] if v['KN'] else []) + ([(N.LOOK_LIT, N.LOOK_FN), (N.CAP_LIT, N.CAP_FAC), (N.CAPF_LIT, N.CAPF)] if v['AL'] else [])
     for at, want in need: assert u32(r, at) == want, f'engine care: 0x{at:X} holds 0x{u32(r, at):X}, not 0x{want:X}'
     code, L = assemble(A)
     sites = OB.find_sites(r); obd = bool(sites) and u32(r, sites[0]) == OB.CODE
     parts = sum(bool(v[k]) << i for i, k in enumerate(FLAGS))
-    r[AREA:AREA + 24] = struct.pack('>6I', VERSION, u32(r, fuel_lit), LOOK_FN,
+    r[N.AREA:N.AREA + 24] = struct.pack('>6I', VERSION, u32(r, fuel_lit), N.LOOK_FN,
                                     *(struct.unpack_from('>2I', r, OB.ORIG_SUP) if obd else (0, 0)), parts)
-    for k, a in TBL.items():
+    for k, a in N.TBL.items():
         lo, hi = LIMITS[k]; r[a:a + 4] = struct.pack('>f', max(lo, min(hi, float(v[k]))))
-    r[STAMP:STAMP + 8] = struct.pack('>2I', stamp(r), 0x01010101)
-    r[CODE:CODE + len(code)] = code
-    notes, t = [], read_tables(r)
+    r[N.STAMP:N.STAMP + 8] = struct.pack('>2I', stamp(r, A), 0x01010101)
+    r[N.CODE:N.CODE + len(code)] = code
+    notes, t = [], read_tables(r, A)
     if v['KN']:
-        r[SAVED:SAVED + 16] = b''.join(bytes(r[a:a + 4]) for a in (KN_RPM,) + KN_HD)
-        r[MY_CAP:MY_CAP + 12] = struct.pack('>2H2I', 13, 0, KN_CAPX, MY_CAPY)
-        r[MY_CAPY:MY_CAPY + 40] = r[KN_CAP:KN_CAP + 40]
-        r[MY_CAPY + 40:MY_CAPY + 52] = bytes(r[TBL['KNCAP']:TBL['KNCAP'] + 4]) * 3
-        r[KN_RPM:KN_RPM + 4] = r[TBL['KNMAX']:TBL['KNMAX'] + 4]
-        for a in KN_HD: r[a:a + 4] = struct.pack('>f', HD_OFF)
-        r[KN_LIT:KN_LIT + 4] = struct.pack('>I', MY_CAP)
-        notes.append(f'knock control up to {t["KNMAX"]:g} rpm (factory {f32(r, SAVED):g}), at most {t["KNCAP"]:g} deg from 5500 rpm up')
+        r[N.SAVED:N.SAVED + 16] = b''.join(bytes(r[a:a + 4]) for a in (N.KN_RPM,) + N.KN_HD)
+        r[N.MY_CAP:N.MY_CAP + 12] = struct.pack('>2H2I', 13, 0, N.KN_CAPX, N.MY_CAPY)
+        r[N.MY_CAPY:N.MY_CAPY + 40] = r[N.KN_CAP:N.KN_CAP + 40]
+        r[N.MY_CAPY + 40:N.MY_CAPY + 52] = bytes(r[N.TBL['KNCAP']:N.TBL['KNCAP'] + 4]) * 3
+        r[N.KN_RPM:N.KN_RPM + 4] = r[N.TBL['KNMAX']:N.TBL['KNMAX'] + 4]
+        for a in N.KN_HD: r[a:a + 4] = struct.pack('>f', HD_OFF)
+        r[N.KN_LIT:N.KN_LIT + 4] = struct.pack('>I', N.MY_CAP)
+        notes.append(f'knock control up to {t["KNMAX"]:g} rpm (factory {f32(r, N.SAVED):g}), at most {t["KNCAP"]:g} deg from 5500 rpm up')
     if v['FT']:
         r[fuel_lit:fuel_lit + 4] = struct.pack('>I', L['TRIM'])
         notes.append(f'full-throttle fuel trim +{t["FTUP"]:g} / -{t["FTDN"]:g} % above {t["FTPED"]:g} % pedal')
     if v['AL']:
-        r[LOOK_LIT:LOOK_LIT + 4] = struct.pack('>I', L['LOOK'])
-        r[CAP_LIT:CAP_LIT + 4] = struct.pack('>I', S + 0x38)
-        r[CAPF_LIT:CAPF_LIT + 4] = struct.pack('>I', ONE)
+        r[N.LOOK_LIT:N.LOOK_LIT + 4] = struct.pack('>I', L['LOOK'])
+        r[N.CAP_LIT:N.CAP_LIT + 4] = struct.pack('>I', N.S + 0x38)
+        r[N.CAPF_LIT:N.CAPF_LIT + 4] = struct.pack('>I', N.ONE)
         notes.append(f'smart alternator: -{t["ALDROP"]:g} V above {t["ALPED"]:g} % pedal, never under {t["ALMIN"]:g} V, {t["ALTMAX"]:g} s at most')
     if obd: r[OB.ORIG_SUP:OB.ORIG_SUP + 8] = struct.pack('>2I', L['SUP'], L['DATA'])
     rom[:] = r
@@ -677,18 +680,20 @@ def install(rom, A, vals=None):
 def remove(rom, A=None):
     """every pointer and factory value back, area erased -> True if it was there. False, and nothing changed, if something
     else has been put on top of one of our hooks since (it still needs our code)"""
+    A = A or AD.bundled(rom)
     if not installed(rom, A): return False
-    ours = lambda a: AREA <= u32(rom, a) < AREA_END
-    fuel_lit = LP.fuel(A)[0] if A else LP.FUEL_LIT; p = u32(rom, PARTS)
-    if (p & 2 and not ours(fuel_lit)) or (p & 4 and not ours(LOOK_LIT)) or (u32(rom, PREV_SUP) and not ours(OB.ORIG_SUP)): return False
-    if p & 2: rom[fuel_lit:fuel_lit + 4] = rom[PREV_FUEL:PREV_FUEL + 4]
+    N = where(A)
+    ours = lambda a: N.AREA <= u32(rom, a) < N.AREA_END
+    fuel_lit = N.FUEL_LIT; p = u32(rom, N.PARTS)
+    if (p & 2 and not ours(fuel_lit)) or (p & 4 and not ours(N.LOOK_LIT)) or (u32(rom, N.PREV_SUP) and not ours(OB.ORIG_SUP)): return False
+    if p & 2: rom[fuel_lit:fuel_lit + 4] = rom[N.PREV_FUEL:N.PREV_FUEL + 4]
     if p & 4:
-        for at, was in ((LOOK_LIT, LOOK_FN), (CAP_LIT, CAP_FAC), (CAPF_LIT, CAPF)): rom[at:at + 4] = struct.pack('>I', was)
-    if u32(rom, PREV_SUP): rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[PREV_SUP:PREV_SUP + 8]
+        for at, was in ((N.LOOK_LIT, N.LOOK_FN), (N.CAP_LIT, N.CAP_FAC), (N.CAPF_LIT, N.CAPF)): rom[at:at + 4] = struct.pack('>I', was)
+    if u32(rom, N.PREV_SUP): rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[N.PREV_SUP:N.PREV_SUP + 8]
     if p & 1:
-        rom[KN_LIT:KN_LIT + 4] = struct.pack('>I', KN_DESC)
-        for i, a in enumerate((KN_RPM,) + KN_HD): rom[a:a + 4] = rom[SAVED + 4 * i:SAVED + 4 + 4 * i]
-    rom[AREA:AREA_END] = b'\xFF' * (AREA_END - AREA)
+        rom[N.KN_LIT:N.KN_LIT + 4] = struct.pack('>I', N.KN_DESC)
+        for i, a in enumerate((N.KN_RPM,) + N.KN_HD): rom[a:a + 4] = rom[N.SAVED + 4 * i:N.SAVED + 4 + 4 * i]
+    rom[N.AREA:N.AREA_END] = b'\xFF' * (N.AREA_END - N.AREA)
     return True
 
 
@@ -717,19 +722,23 @@ class Emu:
                     def h(c, pc, slot): c.setf(n, struct.unpack('>f', struct.pack('>I', c.FPUL & 0xFFFFFFFF))[0]); return pc + 2
                 else: return super().decode(op)
                 return h
-        self.X, self.A = X, A or AD.LFJ1EE
+        self.X, self.A = X, A or AD.bundled(rom)
+        A = self.A; N = self.N = where(A)
+        if A['cal'] != 'LFJ1EE':
+            self.F32 = dict(rpm=A['rpm'], pedal=A.get('igncut_pedal') or A['pedal_in'], afr=N.AFR, lam=N.LAM, dfco=N.DFCO, volts=N.VOLTS, wish=N.WISH)
+            self.U8 = {**self.U8, 'clutch': A['clutch'], 'closed': N.CLOSED, 'ready': N.READY, 'capf': N.CAPF}
         self.rom, self.ram, self.t = bytearray(rom), bytearray([fill]) * 0x10000, 0
         self.L = assemble(self.A)[1]
-        self.rom[PREV_FUEL:PREV_FUEL + 4] = struct.pack('>I', self.STUB)
-        self.rom[PREV_SUP:PREV_SUP + 8] = struct.pack('>2I', self.STUB + 4, self.STUB + 8)
+        self.rom[N.PREV_FUEL:N.PREV_FUEL + 4] = struct.pack('>I', self.STUB)
+        self.rom[N.PREV_SUP:N.PREV_SUP + 8] = struct.pack('>2I', self.STUB + 4, self.STUB + 8)
         self.inputs(rpm=3000, pedal=0, clutch=0, afr=14.7, closed=1, lam=1.0, dfco=1.0, latch=0, tc=0, volts=14.0, ready=1, capf=0, wish=14.0)
-        self.wf(0xFFFF68D0, 0.005); self.clock(0.01)
+        self.wf(N.VDOWN, 0.005); self.clock(0.01)
 
     def wr(self, a, b): o = a - 0xFFFF0000; self.ram[o:o + len(b)] = b
     def wf(self, a, v): self.wr(a, struct.pack('>f', v))
     def rf(self, a): return f32(self.ram, a - 0xFFFF0000)
 
-    # written out, not taken from the names above: a wrong address up there must fail the test
+    # LFJ1EE's written out, not taken from the address set: a wrong address there must fail the test
     F32 = {'rpm': 0xFFFF6D5C, 'pedal': 0xFFFF56C8, 'afr': 0xFFFF773C, 'lam': 0xFFFF6E34, 'dfco': 0xFFFF7560, 'volts': 0xFFFF6798, 'wish': 0xFFFF67B4}
     U8 = {'clutch': 0xFFFF7100, 'closed': 0xFFFF75E8, 'latch': LY.IGNCUT_LATCH, 'tc': 0xFFFFAC49, 'ready': 0xFFFF6E3C, 'capf': 0xFFFF8F92}
 
@@ -748,9 +757,9 @@ class Emu:
         for k, v in regs.items(): (c.fr if k[0] == 'f' else c.r)[int(k[1:])] = v
         n = 0
         while pc != self.RET and pc not in stop:
-            if pc in (self.STUB, LOOK_FN):                                  # leaves every register it may use changed
-                v = _look2d(self.rom, c.r[4], c.fr[4]) if pc == LOOK_FN else 0.0
-                if pc == self.STUB: self.wf(LP.gmul(self.A), 1.1)
+            if pc in (self.STUB, self.N.LOOK_FN):                                  # leaves every register it may use changed
+                v = _look2d(self.rom, c.r[4], c.fr[4]) if pc == self.N.LOOK_FN else 0.0
+                if pc == self.STUB: self.wf(self.N.FUEL_GMUL, 1.1)
                 c.r[0:8] = [0x5A5A5A5A] * 8; c.fr[0:12] = [v] + [-777.0] * 11; pc = c.PR; continue
             pc = c.step(pc); n += 1
             assert n < 3000, 'no end'
@@ -762,14 +771,14 @@ class Emu:
     def fuel(self, dt=0.01, **k):
         """one pass of the fuel loop's call -> the factor put on what was there"""
         self.clock(dt); self.inputs(**k); self.run(self.L['TRIM'])
-        return self.rf(LP.gmul(self.A)) / 1.1
+        return self.rf(self.N.FUEL_GMUL) / 1.1
 
     def volts(self, dt=0.02, x=10.0, **k):
         """one pass of the base voltage look-up at battery temperature x -> the target after our cap, V"""
-        self.clock(dt); self.inputs(**k); self.wf(0xFFFF68D0, self.ramp)     # (0x32500 sets the ramp before every pass)
-        v = self.run(self.L['LOOK'], r4=0x949C4, f4=x).fr[0]
-        assert abs(v - _look2d(self.rom, 0x949C4, x)) < 1e-6, 'the factory\'s base voltage was changed'
-        return min(self.rf(0xFFFF67B4), self.rf(0xFFFF3E38))
+        self.clock(dt); self.inputs(**k); self.wf(self.N.VDOWN, self.ramp)     # (0x32500 sets the ramp before every pass)
+        v = self.run(self.L['LOOK'], r4=self.N.BASE_V, f4=x).fr[0]
+        assert abs(v - _look2d(self.rom, self.N.BASE_V, x)) < 1e-6, 'the factory\'s base voltage was changed'
+        return min(self.rf(self.N.WISH), self.rf(self.N.S + 0x38))
 
     def ask(self, pid):
         c = self.run(self.L['SUP'], stop=(self.STUB + 4,), r4=1, r5=pid)
@@ -803,30 +812,30 @@ def _engine(e, off, secs, rpm=4500, delay=0.2, lag=0.15, afr=12.6, spike=0.0, st
 
 def selftest(rom, A=None, full=False):
     """-> [(ok, what)]"""
-    A = A or AD.LFJ1EE; out = []
+    A = A or AD.bundled(rom); N = where(A); out = []
     check = lambda what, ok, info='': out.append((bool(ok), what + (f' ({info})' if info != '' and not ok else '')))
     near = lambda a, b, t=0.003: abs(a - b) <= t
-    L = assemble(A)[1]; st = read_state(rom); fuel_lit = LP.fuel(A)[0]
-    check('hooks in place', (u32(rom, 0x17C04) == L['TRIM']) == st['FT'] and
-          [u32(rom, a) for a in (0x2FC20, 0x2FC78, 0x2FC88)] == ([L['LOOK'], 0xFFFF3E38, ONE] if st['AL'] else [0x2068, 0xD82B8, 0xFFFF8F92]))
-    check('the fuel data\'s stamp', u32(rom, STAMP) not in (0, 0xFFFFFFFF))     # (tables edited since: a new one at the next save)
+    L = assemble(A)[1]; st = read_state(rom, A); fuel_lit = N.FUEL_LIT
+    check('hooks in place', (u32(rom, fuel_lit) == L['TRIM']) == st['FT'] and
+          [u32(rom, a) for a in (N.LOOK_LIT, N.CAP_LIT, N.CAPF_LIT)] == ([L['LOOK'], N.S + 0x38, N.ONE] if st['AL'] else [N.LOOK_FN, N.CAP_FAC, N.CAPF]))
+    check('the fuel data\'s stamp', u32(rom, N.STAMP) not in (0, 0xFFFFFFFF))     # (tables edited since: a new one at the next save)
     if st['KN']:
-        d = u32(rom, 0x4F860); n, ty, px, py = struct.unpack_from('>2H2I', rom, d); cap = [f32(rom, py + 4 * i) for i in range(13)]
-        check('knock: our cap table', d == MY_CAP and (n, ty, px) == (13, 0, 0xBBCEC) and cap[:10] == [f32(rom, 0xBBD20 + 4 * i) for i in range(10)]
-              and cap[10:] == [f32(rom, TBL['KNCAP'])] * 3, cap)
-        check('  the limit, and High Det left as the factory has it from 5500 rpm', 5250 <= f32(rom, 0xBBCC4) <= 7500 and
-              [f32(rom, 0xBBDBC + 4 * i) for i in (10, 11, 12)] == [5500, 6000, 6500] and [f32(rom, 0xBBDF0 + 4 * i) for i in (10, 11, 12)] == [9999] * 3
-              and f32(rom, 0xBBDF0 + 36) < 100)
+        d = u32(rom, N.KN_LIT); n, ty, px, py = struct.unpack_from('>2H2I', rom, d); cap = [f32(rom, py + 4 * i) for i in range(13)]
+        check('knock: our cap table', d == N.MY_CAP and (n, ty, px) == (13, 0, N.KN_CAPX) and cap[:10] == [f32(rom, N.KN_CAP + 4 * i) for i in range(10)]
+              and cap[10:] == [f32(rom, N.TBL['KNCAP'])] * 3, cap)
+        check('  the limit, and High Det left as the factory has it from 5500 rpm', 5250 <= f32(rom, N.KN_RPM) <= 7500 and
+              [f32(rom, N.KN_HDX + 4 * i) for i in (10, 11, 12)] == [5500, 6000, 6500] and [f32(rom, N.KN_HDY + 4 * i) for i in (10, 11, 12)] == [9999] * 3
+              and f32(rom, N.KN_HDY + 36) < 100)
     # the tests run on the default settings, all parts on: the file's own only have to be inside their limits
     base = bytearray(rom)
-    for k, a in TBL.items(): base[a:a + 4] = struct.pack('>f', DEFAULTS[k])
-    base[PARTS:PARTS + 4] = b'\0\0\0\7'
+    for k, a in N.TBL.items(): base[a:a + 4] = struct.pack('>f', DEFAULTS[k])
+    base[N.PARTS:N.PARTS + 4] = b'\0\0\0\7'
     E = lambda fill=0: Emu(base, A, fill)
-    own = struct.pack('>I', u32(base, STAMP)); cells = lambda e: [e.rf(0xFFFF3E10 + 4 * i) for i in range(6)]
+    own = struct.pack('>I', u32(base, N.STAMP)); cells = lambda e: [e.rf(N.S + 0x10 + 4 * i) for i in range(6)]
 
     def with_trims(*v):
-        e = E(); e.wr(0xFFFF3E00, own)
-        for i, x in enumerate(v): e.wf(0xFFFF3E10 + 4 * i, x)
+        e = E(); e.wr(N.S, own)
+        for i, x in enumerate(v): e.wf(N.S + 0x10 + 4 * i, x)
         return e
 
     def settled(e, **k):
@@ -855,7 +864,7 @@ def selftest(rom, A=None, full=False):
     x = e.fuel(**WOT); check('  back at full throttle: comes in at 50 % a second', near(x, 1.005, 1e-4), x)
     check('  and it is remembered', near(settled(e), 1.10)); e.fuel(pedal=0, afr=14.7, closed=1)
     e.clock(100); check('  key off and on (memory kept): remembered', near(settled(e), 1.10))
-    e.rom[STAMP:STAMP + 4] = b'\x12\x34\x56\x78'; check('  other fuel data flashed: starts at 0', near(settled(e), 1, 1e-6))
+    e.rom[N.STAMP:N.STAMP + 4] = b'\x12\x34\x56\x78'; check('  other fuel data flashed: starts at 0', near(settled(e), 1, 1e-6))
     e = E()
     for _ in range(3000): x = e.fuel(**{**WOT, 'lam': 0.76})
     check('rich: takes fuel away, never more than the limit down', near(x, 0.95) and min(cells(e)) >= -5.0001, x)
@@ -890,16 +899,17 @@ def selftest(rom, A=None, full=False):
     check('trims by engine speed', all(near(a, 1 + b / 100, 2e-4) for a, b in zip(got, (0, .5, 1, 3, 4.5, 5, 5))), got)
     for bad in (float('nan'), 1e9, -1e9, float('inf')):
         x = settled(with_trims(*[bad] * 6)); check(f'a trim of {bad} in memory: inside the limits', 0.9499 <= x <= 1.1001, x)
-        e = with_trims(4, 4, 4, 4, 4, 4); e.wf(0xFFFF3E0C, bad); x = e.fuel(**WOT); check('  the one in use too', 0.94 <= settled(e) <= 1.1001 and near(settled(e), 1.04), x)
-    e = with_trims(4, 4, 4, 4, 4, 4); settled(e); e.rom[PARTS + 3] = 5; check('fuel trim not in the file: the log says 0', e.ask(0x63) == b'\x80\0', e.ask(0x63).hex())
+        e = with_trims(4, 4, 4, 4, 4, 4); e.wf(N.S + 0x0C, bad); x = e.fuel(**WOT); check('  the one in use too', 0.94 <= settled(e) <= 1.1001 and near(settled(e), 1.04), x)
+    e = with_trims(4, 4, 4, 4, 4, 4); settled(e); e.rom[N.PARTS + 3] = 5; check('fuel trim not in the file: the log says 0', e.ask(0x63) == b'\x80\0', e.ask(0x63).hex())
 
     # ---- alternator
+    others = [t for t in (N.BASE_V + 12 * i for i in range(1, 9)) if 2 <= struct.unpack_from('>H', base, t)[0] <= 32 and all(0xB0000 <= u32(base, t + i) < 0xEE000 for i in (4, 8))]
     flat = dict(pedal=100, rpm=5000)
-    e = E(); check('normal driving: no cap', near(e.volts(pedal=20), 14.0, 1e-4) and e.rf(0xFFFF3E38) == 99)
-    check('  the factory\'s 14.3 V cap while it uses it', near(E().volts(pedal=20, wish=14.8, capf=1), f32(base, 0xD82B8), 1e-4) and near(E().volts(pedal=20, wish=14.8), 14.8, 1e-4))
-    check('the other look-ups pass through', all(near(e.run(L['LOOK'], r4=t, f4=30.0).fr[0], _look2d(base, t, 30.0), 1e-6) for t in (0x949DC, 0x949D0, 0x94A24, 0x94A18)))
-    e = E(); x = e.volts(**flat, wish=14.8); check('flat out: 1.5 V lower', near(x, 13.3, 1e-3), x); check('  with the fast ramp', near(e.rf(0xFFFF68D0), 0.03, 1e-6))
-    e = E(); e.ramp = 0.2; e.volts(**flat); check('  a faster factory ramp stays', near(e.rf(0xFFFF68D0), 0.2, 1e-6))
+    e = E(); check('normal driving: no cap', near(e.volts(pedal=20), 14.0, 1e-4) and e.rf(N.S + 0x38) == 99)
+    check('  the factory\'s 14.3 V cap while it uses it', near(E().volts(pedal=20, wish=14.8, capf=1), f32(base, N.CAP_FAC), 1e-4) and near(E().volts(pedal=20, wish=14.8), 14.8, 1e-4))
+    check('the other look-ups pass through', others and all(near(e.run(L['LOOK'], r4=t, f4=30.0).fr[0], _look2d(base, t, 30.0), 1e-6) for t in others))
+    e = E(); x = e.volts(**flat, wish=14.8); check('flat out: 1.5 V lower', near(x, 13.3, 1e-3), x); check('  with the fast ramp', near(e.rf(N.VDOWN), 0.03, 1e-6))
+    e = E(); e.ramp = 0.2; e.volts(**flat); check('  a faster factory ramp stays', near(e.rf(N.VDOWN), 0.2, 1e-6))
     check('  never under 13 V', near(E().volts(**flat, wish=14.0), 13.0, 1e-3) and near(E().volts(**flat, wish=14.4), 13.0, 1e-3))
     check('  a target already under that stays', near(E().volts(**flat, wish=12.7), 12.7, 1e-3))
     for name, k in (('pedal at 69 %', {'pedal': 69}), ('1490 rpm', {'rpm': 1490}), ('clutch down', {'clutch': 1}), ('battery at 12.9 V', {'volts': 12.9})):
@@ -918,11 +928,11 @@ def selftest(rom, A=None, full=False):
     for fill in (0xFF, 0x5A):
         e = E(fill); e.inputs(rpm=3000, pedal=20, clutch=0, volts=14.0, capf=0, wish=14.0); check(f'memory left at {fill:02X}: normal', near(e.volts(), 14.0, 1e-4))
     for bad in (float('nan'), 1e9, -5.0):
-        e = E(); e.volts(); e.wf(0xFFFF3E28, bad); e.wf(0xFFFF3E2C, bad); x = e.volts(**flat, wish=14.8); check(f'{bad} in its memory: put right', near(x, 13.3, 1e-3), x)
+        e = E(); e.volts(); e.wf(N.S + 0x28, bad); e.wf(N.S + 0x2C, bad); x = e.volts(**flat, wish=14.8); check(f'{bad} in its memory: put right', near(x, 13.3, 1e-3), x)
     check('other PIDs go on to the OBD live data patch', all(E().ask(p) is None for p in (0x0C, 0x61, 0x62, 0x65, 0x7F)))
     c = bytearray(rom); gone = remove(c, A)
-    check('removal puts every pointer and value back', gone and not installed(c, A) and not AREA <= u32(c, fuel_lit) < AREA_END and
-          [u32(c, a) for a in (0x2FC20, 0x2FC78, 0x2FC88, 0x4F860)] == [0x2068, 0xD82B8, 0xFFFF8F92, 0x92E84] and max(f32(c, a) for a in KN_HD) < 100)
+    check('removal puts every pointer and value back', gone and not installed(c, A) and not N.AREA <= u32(c, fuel_lit) < N.AREA_END and
+          [u32(c, a) for a in (N.LOOK_LIT, N.CAP_LIT, N.CAPF_LIT, N.KN_LIT)] == [N.LOOK_FN, N.CAP_FAC, N.CAPF, N.KN_DESC] and max(f32(c, a) for a in N.KN_HD) < 100)
     return out
 
 
@@ -947,8 +957,13 @@ _FULL = {'FTPED': ('Fuel Trim Only above Pedal', '%', 1), 'FTUP': ('Most Fuel Ad
          'ALREST': ('Normal Charging after That', 's', 1)}
 SCALINGS = ''.join(f'<scaling name="enc_{k.lower()}" units="{u}" toexpr="x" frexpr="x" format="%0.1f" min="{LIMITS[k][0]:g}" max="{LIMITS[k][1]:g}" '
                    f'inc="{i:g}" storagetype="float" endian="big"/>\n' for k, (_, u, i) in _FULL.items())
-TABLES = ''.join(f'<table level="4" type="1D" category="{CAT}" swapxy="true" name="Engine Care - {n} (custom patch)" '
-                 f'address="{TBL[k]:x}" elements="1" scaling="enc_{k.lower()}"/>\n' for k, (n, _, _) in _FULL.items())
+
+
+def tables_xml(A):
+    return ''.join(f'<table level="4" type="1D" category="{CAT}" swapxy="true" name="Engine Care - {n} (custom patch)" '
+                 f'address="{where(A).TBL[k]:x}" elements="1" scaling="enc_{k.lower()}"/>\n' for k, (n, _, _) in _FULL.items())
+
+
 _CORE_ST = None
 _HAVE = {'on': False}
 
@@ -967,7 +982,7 @@ def attach_core():
         r = bytearray(rom); remove(r, A); return r
 
     def patch(rom, A, *a, **kw):
-        had = read_state(rom) if installed(rom, A) else None
+        had = read_state(rom, A) if installed(rom, A) else None
         remove(rom, A)
         notes = _patch(rom, A, *a, **kw)
         want = st['want'] if st['want'] is not None else (had if had else False)
@@ -981,7 +996,7 @@ def attach_core():
 
     def state(rom, A):
         s = _state(clean(rom, A), A)
-        s['enginecare'] = read_state(rom) if installed(rom, A) else None
+        s['enginecare'] = read_state(rom, A) if installed(rom, A) else None
         return s
 
     def emulate(rom, A, which):
@@ -995,7 +1010,7 @@ def attach_core():
         out = os.path.join(core.DATA, 'defs'); os.makedirs(out, exist_ok=True)
         q = os.path.join(out, f"{A['cal'].lower()}_custom_tables_enginecare.xml")
         with open(p, encoding='utf-8-sig') as f: base = f.read().rstrip()
-        with open(q, 'w', encoding='utf-8') as f: f.write(base + '\n\n<!-- engine care -->\n' + SCALINGS + TABLES)
+        with open(q, 'w', encoding='utf-8') as f: f.write(base + '\n\n<!-- engine care -->\n' + SCALINGS + tables_xml(A))
         return q
 
     core.patch, core.state, core.emulate, core.defs_source = patch, state, emulate, defs_source

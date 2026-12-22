@@ -111,22 +111,28 @@ def tuning_file(rom, A):
 
 def other(name, rom, A):
     every = dict(CASES[-1][1])
+    exp = {m.__name__ for m in NEW if m.supported(A)}
     r, _ = build(rom, A, every)
-    check(f'{name}: none of these go in', has(r, A) == set(), has(r, A))
+    check(f'{name}: the ones it supports go in, no other', has(r, A) == exp, has(r, A) ^ exp or sorted(exp))
+    for k, v in core.emulate(bytes(r), A, []).items():
+        line, bad = v if isinstance(v, tuple) else (v, [])
+        check(f'{name}: self-test {k}', line == 'ALL PASS' and not bad, list(bad)[:3] if line != 'ALL PASS' else '')
+    out, _ = build(r, A, {}); ref, _ = build(rom, A, {})
+    check(f'{name}: taken out, the file without them is back', out == ref, [hex(i) for i in range(len(out)) if out[i] != ref[i]][:4])
+    if livetune.supported(A): tuning_file(rom, A)
 
 
 def areas():
-    A = [('tcprof', tcprof.AREA, tcprof.AREA_END), ('tqdemand code', tqdemand.CODE, tqdemand.CODE_END),
-         ('tqdemand tables', tqdemand.TAREA, tqdemand.TAREA_END), ('tqlog', tqlog.AREA, tqlog.AREA_END),
-         ('injlearn', injlearn.AREA, injlearn.AREA_END), ('sparkres', sparkres.AREA, sparkres.AREA_END),
-         ('crankcut', crankcut.AREA, crankcut.AREA_END), ('ghostcam', ghostcam.AREA, ghostcam.AREA_END),
-         ('fanctl', fanctl.AREA, fanctl.AREA_END), ('enginecare', enginecare.AREA, enginecare.AREA_END)]
-    A += [(m.__name__, m.AREA, m.AREA_END) for m in (fsplus, lcpop, shiftctl, heatguard, flames, livesw, multimap)]
-    A += [('99 set', multimap.ALT, multimap.ALT_END), ('cutchain', 0xFB400, 0xFB480), ('flat-foot upshift', shiftctl.FT_AREA, shiftctl.FT_END)]
-    A += [(k, *v) for k, v in core.RV.LY.FLASH.items()]
-    A.sort(key=lambda x: x[1])
-    bad = [(x[0], y[0]) for x, y in zip(A, A[1:]) if x[2] > y[1] and not (x[0] in core.RV.LY.FLASH and y[0] in core.RV.LY.FLASH)]
-    check('flash areas do not overlap', not bad, bad or '')
+    from addons import flash_areas, overlaps
+    mods = (tqlog, injlearn, sparkres, crankcut, ghostcam, fanctl, enginecare, fsplus, lcpop, shiftctl, heatguard, flames, livesw, multimap)
+    bad = {}
+    for A in core.AD.known():
+        x = flash_areas(A, mods)
+        if tcprof.supported(A): x += [('tcprof', tcprof.AREA, tcprof.AREA_END)]
+        if tqdemand.supported(A): x += [('tqdemand code', tqdemand.CODE, tqdemand.CODE_END), ('tqdemand tables', tqdemand.TAREA, tqdemand.TAREA_END)]
+        b = overlaps(sorted(x, key=lambda y: y[1]))
+        if b: bad[A['cal']] = b
+    check('flash areas do not overlap, on any calibration', not bad, bad or '')
     pids = {'tqlog': set(tqlog.PIDS), 'injlearn': set(injlearn.PIDS), 'sparkres': set(sparkres.PIDS), 'crankcut': {crankcut.PID_ST, crankcut.PID_ON, crankcut.PID_OFF}, 'shiftctl': set(shiftctl.PIDS),
             'heatguard': set(heatguard.PIDS), 'flames': set(flames.PIDS), 'lcpop': set(lcpop.HZ_PIDS) | {lcpop.PID},
             'ghostcam': {0xDB, 0xDC}, 'fanctl': {0x7F}, 'enginecare': set(enginecare.PIDS)}

@@ -22,18 +22,18 @@ NC Patcher groups everything into five patches. Tick one and it ticks its main o
 | **[Launch pops, brap, smart flat shift](docs/extras.md#launch-pops)** | Skipped and late sparks at launch, one "brap" per flat shift, and a flat shift RPM that follows the next gear | 44 |
 | **[Heat guard](docs/extras.md#heat-guard)** | A shared time allowance for everything that heats the exhaust | 44 |
 | **[Torque reserve and fast spark](docs/extras.md#torque-reserve-and-fast-spark)** | Uses the spark to steady the revs while pulling away and changing gear | LFJ1EE |
-| **[Live switches](docs/extras.md#live-switches)** | Autoblip, launch RPM and more, changed while driving | LFJ1EE |
-| **[95 / 99 octane maps](docs/extras.md#95--99-octane-maps)** | Two sets of fuel and timing tables in one file | LFJ1EE |
-| **[Engine care](docs/extras.md#engine-care)** | Knock control above 5250 rpm, full-throttle fuel trim, smart alternator | LFJ1EE |
+| **[Live switches](docs/extras.md#live-switches)** | Autoblip, launch RPM and more, changed while driving | 44 |
+| **[95 / 99 octane maps](docs/extras.md#95--99-octane-maps)** | Two sets of fuel and timing tables in one file | 44 |
+| **[Engine care](docs/extras.md#engine-care)** | Knock control above 5250 rpm, full-throttle fuel trim, smart alternator | 76 |
 
 ### 2. Traction control
 Compares each rear wheel with the front on its side. When a rear spins more than allowed it holds the slip at the limit, gentlest first: timing retard, then throttle, then spark cuts. All 85 calibrations; needs the ignition cut. See [docs/traction-control.md](docs/traction-control.md). On LFJ1EE there is also a [launch profile](docs/extras.md#tc-launch-profile) and a [torque-demand pedal](docs/extras.md#torque-demand-pedal) prototype.
 
-### 3. Live tab extras and datalog values (LFJ1EE)
-- **[Fuel cutoff switch](docs/extras.md#fuel-cutoff-switch):** crank without starting.
-- **[Ghost cam](docs/extras.md#ghost-cam):** a lumpy big-cam idle at a standstill, five levels.
-- **[Radiator fan override](docs/extras.md#radiator-fan-override):** run the fan at step 1–3.
-- **[ECU torque in the datalog](docs/extras.md#ecu-torque-in-the-datalog).**
+### 3. Live tab extras and datalog values
+- **[Ghost cam](docs/extras.md#ghost-cam):** a lumpy big-cam idle at a standstill, five levels. 44 calibrations.
+- **[Radiator fan override](docs/extras.md#radiator-fan-override):** run the fan at step 1–3. 76 calibrations.
+- **[Fuel cutoff switch](docs/extras.md#fuel-cutoff-switch):** crank without starting. LFJ1EE.
+- **[ECU torque in the datalog](docs/extras.md#ecu-torque-in-the-datalog).** LFJ1EE.
 
 ### 4. Exhaust flames
 Clean blue or long orange, on lift-off or standing. **Only for a car with no catalytic converter.** 44 calibrations. See [docs/extras.md](docs/extras.md#exhaust-flames).
@@ -41,7 +41,7 @@ Clean blue or long orange, on lift-off or standing. **Only for a car with no cat
 ### 5. Injector learning (LFJ1EE)
 The ECU learns the flow and dead time of new injectors while you drive. See [docs/extras.md](docs/extras.md#injector-learning).
 
-**[Live tuning](docs/extras.md#live-tuning)** (LFJ1EE, Windows) is a tuning file of its own: change cam timing, spark and full-throttle fuel while the engine runs.
+**[Live tuning](docs/extras.md#live-tuning)** (76 calibrations, Windows) is a tuning file of its own: change cam timing, spark and full-throttle fuel while the engine runs.
 
 ## Download the app
 Get it from **[Releases](https://github.com/Eddy0803/nc-mx5-patches/releases)**. *Version 2.1 is a beta.*
@@ -61,7 +61,7 @@ Get it from **[Releases](https://github.com/Eddy0803/nc-mx5-patches/releases)**.
 Both apps tell you when a newer version is out and update themselves when you say so. The full guide is [docs/app.md](docs/app.md).
 
 ## Supported calibrations
-**85 manual-gearbox calibrations, ready to use.** All 85 get the ignition cut and traction control. 44 of them also get the shift controller, drive control and the other extras marked 44 above. [docs/calibrations.md](docs/calibrations.md) lists them. On calibrations other than LFJ1EE, check the clutch and brake addresses on your car (NC Patcher tab 1) and test carefully. Automatics aren't supported.
+**85 manual-gearbox calibrations, ready to use.** All 85 get the ignition cut and traction control. 44 of them also get the shift controller, drive control and the other extras marked 44 above, and 76 get engine care, the fan override and live tuning. [docs/calibrations.md](docs/calibrations.md) lists them. On calibrations other than LFJ1EE, check the clutch and brake addresses on your car (NC Patcher tab 1) and test carefully. Automatics aren't supported.
 
 A calibration that isn't in the list can still be ported:
 - **`tools/port.py`** does it automatically from your stock ROM: it finds every address, builds and tests the patches, and writes a report. See [docs/porting.md](docs/porting.md).
@@ -92,7 +92,7 @@ A calibration that isn't in the list can still be ported:
 
 You can also use the scripts and NC Flash or EcuFlash: see [docs/installing.md](docs/installing.md). They need Python 3.8 or newer, and `tools/dis.py` also needs `capstone`.
 
-**Using romdrop too?** On LFJ1EE the ignition cut, traction control and OBD live data work alongside romdrop's patch. The extras don't. See [docs/romdrop.md](docs/romdrop.md).
+**Using romdrop too?** The patches and most extras go into a romdrop file. The 95 / 99 octane maps, ghost cam and live tuning don't. See [docs/romdrop.md](docs/romdrop.md).
 
 ## Docs
 - [NC Patcher app](docs/app.md)

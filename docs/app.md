@@ -19,7 +19,7 @@ NC Patcher checks GitHub for a newer version when it starts (the strip above the
 
 The Android app does the same from its **Car** tab (**Updates**): it downloads the new APK and Android's own installer asks you to confirm. The first time, Android asks you to allow NC Patcher to install apps.
 
-**Requirements:** Windows 10 or 11. To connect to the car: a J2534 interface with its **32-bit** driver installed (OBDX Pro, Tactrix OpenPort 2.0 and most others install one), an OBDX Pro over WiFi or Bluetooth, or an ELM327 adapter on a COM port.
+**Requirements:** Windows 10 or 11. To connect to the car: a J2534 interface with its **32-bit** driver installed (OBDX Pro, Tactrix OpenPort 2.0 and most others install one), an OBDX Pro over WiFi or Bluetooth, or an ELM327 adapter (vLinker, OBDLink, ...) on a USB cable or paired over Bluetooth.
 
 ## Report a problem / Request a feature
 Two buttons at the top right of the window, on every tab. They open a short form that goes to the project, so problems can be fixed and ideas considered:
@@ -38,7 +38,7 @@ Two buttons at the top right of the window, on every tab. They open a short form
 **Start here.** The patches need to know which RAM bytes your ECU uses for the **clutch and brake switches**. This tab finds them on your car, step by step. **This tab only reads.**
 
 The first time you open the app, a **guide** at the top of this tab walks you through it. It shows one instruction at a time and highlights the button to press:
-1. **Plug in your interface,** ignition ON, engine OFF. Choose the interface in the bar at the bottom of the window and click **Connect**. The app identifies the ECU by reading its calibration ID.
+1. **Plug in your interface,** ignition ON, engine OFF. Choose the interface in the bar at the bottom of the window and click **Connect**. An ELM327 is listed as **ELM327 - USB (COM...)** or **ELM327 - Bluetooth (COM...)**. If a USB one is missing, install its driver. The app identifies the ECU by reading its calibration ID.
 2. Feet off the pedals: **1. No pedals pressed**.
 3. **Hold the brake** down: **2. HOLD the brake**.
 4. Let go: **3. No pedals again**.
@@ -112,7 +112,7 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
 
 ## Tab 3: Edit tables
 Edit any table in the ECU file loaded in tab 2.
-- **Live:** with a live tuning file in the car (LFJ1EE), three tables can be changed while the engine runs. See [extras.md](extras.md#live-tuning).
+- **Live:** with a live tuning file in the car, three tables can be changed while the engine runs. See [extras.md](extras.md#live-tuning).
 - **Which tables:** it reads the NC Flash definition already on your PC for that calibration (`%APPDATA%\NCFlash\metadata\<cal>.xml`), so you see every factory table plus the patch tables. Tables of patches installed in your file that the definition doesn't have yet (for example after an update that added a patch) are added automatically, and the info line says how many; **Show the new tables in NC Flash** in tab 2 puts them in the definition for NC Flash too. **Load definition...** opens another NC Flash or EcuFlash definition file. Nothing from NC Flash is included in the app.
 - **Navigator:**
   - **Search** at the top.

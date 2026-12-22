@@ -44,6 +44,42 @@ LFJ1EE = {
     'sched_lit': 0x19E44, 'sched': 0x9E4E,
     'verified_on_car': True,
 }
+# What fan override, engine care, the 95 / 99 maps, live switches, ghost cam and live tuning need. One entry per feature; a
+# feature whose entry is missing is not offered. 'area' / 'alt' = where its own code goes, 'ram' = its own RAM.
+LFJ1EE['extras'] = {
+    # the relay driver's task-table entry and routine, 3 x u16 relay masks, relay requests / outputs, step 0-3, all-off flag
+    'fan': {'lit': 0x1564C, 'fn': 0x98992, 'masks': 0xBFA00, 'req': [0xFFFFA003, 0xFFFFA004, 0xFFFFA005],
+            'out': [0xFFFF9FE4, 0xFFFF9FE5, 0xFFFF9FE6], 'step': 0xFFFF9FFE, 'alloff': 0xFFFF9170,
+            'area': 0xE2800, 'ram': 0xFFFF3DE8},
+    # knock: rpm limit, retard cap table (axis, values), the literal and descriptor that lead to it, High Det threshold table.
+    # alternator: base voltage lookup (literal, routine, table), its cap and the flag that uses it (literals, values), target,
+    # generator voltage, falling ramp. fuel: target AFR, closed-loop flag, sensor-ready flag
+    'care': {'kn_rpm': 0xBBCC4, 'kn_capx': 0xBBCEC, 'kn_cap': 0xBBD20, 'kn_lit': 0x4F860, 'kn_desc': 0x92E84, 'kn_hd': 0xBBDF0,
+             'look_lit': 0x2FC20, 'look_fn': 0x2068, 'base_v': 0x949C4, 'cap_lit': 0x2FC78, 'cap_fac': 0xD82B8,
+             'capf_lit': 0x2FC88, 'capf': 0xFFFF8F92, 'afr': 0xFFFF773C, 'closed': 0xFFFF75E8, 'ready': 0xFFFF6E3C,
+             'wish': 0xFFFF67B4, 'volts': 0xFFFF6798, 'vdown': 0xFFFF68D0, 'lam': 0xFFFF6E34, 'dfco': 0xFFFF7560,
+             'fuel_lit': 0x17C04, 'fuel_fn': 0x42D26, 'fuel_gmul': 0xFFFF745C,
+             'fuel_data': [[0xBF5B4, 0xBF690], [0xC97D8, 0xC9C20], [0xCAA00, 0xCE000]], 'area': 0xE2000, 'ram': 0xFFFF3E00},
+    # the factory 3D lookup and the literals that call it for these tables; per table: descriptor, values, rows, columns,
+    # rpm axis, column axis (8 spark, 4 spark limit, then the open-loop fuel tables)
+    'maps': {'lookup': 0x20DC, 'lits': [0x48EB4, 0x490FC, 0x4E3B8, 0x4E664, 0x4E7F8], 'alt': 0xE8000, 'tables': [
+        [0x94028, 0xCE590, 8, 15, 0xCE534, 0xCE554], [0x9403C, 0xCE7E4, 14, 15, 0xCE770, 0xCE7A8],
+        [0x94050, 0xCEB88, 8, 15, 0xCEB2C, 0xCEB4C], [0x94064, 0xCEDDC, 14, 15, 0xCED68, 0xCEDA0],
+        [0x94078, 0xCF180, 8, 15, 0xCF124, 0xCF144], [0x9408C, 0xCF3D4, 14, 15, 0xCF360, 0xCF398],
+        [0x940A0, 0xCF778, 8, 15, 0xCF71C, 0xCF73C], [0x940B4, 0xCF9CC, 14, 15, 0xCF958, 0xCF990],
+        [0x94130, 0xD0494, 14, 15, 0xD0420, 0xD0458], [0x94144, 0xD0850, 14, 15, 0xD07DC, 0xD0814],
+        [0x94158, 0xD0BF4, 8, 15, 0xD0B98, 0xD0BB8], [0x9416C, 0xD0E44, 13, 15, 0xD0DD4, 0xD0E08],
+        [0x93F08, 0xCD13C, 13, 8, 0xCD0E8, 0xCD11C], [0x93F1C, 0xCD330, 13, 8, 0xCD2DC, 0xCD310],
+        [0x93F30, 0xCD53C, 14, 13, 0xCD4D0, 0xCD508], [0x93F44, 0xCD880, 14, 13, 0xCD814, 0xCD84C]]},
+    'switches': {'area': 0xFB480},
+    # the VCT target lookup's literal and routine, the target-idle task (table entry, routine), A/C request and cycling switch
+    'ghost': {'vct_lit': 0x59E60, 'vct_fn': 0x20DC, 'vct_desc': 0x92DC0, 'vct_data': 0xBADC4, 'vct_cells': 195,
+              'idle_lit': 0x147E4, 'idle_fn': 0x3EDCE, 'acreq': 0xFFFF6784, 'accyc': 0xFFFF70F7},
+    # per table: values, descriptor, the literal holding it, rows, columns, the lookup literal
+    'tune': {'lookup': 0x20DC, 'vct': [0xBADC4, 0x92DC0, 0x59E58, 13, 15, 0x59E60],
+             'spark': [0xCF3D4, 0x9408C, 0x4E3D4, 14, 15, 0x4E3B8], 'fuel': [0xCD330, 0x93F1C, 0x48EF8, 13, 8, 0x48EB4],
+             'area': 0xFB400, 'ram': 0xFFFF1800},
+}
 OPTIONAL = ('igncut_pedal', 'pedal_copy', 'crosscheck_lit', 'pedal_override',   # may be absent / None in a port
             'ect', 'dfco_routine', 'dfco_lit', 'dfco_mult', 'spark2_site', 'spark2_term', 'wheel_speeds',
             'pedal_copy2', 'pedal_copy2_orig', 'pedal_in2', 'task_literals2',
@@ -64,13 +100,23 @@ HEX_KEYS = ('id_offset', 'rpm', 'speed', 'pedal_in', 'pedal_out', 'clutch', 'bra
             'pedal_copy2', 'pedal_in2', 'coil_sched', 'coil_lit', 'coil_table') + FORD_KEYS + ('cutchain_org',)
 
 
+def _tree(v, f):
+    """f on every number (or string) in nested dicts and lists"""
+    if isinstance(v, dict): return {k: _tree(x, f) for k, x in v.items()}
+    if isinstance(v, list): return [_tree(x, f) for x in v]
+    return f(v)
+
+
 def to_json(A):
     d = dict(A)
     for k in HEX_KEYS + ('igncut_pedal',):
         if d.get(k) is not None: d[k] = f'0x{A[k]:X}'
     d['task_literals'] = [f'0x{v:X}' for v in A.get('task_literals') or []]
     if A.get('task_literals2'): d['task_literals2'] = [f'0x{v:X}' for v in A['task_literals2']]
-    return json.dumps(d, indent=2)
+    ex = _tree(d.pop('extras', None) or {}, lambda v: f'0x{v:X}')
+    out = json.dumps(d, indent=2)
+    if ex: out = out[:-2] + ',\n  "extras": {\n' + ',\n'.join(f'    "{k}": {json.dumps(v)}' for k, v in ex.items()) + '\n  }\n}'
+    return out
 
 
 def from_json(text):
@@ -79,6 +125,7 @@ def from_json(text):
         if isinstance(d.get(k), str): d[k] = int(d[k], 16)
     d['task_literals'] = [int(v, 16) for v in d.get('task_literals') or []]
     if d.get('task_literals2'): d['task_literals2'] = [int(v, 16) for v in d['task_literals2']]
+    if d.get('extras'): d['extras'] = _tree(d['extras'], lambda v: int(v, 16))
     return d
 
 
@@ -99,6 +146,7 @@ def known():
                     if B.get('cal', '').upper() == A.get('cal', '').upper() and B.get('id_offset') == A.get('id_offset'):
                         for k in ('coil_sched', 'coil_lit', 'coil_table') + FORD_KEYS + ('cutchain_org',):
                             if A.get(k) is None and B.get(k) is not None: A[k] = B[k]
+                        A['extras'] = {**(B.get('extras') or {}), **(A.get('extras') or {})}
                 out.append(A)
     if os.path.isdir(PATCHES):
         for c in sorted(os.listdir(PATCHES)):
@@ -111,6 +159,36 @@ def known():
 def ford_ok(A):
     """the calibration has every address the Ford-derived extras need (tools/port.py found them)"""
     return bool(A) and all(A.get(k) for k in FORD_KEYS)
+
+
+def extra(A, name):
+    """the addresses of one of the features in LFJ1EE['extras'], or None: not available for this calibration"""
+    return ((A or {}).get('extras') or {}).get(name)
+
+
+def by_extra(name, fn):
+    """fn(A) once per address set of that feature (remembered)"""
+    seen = {}
+
+    def get(A):
+        k = (A['cal'], repr(extra(A, name)))
+        if k not in seen: seen[k] = fn(A)
+        return seen[k]
+    return get
+
+
+_BUNDLED = []
+
+
+def bundled(rom):
+    """the built-in address set of the calibration in this file (LFJ1EE's if it has none): for callers that only have the file"""
+    if not _BUNDLED:
+        _BUNDLED.append(LFJ1EE)
+        for c in sorted(os.listdir(PATCHES)) if os.path.isdir(PATCHES) else []:
+            p = os.path.join(PATCHES, c, 'addresses.json')
+            if os.path.exists(p) and c.upper() != 'LFJ1EE':
+                with open(p, encoding='utf-8') as f: _BUNDLED.append(from_json(f.read()))
+    return next((A for A in _BUNDLED if is_cal(rom, A)), LFJ1EE)
 
 
 def is_cal(rom, A):

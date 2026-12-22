@@ -1,9 +1,9 @@
-"""95 / 99 octane maps in one file (LFJ1EE).
+"""95 / 99 octane maps in one file.
 
-Two sets of the 16 fuel and timing tables. The factory tables are the 95 map; the 99 map is a second set in free flash.
+Two sets of the 16 (newer software: 18) fuel and timing tables. The factory tables are the 95 map; the 99 map is a second set in free flash.
 The choice is made on the Live switches tab and kept in keep-alive RAM until it's changed.
 
-How: every one of the 16 tables is read through the factory 3D lookup 0x20DC, whose address sits in five literals. Those
+How (LFJ1EE addresses; the others' are in scripts/addrs.py): every one of the tables is read through the factory 3D lookup 0x20DC, whose address sits in five literals. Those
 point at GATE here: while the map in use is 99 it swaps the table's descriptor for the 99 one, then goes on to 0x20DC.
 Any other table, and any map word that isn't exactly the 99 code, passes through unchanged.
 
@@ -19,63 +19,55 @@ D8 use 95, CD use 99, CF status (no command follows the arm PID, so a scan throu
 D8 / CD / CF answer one byte: bit 0 = 99 in use, bit 1 = 99 asked for, bit 2 = memory
 lost, bits 4-7 = 1 (version).
 
-Flash: 99 set 0xE8000-0xEAFFF (16 descriptors, then the data), code 0xFBC00-0xFBFFF. Needs the live switches.
+Flash: 99 set 0xE8000-0xEAFFF (18 tables: -0xEBFFF; the descriptors, then the data), code 0xFBC00-0xFBFFF. Needs the live switches.
 """
 import os, struct
 from collections import namedtuple
+from types import SimpleNamespace
 
 import livesw as LS
 import sh2text
 
 OB, AD = LS.OB, LS.AD
-Tab = namedtuple('Tab', 'name group desc data cells scaling')
-
-
-def _t(name, group, desc, data, cells):
-    return Tab('99 octane | ' + name, group, desc, data, cells, f'{data}_LAMBDA' if group == 'fuel' else str(data))
-
-
-TABLES = (
-    _t('Spark Target | High Fuel Demand, High-Det, IMRC', 'spark', 0x94028, 0xCE590, 120),
-    _t('Spark Target | High Fuel Demand, High-Det', 'spark', 0x9403C, 0xCE7E4, 210),
-    _t('Spark Target | Low Fuel Demand, High-Det, IMRC', 'spark', 0x94050, 0xCEB88, 120),
-    _t('Spark Target | Low Fuel Demand, High-Det', 'spark', 0x94064, 0xCEDDC, 210),
-    _t('Spark Target | High Fuel Demand, Low-Det, IMRC', 'spark', 0x94078, 0xCF180, 120),
-    _t('Spark Target | High Fuel Demand, Low-Det', 'spark', 0x9408C, 0xCF3D4, 210),
-    _t('Spark Target | Low Fuel Demand, Low-Det, IMRC', 'spark', 0x940A0, 0xCF778, 120),
-    _t('Spark Target | Low Fuel Demand, Low-Det ', 'spark', 0x940B4, 0xCF9CC, 210),
-    _t('Spark Limit | OL', 'limit', 0x94130, 0xD0494, 210),
-    _t('Spark Limit | CL', 'limit', 0x94144, 0xD0850, 210),
-    _t('Spark Limit | IMRC', 'limit', 0x94158, 0xD0BF4, 120),
-    _t('Spark Limit - VCT Add | VCT > 5', 'limit', 0x9416C, 0xD0E44, 195),
-    _t('Fuel Target OL | APP Above WOT Threshold, High Det', 'fuel', 0x93F08, 0xCD13C, 104),
-    _t('Fuel Target OL | APP Above WOT Threshold, Low Det', 'fuel', 0x93F1C, 0xCD330, 104),
-    _t('Fuel Target OL | APP Below WOT Threshold, Low Det', 'fuel', 0x93F30, 0xCD53C, 182),
-    _t('Fuel Target OL | APP Below WOT Threshold, High Det', 'fuel', 0x93F44, 0xCD880, 182),
-)
+Tab = namedtuple('Tab', 'name group desc data cells scaling rows cols axis_y axis_x')
+SPARK = ('Spark Target | High Fuel Demand, High-Det, IMRC', 'Spark Target | High Fuel Demand, High-Det',
+         'Spark Target | Low Fuel Demand, High-Det, IMRC', 'Spark Target | Low Fuel Demand, High-Det',
+         'Spark Target | High Fuel Demand, Low-Det, IMRC', 'Spark Target | High Fuel Demand, Low-Det',
+         'Spark Target | Low Fuel Demand, Low-Det, IMRC', 'Spark Target | Low Fuel Demand, Low-Det ')
+LIMIT = ('Spark Limit | OL', 'Spark Limit | CL', 'Spark Limit | IMRC', 'Spark Limit - VCT Add | VCT > 5')
+_WOT, _LOW = 'Fuel Target OL | APP Above WOT Threshold, ', 'Fuel Target OL | APP Below WOT Threshold, '
+FUEL4 = (_WOT + 'High Det', _WOT + 'Low Det', _LOW + 'Low Det', _LOW + 'High Det')
+FUEL6 = (_WOT + 'Special WIP', _WOT + 'High Det', _WOT + 'Low Det', _LOW + 'Special WIP', _LOW + 'Low Det', _LOW + 'High Det')   # newer software
 CATEGORY = '99 octane map'
-LOOKUP = 0x20DC
-LOOKUP_LITS = (0x48EB4, 0x490FC, 0x4E3B8, 0x4E664, 0x4E7F8)
-ALT, ALT_END = 0xE8000, 0xEB000
-DATA0 = ALT + 20 * len(TABLES)
-ALT_SIZE = 4 * sum(t.cells for t in TABLES)
-AREA, AREA_END = 0xFBC00, 0xFC000
-PREV_SUP, PREV_DATA, PREV_TASK, VER, CODE = AREA, AREA + 4, AREA + 8, AREA + 12, AREA + 16
 VERSION = 1
 REQ, ACT = 0xFFFF3C40, 0xFFFF3C44
 CODE95, CODE99 = 0x3935C6CA, 0x3939C6C6
 PID_ARM, PID_95, PID_99, PID_STATUS = 0xD9, 0xD8, 0xCD, 0xCF
 ARM_CALLS, HOLD_CALLS, PEDAL_MAX, RPM_STOPPED = 20, 36, 10, 100
-assert DATA0 + ALT_SIZE <= ALT_END
-assert not any(a < e2 and a2 < e for a, e in LS.LY.FLASH.values() for a2, e2 in ((ALT, ALT_END), (AREA, AREA_END))), \
-    'multimap flash overlaps a public patch'
-
 u32 = lambda b, a: struct.unpack_from('>I', b, a)[0]
 
 
-def new_desc(i): return ALT + 20 * i
-def new_data(i): return DATA0 + 4 * sum(t.cells for t in TABLES[:i])
-def supported(A): return bool(A) and A.get('cal') == 'LFJ1EE'
+def supported(A):
+    return AD.extra(A, 'maps') is not None
+
+
+def _where(A):
+    x = AD.extra(A, 'maps')
+    names = [(n, 'spark') for n in SPARK] + [(n, 'limit') for n in LIMIT] + [(n, 'fuel') for n in (FUEL4 if len(x['tables']) == 16 else FUEL6)]
+    T = [Tab('99 octane | ' + n, g, desc, data, r * c, f'{data}_LAMBDA' if g == 'fuel' else str(data), r, c, ay, ax)
+         for (n, g), (desc, data, r, c, ay, ax) in zip(names, x['tables'], strict=True)]
+    alt, area = x['alt'], 0xFBC00
+    N = SimpleNamespace(TABLES=T, LOOKUP=x['lookup'], LOOKUP_LITS=x['lits'], ALT=alt, DATA0=alt + 20 * len(T), ALT_SIZE=4 * sum(t.cells for t in T),
+                        AREA=area, AREA_END=area + 0x400, PREV_SUP=area, PREV_DATA=area + 4, PREV_TASK=area + 8, VER=area + 12, CODE=area + 16)
+    N.ALT_END = max(alt + 0x3000, (N.DATA0 + N.ALT_SIZE + 0xFFF) & ~0xFFF)
+    N.new_desc = lambda i: alt + 20 * i
+    N.new_data = lambda i: N.DATA0 + 4 * sum(t.cells for t in T[:i])
+    assert not any(a < e2 and a2 < e for a, e in LS.LY.FLASH.values() for a2, e2 in ((alt, N.ALT_END), (area, N.AREA_END))), \
+        'multimap flash overlaps a public patch'
+    return N
+
+
+where = AD.by_extra('maps', _where)             # this calibration's tables and addresses (scripts/addrs.py)
 
 
 # ---------------------------------------------------------------- ECU code
@@ -276,22 +268,27 @@ PAIRS:
 '''
 
 
-def assemble(A=None):
-    A = A or AD.LFJ1EE
+def _assemble(A):
+    N = where(A)
     s8 = lambda p: p - 256
-    src = SRC + ''.join(f'    .long {t.desc},{new_desc(i)}\n' for i, t in enumerate(TABLES))
-    code, L = sh2text.assemble(src, CODE, dict(
-        ACT=ACT, REQ=REQ, CODE95=CODE95, CODE99=CODE99, NPAIRS=len(TABLES), LOOKUP=LOOKUP, RPM=A['rpm'], PEDAL=A['pedal_in'],
-        RPM_STOPPED=RPM_STOPPED, PEDAL_MAX=PEDAL_MAX, HOLD_CALLS=HOLD_CALLS, ARM_CALLS=ARM_CALLS, PREV_TASK=PREV_TASK,
-        PREV_SUP=PREV_SUP, PREV_DATA=PREV_DATA, S_ARM=s8(PID_ARM), S_95=s8(PID_95), S_99=s8(PID_99), S_ST=s8(PID_STATUS)))
-    assert L['PAIRS'] % 4 == 0 and CODE + len(code) <= AREA_END, f'multimap code ends 0x{CODE + len(code):05X}'
+    src = SRC + ''.join(f'    .long {t.desc},{N.new_desc(i)}\n' for i, t in enumerate(N.TABLES))
+    code, L = sh2text.assemble(src, N.CODE, dict(
+        ACT=ACT, REQ=REQ, CODE95=CODE95, CODE99=CODE99, NPAIRS=len(N.TABLES), LOOKUP=N.LOOKUP, RPM=A['rpm'], PEDAL=A['pedal_in'],
+        RPM_STOPPED=RPM_STOPPED, PEDAL_MAX=PEDAL_MAX, HOLD_CALLS=HOLD_CALLS, ARM_CALLS=ARM_CALLS, PREV_TASK=N.PREV_TASK,
+        PREV_SUP=N.PREV_SUP, PREV_DATA=N.PREV_DATA, S_ARM=s8(PID_ARM), S_95=s8(PID_95), S_99=s8(PID_99), S_ST=s8(PID_STATUS)))
+    assert L['PAIRS'] % 4 == 0 and N.CODE + len(code) <= N.AREA_END, f'multimap code ends 0x{N.CODE + len(code):05X}'
     return code, L
+
+
+assemble = AD.by_extra('maps', _assemble)
 
 
 # ---------------------------------------------------------------- install / remove
 def installed(rom, A=None):
-    L = assemble(A)[1]
-    return rom[VER] == VERSION and all(u32(rom, a) == L['GATE'] for a in LOOKUP_LITS)
+    A = A or AD.bundled(rom)
+    if not supported(A): return False
+    N, L = where(A), assemble(A)[1]
+    return rom[N.VER] == VERSION and all(u32(rom, a) == L['GATE'] for a in N.LOOKUP_LITS)
 
 
 def _task_cands(A):
@@ -299,23 +296,25 @@ def _task_cands(A):
     return list(A.get('task_literals') or []) + [LS.TC.TBL['NEXT'], LS.RI.TASK_NEXT, 0xFCC70]
 
 
-def read_alt(rom):
-    """the 99 set's values, in TABLES order"""
-    return bytes(rom[DATA0:DATA0 + ALT_SIZE])
+def read_alt(rom, A=None):
+    """the 99 set's values, in the tables' order"""
+    N = where(A or AD.bundled(rom))
+    return bytes(rom[N.DATA0:N.DATA0 + N.ALT_SIZE])
 
 
-def _set_95(rom):
-    return b''.join(bytes(rom[t.data:t.data + 4 * t.cells]) for t in TABLES)
+def _set_95(rom, A=None):
+    return b''.join(bytes(rom[t.data:t.data + 4 * t.cells]) for t in where(A or AD.bundled(rom)).TABLES)
 
 
-def copy_95(rom):
+def copy_95(rom, A=None):
     """overwrite the 99 set with the 95 one"""
-    rom[DATA0:DATA0 + ALT_SIZE] = _set_95(rom)
+    N = where(A or AD.bundled(rom))
+    rom[N.DATA0:N.DATA0 + N.ALT_SIZE] = _set_95(rom, A)
 
 
-def differs(rom):
+def differs(rom, A=None):
     """the 99 set is not just a copy of the 95 one"""
-    return read_alt(rom) != _set_95(rom)
+    return read_alt(rom, A) != _set_95(rom, A)
 
 
 def flash_note(rom):
@@ -326,64 +325,78 @@ def flash_note(rom):
             'flash. Before you drive: check that Fuel map under Live switches matches the fuel in the tank.')
 
 
+ROMDROP_SHORT = 'NOT AVAILABLE: this file has RomDrop in it'
+ROMDROP_NOTE = ("The 95 / 99 octane maps can't go into this file, because it has RomDrop in it.\n\nRomDrop uses the same fuel and "
+                'timing tables. To use the 95 / 99 maps, start from a file without RomDrop.')
+
+
+def blocked(rom, A):
+    """the calibration can take the maps, but this file can't: RomDrop is in it"""
+    return bool(rom) and supported(A) and LS.romdrop_in(rom)
+
+
 def _why_not(rom, A, alt):
     """why multimap can't go in this file, or None"""
-    if not supported(A): return 'LFJ1EE only'
-    if any(b != 0xFF for b in rom[0xFC000:0xFC844]): return 'this is a romdrop file - not supported'
+    if not supported(A): return 'not available for this calibration'
+    N = where(A)
+    if blocked(rom, A): return 'this file has RomDrop in it, which uses the same fuel and timing tables'
     if not LS.installed(rom, A): return 'it needs the live switches in the file'
-    for a in LOOKUP_LITS:
-        if u32(rom, a) != LOOKUP: return f'the table lookup at 0x{a:05X} is already changed (another patch)'
-    for t in TABLES:
+    for a in N.LOOKUP_LITS:
+        if u32(rom, a) != N.LOOKUP: return f'the table lookup at 0x{a:05X} is already changed (another patch)'
+    for t in N.TABLES:
         rows, cols = struct.unpack_from('>2H', rom, t.desc)
         if rows * cols != t.cells or u32(rom, t.desc + 12) != t.data or u32(rom, t.desc + 16) != 0:
             return f'the table descriptor at 0x{t.desc:05X} is not the expected one'
-    for a, e in ((ALT, ALT_END), (AREA, AREA_END)):
+    for a, e in ((N.ALT, N.ALT_END), (N.AREA, N.AREA_END)):
         if any(b != 0xFF for b in rom[a:e]): return f'flash 0x{a:05X}-0x{e - 1:05X} is not empty'
-    if len(alt) != ALT_SIZE: return f'the 99 set has the wrong size ({len(alt)} bytes)'
-    if any(v != v or abs(v) > 1e6 for v in struct.unpack(f'>{ALT_SIZE // 4}f', alt)):
+    if len(alt) != N.ALT_SIZE: return f'the 99 set has the wrong size ({len(alt)} bytes)'
+    if any(v != v or abs(v) > 1e6 for v in struct.unpack(f'>{N.ALT_SIZE // 4}f', alt)):
         return 'a value in the 99 set is not a number'
     return None
 
 
 def install(rom, A, alt=None):
     """alt = the 99 set to put in (read_alt of an earlier file); None: a copy of the 95 set"""
+    if not supported(A): raise ValueError('99 octane map not installed: not available for this calibration')
+    N = where(A)
     if installed(rom, A):
-        if alt is None: alt = read_alt(rom)
+        if alt is None: alt = read_alt(rom, A)
         tmp = bytearray(rom); remove(tmp, A)
     else:
         tmp = bytearray(rom)
     fresh = alt is None
-    if fresh: alt = _set_95(tmp)
+    if fresh: alt = _set_95(tmp, A)
     why = _why_not(tmp, A, alt)
     ptrs = [] if why else LS._task_pointers_any(tmp, A, LS.assemble(A)[1])
     if not why and not ptrs: why = 'the live switches task is not in the pedal-copy chain'
     if why: raise ValueError(f'99 octane map not installed: {why}')
     code, L = assemble(A)
-    for i, t in enumerate(TABLES):
-        tmp[new_desc(i):new_desc(i) + 20] = tmp[t.desc:t.desc + 12] + struct.pack('>I', new_data(i)) + tmp[t.desc + 16:t.desc + 20]
-    tmp[DATA0:DATA0 + ALT_SIZE] = alt
-    tmp[PREV_SUP:PREV_SUP + 8] = tmp[OB.ORIG_SUP:OB.ORIG_SUP + 8]
-    tmp[PREV_TASK:PREV_TASK + 4] = tmp[ptrs[0]:ptrs[0] + 4]
-    tmp[VER] = VERSION
-    tmp[CODE:CODE + len(code)] = code
+    for i, t in enumerate(N.TABLES):
+        tmp[N.new_desc(i):N.new_desc(i) + 20] = tmp[t.desc:t.desc + 12] + struct.pack('>I', N.new_data(i)) + tmp[t.desc + 16:t.desc + 20]
+    tmp[N.DATA0:N.DATA0 + N.ALT_SIZE] = alt
+    tmp[N.PREV_SUP:N.PREV_SUP + 8] = tmp[OB.ORIG_SUP:OB.ORIG_SUP + 8]
+    tmp[N.PREV_TASK:N.PREV_TASK + 4] = tmp[ptrs[0]:ptrs[0] + 4]
+    tmp[N.VER] = VERSION
+    tmp[N.CODE:N.CODE + len(code)] = code
     tmp[OB.ORIG_SUP:OB.ORIG_SUP + 8] = struct.pack('>2I', L['SUP'], L['DATA'])
     for p in ptrs: tmp[p:p + 4] = struct.pack('>I', L['TASK'])
-    for a in LOOKUP_LITS: tmp[a:a + 4] = struct.pack('>I', L['GATE'])
+    for a in N.LOOKUP_LITS: tmp[a:a + 4] = struct.pack('>I', L['GATE'])
     rom[:] = tmp
-    return ['95 / 99 octane maps: 16 fuel and timing tables, switched from the live switches; the 99 set is '
+    return [f'95 / 99 octane maps: {len(N.TABLES)} fuel and timing tables, switched from the live switches; the 99 set is '
             + ('a copy of the 95 set' if fresh else 'kept from this file')]
 
 
 def remove(rom, A=None):
     """put back every pointer and literal; erase both areas (the 99 tune with them). -> True if it was there"""
-    A = A or AD.LFJ1EE
+    A = A or AD.bundled(rom)
     if not installed(rom, A): return False
+    N = where(A)
     L = assemble(A)[1]
-    for a in LOOKUP_LITS: rom[a:a + 4] = struct.pack('>I', LOOKUP)
-    rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[PREV_SUP:PREV_SUP + 8]
+    for a in N.LOOKUP_LITS: rom[a:a + 4] = struct.pack('>I', N.LOOKUP)
+    rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[N.PREV_SUP:N.PREV_SUP + 8]
     for p in _task_cands(A):
-        if u32(rom, p) == L['TASK']: rom[p:p + 4] = rom[PREV_TASK:PREV_TASK + 4]
-    for a, e in ((ALT, ALT_END), (AREA, AREA_END)): rom[a:e] = b'\xFF' * (e - a)
+        if u32(rom, p) == L['TASK']: rom[p:p + 4] = rom[N.PREV_TASK:N.PREV_TASK + 4]
+    for a, e in ((N.ALT, N.ALT_END), (N.AREA, N.AREA_END)): rom[a:e] = b'\xFF' * (e - a)
     return True
 
 
@@ -527,10 +540,10 @@ class EmuEcu:
     BUF, SP, RET = 0xFFFFE100, 0xFFFFE000, 0xDEAD0
 
     def __init__(self, rom, A):
-        self.rom, self.A, self.X = bytearray(rom), A, _cpu()
+        self.rom, self.A, self.X, self.N = bytearray(rom), A, _cpu(), where(A)
         self.ram = bytearray(0x10000); self.L = assemble(A)[1]
         self.sup, self.data = struct.unpack_from('>2I', self.rom, OB.ORIG_SUP)
-        self.task_end = u32(self.rom, LS.PREV_TASK)              # rev-match: not run here
+        self.task_end = u32(self.rom, LS.where(A).PREV_TASK)              # rev-match: not run here
         self.auto_task = True                                    # one task call after each request, as on the car
         self.set(rpm=0.0, pedal=0.0)
 
@@ -567,7 +580,7 @@ class EmuEcu:
     def active(self): return 99 if self.ram_u32(ACT) == CODE99 else 95
 
     def claims(self, pid):
-        c = self._run(self.L['SUP'], r={4: 1, 5: pid}, stop=lambda pc: pc == u32(self.rom, PREV_SUP))
+        c = self._run(self.L['SUP'], r={4: 1, 5: pid}, stop=lambda pc: pc == u32(self.rom, self.N.PREV_SUP))
         return not c.stopped and c.r[0] == 0
 
     def request(self, payload, timeout_ms=500):
@@ -586,7 +599,7 @@ class EmuEcu:
 
     def lookup(self, desc, y, x, gate=True):
         """the factory lookup as its callers run it: fr4 = row input (rpm), fr5 = column input (load / throttle)"""
-        return self._run(self.L['GATE'] if gate else LOOKUP, r={4: desc}, f={4: y, 5: x}).fr[0]
+        return self._run(self.L['GATE'] if gate else self.N.LOOKUP, r={4: desc}, f={4: y, 5: x}).fr[0]
 
 
 def selftest(rom, A):
@@ -595,32 +608,32 @@ def selftest(rom, A):
     def check(ok, what):
         if not ok: fails.append('FAIL  ' + what)
     try:
-        rom = bytes(rom); L = assemble(A)[1]
+        rom = bytes(rom); N, L = where(A), assemble(A)[1]
         check(installed(rom, A) and struct.unpack_from('>2I', rom, OB.ORIG_SUP) == (L['SUP'], L['DATA'])
               and any(u32(rom, p) == L['TASK'] for p in _task_cands(A)), 'hooks in place')
         if fails: return 'SOME FAILED', fails
-        check(all(rom[new_desc(i):new_desc(i) + 20] == rom[t.desc:t.desc + 12] + struct.pack('>I', new_data(i)) + bytes(4)
-                  for i, t in enumerate(TABLES)), 'the 99 descriptors use the 95 axes')
+        check(all(rom[N.new_desc(i):N.new_desc(i) + 20] == rom[t.desc:t.desc + 12] + struct.pack('>I', N.new_data(i)) + bytes(4)
+                  for i, t in enumerate(N.TABLES)), 'the 99 descriptors use the 95 axes')
         e = EmuEcu(rom, A); e.task()
         check(e.active() == 95 and e.request(b'\x01\xCF') == b'\x41\xCF\x14', 'empty memory: 95, memory lost shown')
         e.request(bytes([1, PID_ARM, PID_99])); e.task()
         check(e.active() == 99, 'engine off: 99 at once')
         e.power_cycle(); check(e.active() == 99, '99 kept through a key cycle'); e.task()
         check(e.request(b'\x01\xCF') == b'\x41\xCF\x13', 'status: 99 in use')
-        for i, t in enumerate(TABLES):
+        for i, t in enumerate(N.TABLES):
             rows, cols = struct.unpack_from('>2H', rom, t.desc)
             r_, c_ = rows // 2, cols // 2
             y, x = (struct.unpack_from('>f', rom, u32(rom, t.desc + o) + 4 * k)[0] for o, k in ((4, r_), (8, c_)))
             at = lambda base: struct.unpack_from('>f', rom, base + 4 * (c_ * rows + r_))[0]
             e.ram_u32(ACT, CODE99); v99 = e.lookup(t.desc, y, x)
             e.ram_u32(ACT, CODE95); v95 = e.lookup(t.desc, y, x)
-            check(abs(v99 - at(new_data(i))) < 1e-3 and abs(v95 - at(t.data)) < 1e-3,
-                  f'{t.name}: 99 {v99:g} (file {at(new_data(i)):g}), 95 {v95:g} (file {at(t.data):g})')
+            check(abs(v99 - at(N.new_data(i))) < 1e-3 and abs(v95 - at(t.data)) < 1e-3,
+                  f'{t.name}: 99 {v99:g} (file {at(N.new_data(i)):g}), 95 {v95:g} (file {at(t.data):g})')
         e.ram_u32(ACT, CODE99); e.set(rpm=3000.0, pedal=50.0); e.request(bytes([1, PID_ARM, PID_95])); e.task(100)
         check(e.active() == 99, 'pedal down: the change waits')
         e.set(pedal=0.0); e.task(HOLD_CALLS); check(e.active() == 95, 'pedal up for 0.2 s: changed')
         c = bytearray(rom); remove(c, A)
-        check(LS.installed(c, A) and all(u32(c, a) == LOOKUP for a in LOOKUP_LITS)
+        check(LS.installed(c, A) and all(u32(c, a) == N.LOOKUP for a in N.LOOKUP_LITS)
               and not any(u32(c, p) == L['TASK'] for p in _task_cands(A)), 'removal puts every hook back')
     except Exception as ex:
         fails.append(f'FAIL  self-test raised {type(ex).__name__}: {ex}')
@@ -700,26 +713,19 @@ def _attach_log(core):
 _CORE_ST = None
 
 
-def _tables_xml():
+def _tables_xml(A):
     """the 99 set for Edit tables and NC Flash: same axes, scalings and layout as the 95 tables"""
     from xml.sax.saxutils import quoteattr as q
     axes = {'spark': 'LOAD_6F44', 'limit': 'LOAD_6F44', 'fuel': 'LOAD_7004'}
-    out = []
-    for i, t in enumerate(TABLES):
-        rows, cols, y, x = AXES[i]
+    out, N = [], where(A)
+    for i, t in enumerate(N.TABLES):
+        rows, cols, y, x = t.rows, t.cols, t.axis_y, t.axis_x
         xn = 'TP_6CF8' if 'Above WOT' in t.name else axes[t.group]
-        out.append(f'<table level="4" type="3D" category={q(CATEGORY)} swapxy="true" name={q(t.name)} address="{new_data(i):x}" '
+        out.append(f'<table level="4" type="3D" category={q(CATEGORY)} swapxy="true" name={q(t.name)} address="{N.new_data(i):x}" '
                    f'elements="{t.cells}" scaling="{t.scaling}">\n'
                    f'  <table name="{xn}" address="{x:x}" elements="{cols}" scaling="{x}" type="X Axis"/>\n'
                    f'  <table name="RPM_6DD8" address="{y:x}" elements="{rows}" scaling="{y}" type="Y Axis"/>\n</table>\n')
     return ''.join(out)
-
-
-# rows, columns, row axis (rpm), column axis: from the factory descriptors, in TABLES order
-AXES = ((8, 15, 0xCE534, 0xCE554), (14, 15, 0xCE770, 0xCE7A8), (8, 15, 0xCEB2C, 0xCEB4C), (14, 15, 0xCED68, 0xCEDA0),
-        (8, 15, 0xCF124, 0xCF144), (14, 15, 0xCF360, 0xCF398), (8, 15, 0xCF71C, 0xCF73C), (14, 15, 0xCF958, 0xCF990),
-        (14, 15, 0xD0420, 0xD0458), (14, 15, 0xD07DC, 0xD0814), (8, 15, 0xD0B98, 0xD0BB8), (13, 15, 0xD0DD4, 0xD0E08),
-        (13, 8, 0xCD0E8, 0xCD11C), (13, 8, 0xCD2DC, 0xCD310), (14, 13, 0xCD4D0, 0xCD508), (14, 13, 0xCD814, 0xCD84C))
 
 
 def attach_core():
@@ -736,7 +742,7 @@ def attach_core():
         r = bytearray(rom); remove(r, A); return r
 
     def patch(rom, A, *a, **kw):
-        had = installed(rom, A); alt = read_alt(rom) if had else None
+        had = installed(rom, A); alt = read_alt(rom, A) if had else None
         remove(rom, A)
         notes = _patch(rom, A, *a, **kw)
         if st['want'] or (st['want'] is None and had):
@@ -765,7 +771,7 @@ def attach_core():
         out = os.path.join(core.DATA, 'defs'); os.makedirs(out, exist_ok=True)
         f = os.path.join(out, f"{A['cal'].lower()}_custom_tables_multimap.xml")
         with open(p, encoding='utf-8-sig') as s: base = s.read().rstrip()
-        with open(f, 'w', encoding='utf-8') as o: o.write(base + '\n\n<!-- 99 octane map -->\n' + _tables_xml())
+        with open(f, 'w', encoding='utf-8') as o: o.write(base + '\n\n<!-- 99 octane map -->\n' + _tables_xml(A))
         return f
 
     core.patch, core.state, core.emulate, core.defs_source = patch, state, emulate, defs_source
@@ -821,28 +827,36 @@ class MapCard:
 def attach(app):
     import tkinter as tk
     from tkinter import ttk, messagebox
+    import theme as T
     st = attach_core()
     if getattr(app, 'live', None) is not None: app.live.mm = MapCard(app.live)
     if not hasattr(app, 'make_section') or 'livesw' not in app.sections: return
     # ---- Patch tab
     app.mm_on = tk.BooleanVar(value=False)
-    fr = app.make_section('multimap', '95 / 99 octane maps - needs the live switches', app.mm_on, check_text='On',
-                          parent=app.sections['livesw'].sub).content
+    title = '95 / 99 octane maps - needs the live switches'
+    sec = app.make_section('multimap', title, app.mm_on, check_text='On', parent=app.sections['livesw'].sub); fr = sec.content
     ttk.Label(fr, text='Keeps two sets of the fuel and timing tables in the file. The normal tables are the 95 map; the 99 map '
                        'starts as a copy and is under "99 octane map" in 3. Edit tables. Choose the map on the Live switches '
                        'tab; the ECU remembers it until you change it. Use the 99 map only with 99 octane in the '
                        'tank.', style='Hint.TLabel', wraplength=740).pack(anchor='w', padx=4, pady=(2, 4))
     _set_defaults, _save = app.set_defaults, app.save_patched
+    no = lambda: bool(app.A) and blocked(app.rom, app.A)
 
     def set_defaults(stt=None):
         _set_defaults(stt)
         app.mm_on.set(bool((stt or {}).get('multimap')))
+        sec.chk.config(state='disabled' if no() else 'normal')
+        sec.title.config(text='95 / 99 octane maps - ' + ROMDROP_SHORT if no() else title, foreground=T.ERR if no() else '')
+
+    def say_no(_=None):                                             # a click on the greyed-out box
+        if no(): messagebox.showwarning('NC Patcher', ROMDROP_NOTE)
+    sec.chk.bind('<Button-1>', say_no, add='+')
 
     def save_patched():
         on = app.mm_on.get()
-        if not on and app.rom and app.A and supported(app.A) and installed(app.rom, app.A) and differs(app.rom):
+        if not on and app.rom and app.A and supported(app.A) and installed(app.rom, app.A) and differs(app.rom, app.A):
             if not messagebox.askyesno('NC Patcher', 'Remove the 99 octane map? Its tune is deleted from the saved file.'): return
-        st['want'] = bool(on)
+        st['want'] = bool(on) and not no()
         try:
             _save()
         finally:
@@ -864,7 +878,7 @@ def attach(app):
     def copy():
         if not has() or ed.D is None: return
         if not messagebox.askyesno('NC Patcher', 'Replace the whole 99 octane map with the 95 map?'): return
-        copy_95(app.rom)
+        copy_95(app.rom, app.A)
         for t in ed.D.tables:
             if t.category == CATEGORY: ed.mark_edited(t)
         ed.draw()

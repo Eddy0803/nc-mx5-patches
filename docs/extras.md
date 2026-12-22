@@ -1,34 +1,35 @@
 # Extra features
 
-These build on the main patches. Tick them in tab 2, inside the patch they belong to. There are two kinds:
-- **44 calibrations (LFJ1EE and 43 others):** per-firing dwell cut, shift controller, drive control, launch pops, brap and smart flat shift, heat guard, exhaust flames. The table in [calibrations.md](calibrations.md#manual-calibrations) shows which. NC Patcher doesn't show them for the others.
-- **LFJ1EE only:** everything marked so below.
+These build on the main patches. Tick them in tab 2, inside the patch they belong to. NC Patcher only shows the ones your calibration can take, and [calibrations.md](calibrations.md#manual-calibrations) shows which it gets:
+- **44 calibrations (LFJ1EE and 43 others):** per-firing dwell cut, shift controller, drive control, launch pops, brap and smart flat shift, heat guard, exhaust flames, live switches, 95 / 99 octane maps, ghost cam.
+- **76 calibrations (those and 32 others):** engine care, radiator fan override, live tuning.
+- **LFJ1EE only:** the ones marked so below.
 
 > Every file is run through emulator tests before NC Patcher saves it, but that isn't the same as driving. Test one feature at a time, somewhere safe, with a datalog running.
 
 | Feature | Needs |
 |---|---|
 | [Per-firing dwell cut](#per-firing-dwell-cut) | ignition cut |
-| [Live switches](#live-switches) | ignition cut, rev-match, OBD live data (LFJ1EE only) |
+| [Live switches](#live-switches) | ignition cut, rev-match, OBD live data |
 | [Shift controller](#shift-controller) | nothing: it goes in with rev-match, which it runs on |
 | [Drive control](#drive-control) | the shift controller |
 | [Launch pops](#launch-pops) | per-firing dwell cut, OBD live data |
 | [Brap and smart flat shift](#brap-and-smart-flat-shift) | per-firing dwell cut, rev-match for smart flat shift |
 | [Heat guard](#heat-guard) | rev-match |
-| [95 / 99 octane maps](#95--99-octane-maps) | live switches (LFJ1EE only) |
+| [95 / 99 octane maps](#95--99-octane-maps) | live switches |
 | [Exhaust flames](#exhaust-flames) | a car with **no catalytic converter**; rev-match and the shift controller for standing flames; per-firing dwell cut for long orange; OBD live data for the Live card |
-| [Torque reserve and fast spark](#torque-reserve-and-fast-spark) | the shift controller (LFJ1EE only) |
-| [Engine care](#engine-care) | nothing (OBD live data for its log values; LFJ1EE only) |
+| [Torque reserve and fast spark](#torque-reserve-and-fast-spark) | the ignition cut and the shift controller (LFJ1EE only) |
+| [Engine care](#engine-care) | nothing (OBD live data for its log values) |
 | [Fuel cutoff switch](#fuel-cutoff-switch) | OBD live data; per-firing dwell cut to cut the spark too (LFJ1EE only) |
-| [Ghost cam](#ghost-cam) | OBD live data (LFJ1EE only) |
-| [Radiator fan override](#radiator-fan-override) | OBD live data (LFJ1EE only) |
-| [Live tuning](#live-tuning) | a tuning file on its own, with no other patch (LFJ1EE only, Windows program) |
+| [Ghost cam](#ghost-cam) | OBD live data |
+| [Radiator fan override](#radiator-fan-override) | OBD live data |
+| [Live tuning](#live-tuning) | a tuning file on its own, with no other patch (Windows program) |
 | [Injector learning](#injector-learning) | OBD live data (LFJ1EE only) |
 | [ECU torque in the datalog](#ecu-torque-in-the-datalog) | OBD live data (LFJ1EE only) |
 | [TC launch profile](#tc-launch-profile) | traction control (LFJ1EE only) |
 | [Torque-demand pedal](#torque-demand-pedal) | LFJ1EE only. A prototype, off by default |
 
-They use flash that romdrop also uses, so **romdrop files are not supported** here. If something you ticked can't go into your file, NC Patcher says so before saving.
+**romdrop files:** most of these go in. The 95 / 99 octane maps, ghost cam and live tuning don't: see [romdrop.md](romdrop.md). If something you ticked can't go into your file, NC Patcher says so.
 
 ## Per-firing dwell cut
 Choose **Per-firing dwell** under **Cut method** in the ignition cut's section. The plain *Dwell* method shortens the coil charge time for all cylinders together. This one decides again for every firing, so single sparks can be dropped. Brap and launch pops need it.
@@ -89,6 +90,8 @@ It is on by default. The numbers are estimates. It does **not** measure the cata
 ## 95 / 99 octane maps
 Keeps two sets of the 16 fuel and timing tables in one file. The normal tables are the 95 map. The second set starts as a copy and is under **99 octane map** in tab 3. Choose the map on the Live switches tab. The ECU remembers it until you change it, so **check that it matches the fuel in the tank**, above all after a flash. Use the 99 map only with 99 octane fuel.
 
+**Not for a romdrop file:** romdrop uses the same fuel and timing tables. With one open, the option is greyed out and says so in red.
+
 ## Exhaust flames
 **Only for a car with no catalytic converter at all (full decat).** NC Patcher won't put it in a file until you tick **This car has no catalyst (full decat)**. Raw fuel burning in the exhaust would overheat and destroy a catalyst. Nothing extra is fitted: the engine lights the flames itself with very late sparks.
 
@@ -127,7 +130,7 @@ Log the shift controller PIDs (71-75) with 78 (spark held back) and 79 (reserve 
 ## Engine care
 Three things a modern ECU does that this one doesn't. Each has its own tick box.
 - **Knock control at high revs:** the factory only pulls timing for knock up to 5250 rpm; above that the step is zero. This raises the limit (7000 rpm to start with) and limits the retard from 5500 rpm up to 5° (the factory table says 8°), because valve noise can pass for knock at high revs. The switch to the High Det maps and the fixed retard for a broken knock sensor stay as the factory has them. Log **Knock retard deg**: if it shows retard at the same revs on every pull with good fuel and safe timing, it is noise, so lower the rpm limit.
-- **Full-throttle fuel trim:** at full throttle the factory doesn't use the lambda sensor. This corrects the fuel to the ECU's own target (+10 % / -5 % at most) and remembers the trim at six engine speeds between 2000 and 7000 rpm. It learns after about a second at full throttle, and not with the clutch down, during a fuel cut, while sparks are being skipped, with a cold or faulty sensor, or when the target is richer than the sensor can read (11.4:1). Saving the patches after changing the injector, MAF or fuel tables starts the trims at zero again. A trim that sits at a limit means the MAF or injector data needs fixing.
+- **Full-throttle fuel trim:** at full throttle the factory doesn't use the lambda sensor. This corrects the fuel to the ECU's own target (+10 % / -5 % at most) and remembers the trim at six engine speeds between 2000 and 7000 rpm. It learns after about a second at full throttle, and not with the clutch down, during a fuel cut, while sparks are being skipped, with a cold or faulty sensor, or when the target is richer than the sensor can read (11.4:1). Saving the patches after changing the injector, MAF or fuel tables starts the trims at zero again. On LFGKEC, LFGMEC, LFGNEC, LFLME0, LFLMEA, LFLMEC, LFLMED, LFLNEC, LFLPE0, LFLPEA, LFLPEB, LFLPEC, LFLPED and LFLREA the memory that survives key-off is full, so there it learns from zero at every start. A trim that sits at a limit means the MAF or injector data needs fixing.
 - **Smart alternator:** above 70 % pedal the charging voltage is lowered by 1.5 V (never under 13 V) for 15 s at most, then it charges normally for 30 s.
 
 Log values: 63 (**Full-throttle fuel trim %**) and 64 (**ECU lambda aim**, the ECU's real target; the standard "Commanded lambda" stays at 1.00 at full throttle).
@@ -168,16 +171,18 @@ For the first seconds after a launch-control launch, the slip traction control a
 ## Torque-demand pedal
 **A prototype, off by default.** The pedal asks for torque (a Nm table against pedal and rpm) instead of a throttle angle. It uses the factory torque model and torque limit, so DSC and traction control still work underneath. Log E9 and EA to check the units of the factory torque limit before using it.
 
-## Not only for LFJ1EE
+## Also in NC Patcher
 - **Remove the patches I untick** (tab 2, next to Save): unticking a patch takes it out of the file. Switch the box off to leave unticked patches as they are. With **nothing ticked**, saving always takes every patch out (even with the box off): you get the factory code back, with romdrop and your table edits kept.
 - **Virtual dyno** (tab 4): works out torque and power from a full-throttle pull in one gear. The shape is good. The level depends on the weight, drag and losses you type in.
-- **More adapters:** OBDX Pro over WiFi or Bluetooth, and ELM327-compatible adapters on a COM port. ELM327 adapters are slower.
+- **More adapters:** OBDX Pro over WiFi or Bluetooth, and ELM327-compatible adapters over USB or Bluetooth. They read, flash and log too, but more slowly.
 
 ## Addresses
+These are LFJ1EE's. The other calibrations use the same places, except where their factory software is in the way: `patches/<cal>/addresses.json` has those (`extras`).
+
 | Feature | Flash | RAM | OBD PIDs (mode $01) |
 |---|---|---|---|
 | Per-firing dwell cut | `FB400`–`FB47F` (`E3C00`–`E3C7F` on calibrations with factory data at `FB400`) | `FFFFACF2` | |
-| Live switches | `FB480`–`FBBFF` | `FFFF3C00`–`3C31` | `81`–`9B`, `A1`–`B5`, `C1`–`CC`, `DE` |
+| Live switches | `FB480`–`FBBFF` (`F3000`–`F377F` in a romdrop file) | `FFFF3C00`–`3C31` | `81`–`9B`, `A1`–`B5`, `C1`–`CC`, `DE` |
 | 95 / 99 maps | `FBC00`–`FBFFF`, `E8000`–`EAFFF` | `FFFF3C40`–`3C4B` | `CD` `CF` `D8` `D9` |
 | Launch pops | `E7800`–`E7FFF` | `FFFF3C50`–`3C6F` | `9C`–`9F` `B6` `BF` `EE`–`F0` |
 | Shift controller | `E6A00`–`E77FF`, `E3800`–`E3BFF` (flat-foot upshift), `E3C80`–`E3FFF` (idle creep) | `FFFF3C70`–`3CCF`, `FFFF3DF8`–`3DFB` | `71`–`75` |

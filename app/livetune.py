@@ -1,6 +1,6 @@
-"""Live tuning (LFJ1EE only). Standalone: a tuning file with no other patches.
+"""Live tuning. Standalone: a tuning file with no other patches.
 
-Three tables are tuned while the car runs, through RAM copies the ECU uses instead of flash:
+Three tables are tuned while the car runs (LFJ1EE addresses here, the others' in scripts/addrs.py), through RAM copies the ECU uses instead of flash:
   VCT Target                                     data 0xBADC4, descriptor 0x92DC0 (13 x 15)
   Spark Target | High Fuel Demand, Low-Det       data 0xCF3D4, descriptor 0x9408C (14 x 15)
   Fuel Target OL | APP Above WOT Threshold, Low Det   data 0xCD330, descriptor 0x93F1C (13 x 8), stored 100/lambda - 100
@@ -14,8 +14,9 @@ How:
   - SUP / DATA (the mode $01 handler's literals, as build_obdpid): private PIDs write / read / revert cells, with the
     limits checked here in the ECU. Values reset to the flashed tables at every power-up.
 """
-import struct, zlib
+import re, struct, zlib
 from collections import namedtuple
+from types import SimpleNamespace
 
 import core as _core
 
@@ -27,39 +28,23 @@ AD = _load('scripts/addrs.py', 'addrs')
 OB = _load('scripts/build_obdpid.py', 'build_obdpid')
 
 Table = namedtuple('Table', 'name data desc lit rows cols ram fmt site')
-LOOKUP = 0x20DC                               # the factory 3D float lookup (r4 = descriptor, fr4 / fr5 = inputs)
-TABLES = {
-    'vct':   Table('VCT Target', 0xBADC4, 0x92DC0, 0x59E58, 13, 15, 0xFFFF1800, 'deg', 0x59E60),
-    'spark': Table('Spark Target | High Fuel Demand, Low-Det', 0xCF3D4, 0x9408C, 0x4E3D4, 14, 15, 0xFFFF1B0C, 'deg', 0x4E3B8),
-    'fuel':  Table('Fuel Target OL | APP Above WOT Threshold, Low Det', 0xCD330, 0x93F1C, 0x48EF8, 13, 8, 0xFFFF1E54,
-                   'lambda', 0x48EB4),
-}
+NAMES = {'vct': 'VCT Target', 'spark': 'Spark Target | High Fuel Demand, Low-Det',
+         'fuel': 'Fuel Target OL | APP Above WOT Threshold, Low Det'}
+FMT = {'vct': 'deg', 'spark': 'deg', 'fuel': 'lambda'}
 ORDER = ('vct', 'spark', 'fuel')              # table ids 0, 1, 2 on the wire
-RAM0, RAM1 = 0xFFFF1800, 0xFFFF2000
+RAM1 = 0xFFFF2000
 STATE = 0xFFFFAC40                            # +0 u16 flag 'LT' (cleared by the factory at power-up), more in Task 2
-AREA, AREA_END = 0xFB400, 0xFC000             # flash: free in stock LFJ1EE
 
 
-def lookup_sites(rom):
-    """{table: address of the literal holding the 3D-lookup routine its call site jumps through}"""
-    return {k: t.site for k, t in TABLES.items() if struct.unpack_from('>I', rom, t.site)[0] == LOOKUP}
+def supported(A):
+    return AD.extra(A, 'tune') is not None
+
 
 FLAG = 0x4C54                                 # 'LT' at STATE once the RAM copies are made (after each power-up)
 VERSION = 1
-# flash layout (AREA)
-PREV_TASK, ORIG_SUP, ORIG_DATA = AREA, AREA + 4, AREA + 8           # what the hooked literals held
-FILEID, VER = AREA + 0x0C, AREA + 0x0D
-LIM = AREA + 0x10                             # 7 x f32: spark min, max, over-flash; VCT min, max; lambda min, max
 LIM_KEYS = ('SPK_MIN', 'SPK_MAX', 'SPK_OVER', 'VCT_MIN', 'VCT_MAX', 'LAM_MIN', 'LAM_MAX')
 LIM_DEFAULTS = {'SPK_MIN': -10.0, 'SPK_MAX': 50.0, 'SPK_OVER': 8.0, 'VCT_MIN': 0.0, 'VCT_MAX': 25.0,
                 'LAM_MIN': 0.72, 'LAM_MAX': 0.95}
-NEWDESC = AREA + 0x30                         # 3 x 20-byte descriptors (data -> RAM)
-DLIST = AREA + 0x70                           # 3 x (original descriptor, new descriptor, inputs RAM)
-TLIST = AREA + 0x98                           # 3 x (flash data, RAM copy, words) + 0
-TINFO = AREA + 0xC0                           # 3 x (RAM copy, flash data, cells, kind 0 spark / 1 VCT / 2 lambda)
-CSCALE = AREA + 0xF0                          # 3 x f32: live-cell column input scale (load x1000, TP x100)
-CONST = AREA + 0x100                          # f32 100, 10000, 0.5
-CODE = AREA + 0x110
 ARM_CALLS = 90                                # ~0.5 s at the pedal-copy task rate: a half-sent command is then dropped
 PID_START, PID_CONT, PID_STATUS, PID_LIVE0 = 0xDF, 0xCE, 0xDD, 0xDA
 NIBPID = [0xD0 + i for i in range(8)] + [0xB7 + i for i in range(8)]   # nibbles 0-15: PIDs no logger, dashboard or patch uses
@@ -68,12 +53,35 @@ RES = {0: 'ok', 1: 'outside the limits', 2: 'not a finite number', 3: 'bad table
        4: 'the ECU has not copied the tables yet', 5: 'checksum wrong (the command was garbled)'}
 LIM_BOUNDS = {'SPK_MIN': (-20.0, 20.0), 'SPK_MAX': (0.0, 55.0), 'SPK_OVER': (0.0, 10.0), 'VCT_MIN': (0.0, 30.0),
               'VCT_MAX': (0.0, 30.0), 'LAM_MIN': (0.6, 1.0), 'LAM_MAX': (0.6, 1.05)}
-FIRE_PTR, FIRE_STOCK = 0x19E44, 0x9E4E        # the per-firing schedule pointer (the TCNR / dwell-chain test adapters use it)
 KIND = {'spark': 0, 'vct': 1, 'fuel': 2}
 COLSCALE = {'vct': 1000.0, 'spark': 1000.0, 'fuel': 100.0}
 EPOCH = 0xFFFF1FF4                            # u8, after the tables: NOT cleared at power-up, so it changes each start
 SIG = STATE + 0x10                            # u32 'LT' + file id + version: set when the RAM copies are made for THIS file
 INPUTS = STATE + 0x18                         # 3 x (f32 fr4, f32 fr5): the last lookup inputs per table
+
+
+def _where(A):
+    x = AD.extra(A, 'tune'); a, ram = x['area'], x['ram']
+    N = SimpleNamespace(LOOKUP=x['lookup'], RAM0=ram, AREA=a, AREA_END=a + 0xC00, TABLES={})
+    for k in ORDER:
+        data, desc, lit, rows, cols, site = x[k]
+        N.TABLES[k] = Table(NAMES[k], data, desc, lit, rows, cols, ram, FMT[k], site); ram += 4 * rows * cols
+    assert ram <= EPOCH
+    N.PREV_TASK, N.ORIG_SUP, N.ORIG_DATA = a, a + 4, a + 8      # what the hooked literals held
+    N.FILEID, N.VER = a + 0x0C, a + 0x0D
+    N.LIM = a + 0x10                    # 7 x f32: spark min, max, over-flash; VCT min, max; lambda min, max
+    N.PREV_TASK2 = a + 0x2C             # two-path throttle software: the second task list's pedal routine
+    N.NEWDESC = a + 0x30                # 3 x 20-byte descriptors (data -> RAM)
+    N.DLIST = a + 0x70                  # 3 x (original descriptor, new descriptor, inputs RAM)
+    N.TLIST = a + 0x98                  # 3 x (flash data, RAM copy, words) + 0
+    N.TINFO = a + 0xC0                  # 3 x (RAM copy, flash data, cells, kind 0 spark / 1 VCT / 2 lambda)
+    N.CSCALE = a + 0xF0                 # 3 x f32: live-cell column input scale (load x1000, TP x100)
+    N.CONST = a + 0x100                 # f32 100, 10000, 0.5
+    N.CODE = a + 0x110
+    return N
+
+
+where = AD.by_extra('tune', _where)     # this calibration's addresses (scripts/addrs.py)
 
 f32 = lambda r, a: struct.unpack_from('>f', r, a)[0]
 u32 = lambda r, a: struct.unpack_from('>I', r, a)[0]
@@ -704,9 +712,15 @@ CP1:
 '''
 
 
-def _syms(sigv=0):
-    return dict(STATE=STATE, FLAG=FLAG, SIGV=sigv, EPOCH=EPOCH, ARMC=ARM_CALLS, ORIG_SUP=ORIG_SUP, ORIG_DATA=ORIG_DATA, FILEID=FILEID,
-                INPUTS=INPUTS, CSCALE=CSCALE, CONST=CONST, LIM=LIM, TINFO=TINFO, TLIST=TLIST, DLIST=DLIST, PREV_TASK=PREV_TASK, LOOKUP=LOOKUP)
+def _syms(N, sigv=0):
+    return dict({k: getattr(N, k) for k in ('ORIG_SUP', 'ORIG_DATA', 'FILEID', 'CSCALE', 'CONST', 'LIM', 'TINFO', 'TLIST', 'DLIST', 'PREV_TASK', 'PREV_TASK2', 'LOOKUP')},
+                STATE=STATE, FLAG=FLAG, SIGV=sigv, EPOCH=EPOCH, ARMC=ARM_CALLS, INPUTS=INPUTS)
+
+
+def _task2():
+    """TASK again for the second task list of two-path throttle software: it goes on to that list's own pedal routine"""
+    t = SRC[SRC.index('TASK:'):SRC.index('WRAP:')].replace('PREV_TASK', 'PREV_TASK2')
+    return re.sub(r'\b(TASK|TL|TC|TDONE|TARM|TNEXT)\b', r'\1_2', t) + '    .pool\n'
 
 
 FAR = ('DRES', 'DLIM', 'DNAN', 'DBAD', 'DEXEC', 'DREAD', 'DWRITE', 'DNIBL', 'DSTART', 'DSTAT', 'DLIVE', 'DORIG', 'DWLAM', 'DWVCT', 'DWSTORE')   # always taken long
@@ -729,38 +743,47 @@ def sig_value(fid):
     return 0x4C540000 | (fid & 0xFF) << 8 | VERSION
 
 
-def assemble(A=None, fid=0):
+def assemble(A, fid=0):
     import sh2text
-    code, labels = sh2text.assemble(_far(SRC), CODE, _syms(sig_value(fid)))
-    assert CODE + len(code) <= AREA_END, hex(CODE + len(code))
+    N = where(A)
+    code, labels = sh2text.assemble(_far(SRC + (_task2() if A.get('pedal_copy2') else '')), N.CODE, _syms(N, sig_value(fid)))
+    assert N.CODE + len(code) <= N.AREA_END, hex(N.CODE + len(code))
     return code, labels
+
+
+def _tasks(A):
+    """[(literals, the factory's pedal routine there, our entry, where that routine's address is kept)]"""
+    N = where(A)
+    t = [(A.get('task_literals') or [], A['pedal_copy'], 'TASK', N.PREV_TASK)]
+    return t + ([(A['task_literals2'], A['pedal_copy2'], 'TASK_2', N.PREV_TASK2)] if A.get('pedal_copy2') else [])
 
 
 def _sites(rom, A):
     """the literals we take over -> what the factory has there"""
-    s = {t.site: LOOKUP for t in TABLES.values()}
-    for lit in A.get('task_literals') or []: s[lit] = A['pedal_copy']
+    s = {t.site: where(A).LOOKUP for t in where(A).TABLES.values()}
+    for lits, was, _, _ in _tasks(A):
+        for lit in lits: s[lit] = was
     return s
 
 
 def installed(rom, A=None):
-    A = A or AD.LFJ1EE
-    return u32(rom, TABLES['vct'].site) == assemble(A)[1]['WRAP']
+    A = A or AD.bundled(rom)
+    return supported(A) and u32(rom, where(A).TABLES['vct'].site) == assemble(A)[1]['WRAP']
 
 
 def _other_patches(rom, A):
     """why this isn't a clean file for live tuning, or None"""
     LY = _load('scripts/layout.py', 'layout')
-    st = _core.state(bytes(rom), A)
+    N, st = where(A), _core.state(bytes(rom), A)
     on = [k for k in ('igncut', 'revmatch', 'overrun', 'tc', 'rotidle', 'obdpid') if st.get(k)]
     if on: return 'it has ' + ', '.join(on)
-    areas = list(LY.FLASH.values()) + [(0xFB000, 0xFB400), (0xFCB00, 0xFD800), (0xFDE00, 0xFE000)]
+    areas = list(LY.FLASH.values()) + [(0xFCB00, 0xFD800), (0xFDE00, 0xFE000)] + ([(0xFB000, 0xFB400)] if N.AREA == 0xFB400 else [])
     used = [f'0x{a:05X}' for a, e in areas if any(b != 0xFF for b in rom[a:e])]
     if used: return 'patch flash is in use at ' + ', '.join(used)
     for lit, want in _sites(rom, A).items():
         if u32(rom, lit) != want: return f'0x{lit:05X} is already changed by another patch'
-    if any(b != 0xFF for b in rom[AREA:AREA_END]): return 'flash 0xFB400-0xFBFFF is in use (a test adapter or another patch)'
-    if u32(rom, FIRE_PTR) != FIRE_STOCK: return f'the per-firing pointer 0x{FIRE_PTR:05X} is taken (a cut test adapter)'
+    if any(b != 0xFF for b in rom[N.AREA:N.AREA_END]): return f'flash 0x{N.AREA:05X}-0x{N.AREA_END - 1:05X} is in use (a test adapter or another patch)'
+    if A.get('sched_lit') and u32(rom, A['sched_lit']) != A['sched']: return f'the per-firing pointer 0x{A["sched_lit"]:05X} is taken (a cut test adapter)'
     return None
 
 
@@ -774,75 +797,79 @@ def check_limits(lim):
         if not float(lim[a]) < float(lim[b]): raise ValueError(f'live tuning: {LIM_NAMES[a]} must be below {LIM_NAMES[b]}')
 
 
-def file_id(rom):
+def file_id(rom, A):
     """one byte that changes with the file (everything outside our area): the app checks the car runs this file"""
-    return (zlib.crc32(bytes(rom[:AREA]) + bytes(rom[AREA_END:])) & 0xFF) or 1
+    N = where(A)
+    return (zlib.crc32(bytes(rom[:N.AREA]) + bytes(rom[N.AREA_END:])) & 0xFF) or 1
 
 
-def read_limits(rom):
-    v = {k: f32(rom, LIM + 4 * i) for i, k in enumerate(LIM_KEYS)}
+def read_limits(rom, A=None):
+    N = where(A or AD.bundled(rom))
+    v = {k: f32(rom, N.LIM + 4 * i) for i, k in enumerate(LIM_KEYS)}
     return {k: (x if x == x else LIM_DEFAULTS[k]) for k, x in v.items()}
 
 
 def install(rom, A=None, limits=None):
-    A = A or AD.LFJ1EE
-    if A.get('cal') != 'LFJ1EE': raise ValueError('live tuning is for LFJ1EE only')
+    A = A or AD.bundled(rom)
+    if not supported(A): raise ValueError('live tuning is not available for this calibration')
+    N = where(A)
     if any(b != 0xFF for b in rom[0xFC000:0xFC844]): raise ValueError('live tuning: this is a romdrop file - not supported')
     lim = dict(LIM_DEFAULTS)
     if installed(rom, A):
-        lim.update(read_limits(rom)); remove(rom, A)
+        lim.update(read_limits(rom, A)); remove(rom, A)
     why = _other_patches(rom, A)
     if why: raise ValueError(f'live tuning is a standalone tuning file: {why}. Use a clean copy of the file.')
     lim.update(limits or {})
     check_limits(lim)
-    for k, t in TABLES.items():                        # the descriptors are what this code was written for
+    for k, t in N.TABLES.items():                        # the descriptors are what this code was written for
         rows, cols = struct.unpack_from('>HH', rom, t.desc)
         if (rows, cols) != (t.rows, t.cols) or u32(rom, t.desc + 12) != t.data or u32(rom, t.desc + 16) != 0 \
                 or u32(rom, t.lit) != t.desc:
             raise ValueError(f'live tuning: the {t.name} descriptor at 0x{t.desc:05X} is not the expected one')
     code, L = assemble(A)
-    rom[AREA:AREA_END] = b'\xFF' * (AREA_END - AREA)
-    task_lits = A.get('task_literals') or []
-    rom[PREV_TASK:PREV_TASK + 4] = struct.pack('>I', u32(rom, task_lits[0]))
-    for i, k in enumerate(LIM_KEYS): rom[LIM + 4 * i:LIM + 4 * i + 4] = struct.pack('>f', float(lim[k]))
+    rom[N.AREA:N.AREA_END] = b'\xFF' * (N.AREA_END - N.AREA)
+    for lits, _, _, prev in _tasks(A): rom[prev:prev + 4] = struct.pack('>I', u32(rom, lits[0]))
+    for i, k in enumerate(LIM_KEYS): rom[N.LIM + 4 * i:N.LIM + 4 * i + 4] = struct.pack('>f', float(lim[k]))
     for i, k in enumerate(ORDER):
-        t = TABLES[k]; nd = NEWDESC + 20 * i
+        t = N.TABLES[k]; nd = N.NEWDESC + 20 * i
         rom[nd:nd + 20] = rom[t.desc:t.desc + 12] + struct.pack('>II', t.ram, 0)
-        rom[DLIST + 12 * i:DLIST + 12 * i + 12] = struct.pack('>III', t.desc, nd, INPUTS + 8 * i)
-        rom[TLIST + 12 * i:TLIST + 12 * i + 12] = struct.pack('>III', t.data, t.ram, t.rows * t.cols)
-    rom[TLIST + 36:TLIST + 40] = bytes(4)
+        rom[N.DLIST + 12 * i:N.DLIST + 12 * i + 12] = struct.pack('>III', t.desc, nd, INPUTS + 8 * i)
+        rom[N.TLIST + 12 * i:N.TLIST + 12 * i + 12] = struct.pack('>III', t.data, t.ram, t.rows * t.cols)
+    rom[N.TLIST + 36:N.TLIST + 40] = bytes(4)
     for i, k in enumerate(ORDER):
-        t = TABLES[k]
-        rom[TINFO + 16 * i:TINFO + 16 * i + 16] = struct.pack('>IIII', t.ram, t.data, t.rows * t.cols, KIND[k])
-        rom[CSCALE + 4 * i:CSCALE + 4 * i + 4] = struct.pack('>f', COLSCALE[k])
-    rom[CONST:CONST + 16] = struct.pack('>4f', 100.0, 10000.0, 0.5, 1e6)
+        t = N.TABLES[k]
+        rom[N.TINFO + 16 * i:N.TINFO + 16 * i + 16] = struct.pack('>IIII', t.ram, t.data, t.rows * t.cols, KIND[k])
+        rom[N.CSCALE + 4 * i:N.CSCALE + 4 * i + 4] = struct.pack('>f', COLSCALE[k])
+    rom[N.CONST:N.CONST + 16] = struct.pack('>4f', 100.0, 10000.0, 0.5, 1e6)
     sites = OB.find_sites(rom)
     if not sites: raise ValueError('live tuning: the mode $01 handler is not one NC Patcher knows')
-    rom[ORIG_SUP:ORIG_SUP + 8] = struct.pack('>II', u32(rom, sites[0]), u32(rom, sites[1]))
-    rom[CODE:CODE + len(code)] = code
-    for lit in task_lits: rom[lit:lit + 4] = struct.pack('>I', L['TASK'])
-    for t in TABLES.values(): rom[t.site:t.site + 4] = struct.pack('>I', L['WRAP'])
+    rom[N.ORIG_SUP:N.ORIG_SUP + 8] = struct.pack('>II', u32(rom, sites[0]), u32(rom, sites[1]))
+    rom[N.CODE:N.CODE + len(code)] = code
+    for lits, _, entry, _ in _tasks(A):
+        for lit in lits: rom[lit:lit + 4] = struct.pack('>I', L[entry])
+    for t in N.TABLES.values(): rom[t.site:t.site + 4] = struct.pack('>I', L['WRAP'])
     rom[sites[0]:sites[0] + 4] = struct.pack('>I', L['SUP']); rom[sites[1]:sites[1] + 4] = struct.pack('>I', L['DATA'])
-    rom[VER] = VERSION
-    rom[FILEID] = file_id(rom)
-    code, L = assemble(A, rom[FILEID])                 # the power-up signature carries this file's id
-    rom[CODE:CODE + len(code)] = code
+    rom[N.VER] = VERSION
+    rom[N.FILEID] = file_id(rom, A)
+    code, L = assemble(A, rom[N.FILEID])                 # the power-up signature carries this file's id
+    rom[N.CODE:N.CODE + len(code)] = code
     return [f'live tuning (standalone): VCT, spark (high load, low det), WOT fuel live from NC Patcher; '
             f'limits spark {lim["SPK_MIN"]:g}..{lim["SPK_MAX"]:g} deg (+{lim["SPK_OVER"]:g} over flash), '
             f'VCT {lim["VCT_MIN"]:g}..{lim["VCT_MAX"]:g}, lambda {lim["LAM_MIN"]:g}..{lim["LAM_MAX"]:g}']
 
 
 def remove(rom, A=None):
-    A = A or AD.LFJ1EE
+    A = A or AD.bundled(rom)
     if not installed(rom, A): return False
-    prev = u32(rom, PREV_TASK)
-    for lit in A.get('task_literals') or []: rom[lit:lit + 4] = struct.pack('>I', prev)
-    for t in TABLES.values(): rom[t.site:t.site + 4] = struct.pack('>I', LOOKUP)
-    if u32(rom, ORIG_SUP) != 0xFFFFFFFF:
+    N = where(A)
+    for lits, _, _, prev in _tasks(A):
+        for lit in lits: rom[lit:lit + 4] = rom[prev:prev + 4]
+    for t in N.TABLES.values(): rom[t.site:t.site + 4] = struct.pack('>I', N.LOOKUP)
+    if u32(rom, N.ORIG_SUP) != 0xFFFFFFFF:
         s = OB.find_sites(rom)
         if s:
-            rom[s[0]:s[0] + 4] = rom[ORIG_SUP:ORIG_SUP + 4]; rom[s[1]:s[1] + 4] = rom[ORIG_DATA:ORIG_DATA + 4]
-    rom[AREA:AREA_END] = b'\xFF' * (AREA_END - AREA)
+            rom[s[0]:s[0] + 4] = rom[N.ORIG_SUP:N.ORIG_SUP + 4]; rom[s[1]:s[1] + 4] = rom[N.ORIG_DATA:N.ORIG_DATA + 4]
+    rom[N.AREA:N.AREA_END] = b'\xFF' * (N.AREA_END - N.AREA)
     return True
 
 
@@ -859,7 +886,7 @@ class Emu:
     """runs the installed code (and the factory 3D lookup) in the SH-2E emulator"""
     def __init__(self, rom, A):
         self.X = _cpu()
-        self.rom, self.A = bytearray(rom), A
+        self.rom, self.A, self.N = bytearray(rom), A, where(A)
         self.ram = bytearray(0x10000)
         self.L = assemble(A)[1]
         self.auto_task = True                            # one task call after each request
@@ -884,14 +911,14 @@ class Emu:
     def power_cycle(self):
         self.ram_write(STATE, bytes(0x30))              # the factory clears this area at power-up 
 
-    def task(self):
-        return self._run(self.L['TASK'], stop_at=u32(self.rom, PREV_TASK))
+    def task(self, second=False):
+        return self._run(self.L['TASK_2' if second else 'TASK'], stop_at=u32(self.rom, self.N.PREV_TASK2 if second else self.N.PREV_TASK))
 
     def pids(self, pids):
         """one mode $01 request as the ECU's handler runs it: for each PID SUP, then DATA. -> [(pid, reply bytes or
         None if the factory routine takes it)]. One task call after the request."""
         out, buf = [], 0xFFFFE100
-        osup, odat = u32(self.rom, ORIG_SUP), u32(self.rom, ORIG_DATA)
+        osup, odat = u32(self.rom, self.N.ORIG_SUP), u32(self.rom, self.N.ORIG_DATA)
         for p in pids:
             c = self._run(self.L['SUP'], stop_at=osup, r={4: 1, 5: p})
             if c.stopped: out.append((p, None)); continue
@@ -901,13 +928,13 @@ class Emu:
         return out
 
     def lookup(self, desc, in0, in1, wrap=True):
-        c = self._run(self.L['WRAP'] if wrap else LOOKUP, r={4: desc}, f={4: in0, 5: in1})
+        c = self._run(self.L['WRAP'] if wrap else self.N.LOOKUP, r={4: desc}, f={4: in0, 5: in1})
         return c.fr[0]
 
 
-def cell_index(k, r, c):
+def cell_index(k, r, c, A=AD.LFJ1EE):
     """the data index of row r (the fr4 input, RPM) and column c (fr5): the factory tables are column-major"""
-    return c * TABLES[k].rows + r
+    return c * where(A).TABLES[k].rows + r
 
 
 # ---------------------------------------------------------------- host side: the client the app uses
@@ -927,23 +954,23 @@ def command_pids(nibs):
 
 def wire(k, value):
     """real units -> the 16-bit value sent (deg x 100 signed, lambda x 10000)"""
-    v = round(float(value) * (10000 if TABLES[k].fmt == 'lambda' else 100))
+    v = round(float(value) * (10000 if FMT[k] == 'lambda' else 100))
     if not -32768 <= v <= 65535: raise LimitError(f'{value:g} is outside the limits')
     return v & 0xFFFF
 
 
 def unwire(k, w):
-    if TABLES[k].fmt == 'lambda': return w / 10000
+    if FMT[k] == 'lambda': return w / 10000
     return (w - 65536 if w & 0x8000 else w) / 100
 
 
 def to_real(k, stored):
     """a table cell as stored -> real units (fuel is stored 100/lambda - 100)"""
-    return 100.0 / (stored + 100.0) if TABLES[k].fmt == 'lambda' else stored
+    return 100.0 / (stored + 100.0) if FMT[k] == 'lambda' else stored
 
 
 def from_real(k, value):
-    return 100.0 / value - 100.0 if TABLES[k].fmt == 'lambda' else float(value)
+    return 100.0 / value - 100.0 if FMT[k] == 'lambda' else float(value)
 
 
 class LiveTuneClient:
@@ -1082,34 +1109,38 @@ def selftest(rom, A):
     def check(ok, what):
         if not ok: fails.append('FAIL  ' + what)
     try:
-        L = assemble(A)[1]
-        check(installed(rom, A) and all(u32(rom, t.site) == L['WRAP'] for t in TABLES.values()), 'lookup hooks in place')
+        N, L = where(A), assemble(A)[1]
+        check(installed(rom, A) and all(u32(rom, t.site) == L['WRAP'] for t in N.TABLES.values()), 'lookup hooks in place')
         s = OB.find_sites(rom)
         check(bool(s) and u32(rom, s[0]) == L['SUP'] and u32(rom, s[1]) == L['DATA'], 'mode $01 hooks in place')
-        check(all(u32(rom, lit) == L['TASK'] for lit in A.get('task_literals') or []), 'task hook in place')
+        check(all(u32(rom, lit) == L[entry] for lits, _, entry, _ in _tasks(A) for lit in lits), 'task hook in place')
         if fails: return 'SOME FAILED', fails
         E = Emu(rom, A)
-        E.ram_write(RAM0, bytes((i * 37 + 11) & 0xFF for i in range(RAM1 - RAM0)))
-        t = TABLES['spark']; i = cell_index('spark', 5, 7)
+        E.ram_write(N.RAM0, bytes((i * 37 + 11) & 0xFF for i in range(RAM1 - N.RAM0)))
+        t = N.TABLES['spark']; i = cell_index('spark', 5, 7, A)
         rows = [f32(rom, u32(rom, t.desc + 4) + 4 * k) for k in range(t.rows)]
         cols = [f32(rom, u32(rom, t.desc + 8) + 4 * k) for k in range(t.cols)]
         flash = f32(rom, t.data + 4 * i)
         check(abs(E.lookup(t.desc, rows[5], cols[7]) - flash) < 1e-4, 'before the copy: the flash table')
         E.task()
         check(all(E.ram_read(x.ram, 4 * x.rows * x.cols) == bytes(rom[x.data:x.data + 4 * x.rows * x.cols])
-                  for x in TABLES.values()), 'after power-up: RAM copies = flash')
+                  for x in N.TABLES.values()), 'after power-up: RAM copies = flash')
+        if A.get('pedal_copy2'):
+            e2 = Emu(rom, A); e2.task(second=True)
+            check(all(e2.ram_read(x.ram, 4 * x.rows * x.cols) == bytes(rom[x.data:x.data + 4 * x.rows * x.cols]) for x in N.TABLES.values()),
+                  'the second task list makes the copies too')
         cl = LiveTuneClient(lambda p: _emu_request(E, p))
-        new = min(flash + 2.0, read_limits(rom)['SPK_MAX'])
+        new = min(flash + 2.0, read_limits(rom, A)['SPK_MAX'])
         check(abs(cl.write('spark', i, new) - new) < 0.006, 'a spark write is stored')
         check(abs(E.lookup(t.desc, rows[5], cols[7]) - round(new * 100) / 100) < 1e-3, 'and the ECU looks it up')
         try:
-            cl.write('spark', i, read_limits(rom)['SPK_MAX'] + 1.0); check(False, 'over the limit refused')
+            cl.write('spark', i, read_limits(rom, A)['SPK_MAX'] + 1.0); check(False, 'over the limit refused')
         except LimitError:
             pass
         cl.revert('all')
         check(abs(E.lookup(t.desc, rows[5], cols[7]) - flash) < 1e-4, 'revert: back to flash')
         c = bytearray(rom); remove(c, A)
-        check(not installed(c, A) and all(u32(c, x.site) == LOOKUP for x in TABLES.values()), 'removal puts the hooks back')
+        check(not installed(c, A) and all(u32(c, x.site) == N.LOOKUP for x in N.TABLES.values()), 'removal puts the hooks back')
     except Exception as e:
         fails.append(f'FAIL  self-test raised {type(e).__name__}: {e}')
     return ('ALL PASS' if not fails else 'SOME FAILED'), fails
@@ -1143,7 +1174,7 @@ def attach_core():
         r = bytearray(rom); remove(r, A); return r
 
     def patch(rom, A, *a, **kw):
-        had = installed(rom, A); lim = read_limits(rom) if had else None
+        had = installed(rom, A); lim = read_limits(rom, A) if had else None
         remove(rom, A)
         want = st['want']
         if want is None and had and not st.get('drop'): want = lim       # not set from the UI: keep it
@@ -1156,13 +1187,13 @@ def attach_core():
             if why: raise ValueError(f'live tuning is a standalone tuning file: {why}. Untick the other patches, '
                                      f'or use a clean copy of the file.')
         notes = _patch(rom, A, *a, **kw)
-        if want is not None: notes += install(rom, A, want or None)
+        if want is not None and supported(A): notes += install(rom, A, want or None)
         elif had: notes.append('live tuning removed')
         return notes
 
     def state(rom, A):
         s = _state(clean(rom, A), A)
-        s['ltune'] = read_limits(rom) if installed(rom, A) else None
+        s['ltune'] = read_limits(rom, A) if installed(rom, A) else None
         return s
 
     def emulate(rom, A, which):
@@ -1175,7 +1206,7 @@ def attach_core():
 
 
 def _key(name):
-    return next((k for k, t in TABLES.items() if t.name == name), None)
+    return next((k for k, n in NAMES.items() if n == name), None)
 
 
 def attach(app):
@@ -1187,9 +1218,13 @@ def attach(app):
     def file_has(rom):
         try:
             cal, A = core.guess_cal(rom)
-            return bool(A) and A.get('cal') == 'LFJ1EE' and installed(rom, core.with_switches(A)[0])
+            return bool(A) and supported(A) and installed(rom, core.with_switches(A)[0])
         except Exception:
             return False
+
+    def here():
+        """the loaded file's address set"""
+        return core.guess_cal(app.rom)[1]
 
     # ---- Patch tab
     app.ltune_on = tk.BooleanVar()
@@ -1244,7 +1279,7 @@ def attach(app):
     # ---- 3. Edit tables
     ed = getattr(app, 'editor', None)
     if ed is None: return
-    names = [t.name for t in TABLES.values()]
+    names = list(NAMES.values())
     app.ltune_live = tk.BooleanVar(value=False)
     bar = ttk.Frame(ed.extra_bar)
     ttk.Checkbutton(bar, text='Live: send edits in "Live tuning parameters" to the car', variable=app.ltune_live,
@@ -1275,10 +1310,11 @@ def attach(app):
             s = cl.status()
         except TuneError as e:
             messagebox.showerror('NC Patcher', f'Live tuning: {e}'); return None
-        if s['file_id'] != app.rom[FILEID]:
+        N = where(here())
+        if s['file_id'] != app.rom[N.FILEID]:
             messagebox.showerror('NC Patcher', 'Live tuning: the car runs a different file. Flash this one first.'); return None
         base_rom = ed.base or app.rom
-        mine = {k for k, t in TABLES.items()                      # tables this file changes vs. what was flashed
+        mine = {k for k, t in N.TABLES.items()                      # tables this file changes vs. what was flashed
                 if bytes(app.rom[t.data:t.data + 4 * t.rows * t.cols]) != bytes(base_rom[t.data:t.data + 4 * t.rows * t.cols])}
         if (cl.restarted(s) or (mine - s['dirty'])) and not state.get('asked'):
             state['asked'] = True
@@ -1304,7 +1340,7 @@ def attach(app):
             try:
                 ok[(r, c)] = cl.write(k, idx, v)
             except LimitError:
-                lim = read_limits(app.rom)
+                lim = read_limits(app.rom, here())
                 messagebox.showerror('NC Patcher', f'Live tuning: {v:g} refused by the car (outside the limits: spark '
                                      f'{lim["SPK_MIN"]:g} to {lim["SPK_MAX"]:g} deg and at most +{lim["SPK_OVER"]:g} over the '
                                      f'flash cell, VCT {lim["VCT_MIN"]:g} to {lim["VCT_MAX"]:g}, lambda {lim["LAM_MIN"]:g} to '
@@ -1352,9 +1388,9 @@ def attach(app):
     def send_all(cl=None):
         cl = cl or ready()
         if cl is None: return
-        grid = {k: [to_real(k, f32(app.rom, t.data + 4 * i)) for i in range(t.rows * t.cols)] for k, t in TABLES.items()}
+        grid = {k: [to_real(k, f32(app.rom, t.data + 4 * i)) for i in range(t.rows * t.cols)] for k, t in where(here()).TABLES.items()}
         base_rom = ed.base or app.rom
-        base = {k: [to_real(k, f32(base_rom, t.data + 4 * i)) for i in range(t.rows * t.cols)] for k, t in TABLES.items()}
+        base = {k: [to_real(k, f32(base_rom, t.data + 4 * i)) for i in range(t.rows * t.cols)] for k, t in where(here()).TABLES.items()}
         try:
             n = cl.send_all(grid, base)
             say(f'sent {n} changed cell(s) to the car')

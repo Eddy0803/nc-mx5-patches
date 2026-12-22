@@ -1,4 +1,4 @@
-"""Torque reserve and fast spark (LFJ1EE, needs the shift controller).
+"""Torque reserve and fast spark (LFJ1EE, needs the ignition cut and the shift controller).
 
 Air is slow (the throttle and the intake take 0.1-0.3 s), spark acts on the next firing. Recent factory ECUs use both: air
 for the torque that's needed soon, spark (held back from its best) for the torque needed now. This does the same around the
@@ -754,6 +754,9 @@ def install(rom, A, vals=None):
     remove(rom, A)
     keep.update(vals or {})
     assert SH.installed(rom, A), 'torque reserve and fast spark need the shift controller'
+    # (the ignition cut turns the factory's spark-term read into a call; without it that literal is data, not code)
+    assert bytes(rom[A['spark_site']:A['spark_site'] + 8]) == AD.spark_hook(A), \
+        'it needs the ignition cut (tick the ignition cut too: launch control or flat shift may stay off)'
     assert all(b == 0xFF for b in rom[AREA:AREA_END]), f'flash 0x{AREA:05X}-0x{AREA_END - 1:05X} is not empty'
     out, a, stop, bite = _sites(rom)
     sp = AD.spark_info(A)['term_lit']
@@ -1146,9 +1149,9 @@ def attach(app):
     if mod is not None and 'sparkres' not in getattr(mod, 'ADDON_SECTIONS', ('sparkres',)):
         mod.ADDON_SECTIONS = mod.ADDON_SECTIONS + ('sparkres',)           # hidden for other calibrations, like the other add-ons
     app.srs_on = tk.BooleanVar(value=False)
-    app.dep_rules = getattr(app, 'dep_rules', []) + [('srs_on', 'sparkres', ('rv_on',))]      # patchrm greys it out without rev-match
+    app.dep_rules = getattr(app, 'dep_rules', []) + [('srs_on', 'sparkres', ('rv_on', 'ig_on'))]      # patchrm greys it out without these
     app.srs_vars = {k: tk.StringVar(value=f'{DEFAULTS[k]:g}') for k in NAMES}
-    fr = app.make_section('sparkres', 'Torque reserve and fast spark (needs the shift controller)', app.srs_on,
+    fr = app.make_section('sparkres', 'Torque reserve and fast spark (needs the ignition cut and the shift controller)', app.srs_on,
                           parent=app.sections['revmatch'].sub).content
     for i, (k, n) in enumerate(NAMES.items()):
         ttk.Label(fr, text=n).grid(row=i, column=0, sticky='w', padx=4)

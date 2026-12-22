@@ -63,10 +63,12 @@ class Serial:
         if self.h in (None, INVALID): raise ElmError(f'could not open {port} (in use by another program?)')
         dcb = ctypes.create_string_buffer(28); ctypes.c_uint32.from_buffer(dcb).value = 28
         k.GetCommState(self.h, dcb)
-        if not k.BuildCommDCBW(f'baud={baud} parity=N data=8 stop=1 dtr=on rts=on', dcb) or not k.SetCommState(self.h, dcb):
+        if not k.BuildCommDCBW(f'baud={baud} parity=N data=8 stop=1 dtr=on rts=on', dcb): dcb = None
+        else: dcb[25] = b'>'                                       # EvtChar: FTDI chips then pass a reply on at its '>', not 16 ms later
+        if dcb is None or not k.SetCommState(self.h, dcb):
             self.close(); raise ElmError(f'{port}: could not set {baud} baud')
         to = (wintypes.DWORD * 5)(0xFFFFFFFF, 0xFFFFFFFF, 20, 0, 500)   # reads return as soon as data arrives, or after 20 ms
-        k.SetCommTimeouts(self.h, ctypes.byref(to))
+        k.SetCommTimeouts(self.h, ctypes.byref(to)); k.SetCommMask(self.h, 2)      # EV_RXFLAG: turns the EvtChar on
         k.PurgeComm(self.h, 0x0F)
 
     def write(self, b):
@@ -108,10 +110,12 @@ class Elm327:
     def __init__(self, port=None, transport=None, log=None):
         self.port, self.t, self.ident = port, transport, ''
         self.log = log or (lambda s: None)
-        self.again = None                    # opens the same link anew (reopen)
+        self.again = (lambda: None) if port else None    # opens the same link anew (reopen); a COM port: open() does it
         self.tx_id, self.rx_id = 0x7E0, 0x7E8
         self.cf_gap_s = 0.0                  # minimum gap between our consecutive frames
         self.trace = None                    # optional callback(direction, can_id, data) for every CAN frame
+        self.slow_link = True                # no long bursts: the ECU is read with plain requests, not through the loader
+        self.cut = False                     # the last answer was too long for the adapter (its buffer ran over)
         self.stn = False                     # STN chip: STPX sends long requests whole
         self.mode = None; self.st = None; self.resp = None; self.at = None
         self.rx = []                         # frames heard and not taken yet: (id, data)
@@ -132,6 +136,7 @@ class Elm327:
 
     def _cmd(self, text, timeout=1.0):
         """send one line, return the reply text up to the '>' prompt (None: no prompt in time)"""
+        if self.t is None: raise ElmError('the adapter link is closed')
         if hasattr(self.t, 'purge'): self.t.purge()
         self.t.write(text.encode() + b'\r'); self.stats['cmds'] += 1
         return self._read_to_prompt(timeout)
@@ -155,8 +160,11 @@ class Elm327:
                 if baud == BAUDS[0]: raise
                 continue
             self.t = SerialPipe(s, self.port)
-            self._cmd('', 0.3)                                       # flush anything half-typed
-            r = self._cmd('ATI', 0.6)
+            try:
+                self._cmd('', 0.3)                                   # flush anything half-typed
+                r = self._cmd('ATI', 0.6)
+            except Exception:
+                self.t.close(); self.t = None; raise                 # unplugged meanwhile: don't keep the port
             if r and 'ELM' in r.upper():
                 self.ident = r.strip().splitlines()[-1].strip(); return
             self.t.close(); self.t = None
@@ -337,10 +345,13 @@ class Elm327:
     def _short(self, payload, timeout_ms):
         self._set_mode('iso'); self._set_st(min(max(timeout_ms, 100), 1020))
         r = self._cmd(payload.hex().upper(), max(timeout_ms, 300) / 1000 + 1.5)
+        self.cut = False
         if r is None: return None
-        bad = self._trouble(r)
+        bad, msgs = self._trouble(r), self.parse(r)
+        self.cut = not msgs and (bad == 'BUFFER FULL' or any(re.match(r'^[0-9A-F]{3}$', l) for l in self._lines(r)))
+        if self.cut: self.log('adapter: the answer was too long for it'); return None
         if bad: self.log(f'adapter: {bad}')
-        return self._pick(self.parse(r), payload, time.monotonic() + timeout_ms / 1000)
+        return self._pick(msgs, payload, time.monotonic() + timeout_ms / 1000)
 
     def _stpx(self, payload, timeout_ms):
         """STN chips: the whole request in one command; False if the adapter doesn't know STPX after all"""
@@ -426,9 +437,15 @@ class Elm327:
 PREFIX = 'elm327:'
 
 
+def port_kind(driver):
+    return 'Bluetooth' if 'bth' in driver.lower() else 'serial port' if re.match(r'Serial\d', driver) else 'USB'
+
+
 def devices():
-    return [{'name': f'ELM327 adapter ({port})', 'vendor': 'ELM327', 'dll': PREFIX + port, 'bits': None, 'usable': True, 'iso15765': True}
-            for port, _ in list_ports()]
+    """one entry per COM port, USB first ('usb': the app picks a newly plugged-in one by itself)"""
+    ports = sorted(((p, port_kind(n)) for p, n in list_ports()), key=lambda x: ('USB', 'Bluetooth', 'serial port').index(x[1]))
+    return [{'name': f'ELM327 - {kind} ({port})', 'vendor': 'ELM327', 'dll': PREFIX + port, 'bits': None, 'usable': True,
+             'iso15765': True, 'usb': kind == 'USB'} for port, kind in ports]
 
 
 def install(app):
