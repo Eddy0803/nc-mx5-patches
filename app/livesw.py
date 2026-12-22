@@ -145,13 +145,17 @@ def decode_status(b):
     return st
 
 
+class NotInFile(ValueError):
+    """the ECU answered: it has no live switches (no answer at all is a plain ValueError)"""
+
+
 def parse_reply(r, cmd):
     """the 4 status bytes after `cmd` in a 41 ... reply (overrun commands answer the overrun status)"""
     r = bytes(r or b'')
-    if r[:1] != b'\x41': raise ValueError(f'no answer from the live switches ({r.hex(" ") or "nothing"})')
+    if r[:1] != b'\x41': raise (NotInFile if r[:1] == b'\x7F' else ValueError)(f'no answer from the live switches ({r.hex(" ") or "nothing"})')
     i = r.find(bytes([cmd]), 1)
     while i > 0 and i + 5 > len(r): i = -1
-    if i < 0: raise ValueError(f'live switches: PID {cmd:02X} missing in {r.hex(" ")}')
+    if i < 0: raise NotInFile(f'live switches: PID {cmd:02X} missing in {r.hex(" ")}')
     ov = cmd == PID_OV or cmd in (0xCA, 0xCB) or 0xA1 <= cmd <= 0xB5
     return {'ov': decode_ov(r[i + 1:i + 5])} if ov else decode_status(r[i + 1:i + 5])
 
@@ -1489,8 +1493,8 @@ class LiveTab:
         f = ttk.Frame(app.nb); app.nb.add(f, text=' Live switches ')
         self.frame = f
         ttk.Label(f, text='Switch patches while the car runs. The ECU remembers them in keep-alive RAM (a battery '
-                          'disconnect or a flash goes back to the file\'s settings). Needs the live switches patch '
-                          'in the car file.', style='Hint.TLabel', wraplength=T.px(820)
+                          'disconnect or a flash goes back to the file\'s settings). Only what the file in the car '
+                          'has is shown.', style='Hint.TLabel', wraplength=T.px(820)
                   ).pack(anchor='w', padx=T.px(12), pady=(T.px(10), T.px(6)))
         body = ttk.Frame(f); body.pack(fill='x', padx=T.px(12))
         L = T.px(360)
@@ -1507,22 +1511,23 @@ class LiveTab:
             if button: b = make(); b.pack(side='right')
             else: b = make                                # the caller makes its own buttons (multimap)
             sub = ttk.Frame(c, style='Live.TFrame'); sub.pack(fill='x', padx=T.px(12), pady=(0, T.px(8)))
+            self.cards.append(c); c.pack_forget()     # shown once the ECU says it has it
             return b, sub
+        self.cards, self.have_, self.absent, self.shown, self._pt = [], {}, {}, [], None      # see _have / _layout
         self.add_card = card
-        self.extra_poll, self.extra_show = [], []     # other add-ons: fn(request, lock) after each read (worker
-                                                      # thread), fn() after each redraw
+        self.parts = []                               # the other add-ons' cards, see add_part
 
         def row(sub, r, label, slider):
-            ttk.Label(sub, text=label, style='Live.TLabel', width=24).grid(row=r, column=0, sticky='w', pady=T.px(2))
-            slider.grid(row=r, column=1, sticky='w')
+            t = ttk.Label(sub, text=label, style='Live.TLabel', width=24); t.grid(row=r, column=0, sticky='w', pady=T.px(2))
+            slider.grid(row=r, column=1, sticky='w'); return t
 
-        self.buttons = {}
+        self.buttons, self.card_of = {}, {}
         for n in NAMES:
             if n == 'rotidle': continue                   # withdrawn
-            b, sub = card(LABELS[n]); b.config(command=lambda n=n: self.press(n)); self.buttons[n] = b
+            b, sub = card(LABELS[n]); b.config(command=lambda n=n: self.press(n)); self.buttons[n] = b; self.card_of[n] = sub.master
             if n == 'autoblip':
                 self.dec_scale = _Slider(sub, 0, 15, 1, 'km/h/s', L, '{:.0f}')
-                row(sub, 0, 'Blip only when braking over', self.dec_scale); self.dec_scale.bind('<ButtonRelease-1>', lambda e: self.apply_decel())
+                self.dec_row = (row(sub, 0, 'Blip only when braking over', self.dec_scale), self.dec_scale.frame); self.dec_scale.bind('<ButtonRelease-1>', lambda e: self.apply_decel())
                 self.dec_note = ttk.Label(sub, text='', style='Live.TLabel'); self.dec_note.grid(row=1, column=0, columnspan=2, sticky='w')
             if n == 'lc':
                 self.lc_scale = _Slider(sub, 2000, 7000, 500, 'rpm', L, '{:.0f}')
@@ -1533,10 +1538,32 @@ class LiveTab:
         row(sub, 0, 'Time after lift-off', self.ov_dur); self.ov_dur.bind('<ButtonRelease-1>', lambda e: self.apply_ov_dur())
         self.ov_str = _Slider(sub, 0, 100, 10, '%', L, '{:.0f}')
         row(sub, 1, 'Strength', self.ov_str); self.ov_str.bind('<ButtonRelease-1>', lambda e: self.apply_ov_str())
-        if not _core.OV_ON: self.ov_button.master.master.pack_forget()
+        self.card_of['ov'] = sub.master
         self.msg = ttk.Label(f, text='Not connected (connect in tab 1).', style='Hint.TLabel', wraplength=T.px(820))
         self.msg.pack(anchor='w', padx=T.px(12), pady=(T.px(2), T.px(8)))
         app.after(1000, self._tick)
+
+    def add_part(self, card, sub):
+        """another add-on's card: card.poll(request, lock) after each read (worker thread) sets card.state (None: not in
+        the file on this ECU) and card.err; card.show() after each redraw; sub: the frame add_card gave"""
+        self.parts.append((card, sub.master))
+
+    GONE = 3                                          # this many "not in the file" answers in a row hide a card again
+
+    def _have(self, c, has):
+        """has: True / False (the ECU says it hasn't got it) / None (no answer: the card stays as it is)"""
+        if has: self.have_[c], self.absent[c] = True, 0
+        elif has is False:
+            self.absent[c] = self.absent.get(c, 0) + 1
+            if self.absent[c] >= self.GONE: self.have_[c] = False
+
+    def _layout(self):
+        """only the cards of what the file in the car has, always in the same order"""
+        want = [c for c in self.cards if self.have_.get(c)]
+        if want == self.shown: return
+        for c in self.shown: c.pack_forget()
+        for c in want: c.pack(fill='x', pady=(0, self.T.px(8)))
+        self.shown = want
 
     def _paint(self, b, state, text):
         """state: 'on' / 'off' / 'wait' / None (not in the file or not connected)"""
@@ -1560,10 +1587,14 @@ class LiveTab:
             try:
                 return fn(cl)
             finally:
-                for f in self.extra_poll: f(cl.req, cl.lock)
+                for c, _ in self.parts: c.poll(cl.req, cl.lock)
         self.app.work(job, done=done)
 
-    def refresh_now(self): self._run(lambda cl: cl.status())
+    def refresh_now(self):
+        def read(cl):
+            try: return cl.status()
+            except NotInFile: return False
+        self._run(read)
 
     def _tick(self):
         try:
@@ -1589,12 +1620,21 @@ class LiveTab:
     def apply_ov_str(self): v = int(round(float(self.ov_str.get()) / 10) * 10); self._run(lambda cl: cl.set_ov_str(v))
 
     def show(self, st, err):
+        """st: the live switches' status, False: not in the file on this ECU, None: not read (err says why)"""
+        none, st = st is False, st or None
+        if self.app.pt is not self._pt: self._pt = self.app.pt; self.have_.clear(); self.absent.clear(); self.status = None
         if st is not None and 'autoblip' not in st:          # an overrun command answers the overrun status only
             if self.status: self.status = dict(self.status, ov=st.get('ov'), raw=st.get('raw'))
             st = None
         if st is not None and 'ov' not in st and self.status: st = dict(st, ov=self.status.get('ov'))   # keep the last one
         if st is not None: self.status = st
         if self.app.pt is None: self.status = None
+        for n, c in self.card_of.items():
+            if none: self._have(c, False)
+            elif st is None or self.status is None: continue
+            elif n == 'ov': self._have(c, bool(_core.OV_ON and (st.get('ov') or {}).get('installed')))
+            else: self._have(c, n in st['installed'])
+        if none and not any(self.have_.get(c) for c in self.card_of.values()): self.status = None
         st = self.status
         for n, b in self.buttons.items():
             if not st or n not in st['installed']:
@@ -1605,8 +1645,9 @@ class LiveTab:
         self.lc_scale.config(state='normal' if live else 'disabled')
         dec = (st or {}).get('decel') if 'autoblip' in (st or {}).get('installed', ()) else None
         self.dec_scale.config(state='disabled' if dec is None else 'normal')
-        self.dec_note.config(text='0 = every braked downshift. Lower = blips with gentler braking.' if dec is not None else
-                             'Patch and flash the file again with this version to change this from here.' if st and 'autoblip' in st['installed'] else '')
+        self.dec_note.config(text='0 = every braked downshift. Lower = blips with gentler braking.')
+        if st:                                        # a file from before this setting: no slider
+            for w in self.dec_row + (self.dec_note,): w.grid() if dec is not None else w.grid_remove()
         if dec is not None and not self.busy and not self.dec_scale.has_focus(self.app):
             self.dec_scale.set(dec)
             if dec > DECELS[-1]: self.dec_scale.say(f'{dec:g}: too high')
@@ -1622,12 +1663,20 @@ class LiveTab:
             if not self.busy and not self.ov_dur.has_focus(self.app): self.ov_dur.set(ov['dur'])
             if not self.busy and not self.ov_str.has_focus(self.app): self.ov_str.set(ov['str'])
         raw = f'   [{LiveClient.last}]' if LiveClient.last else ''
-        self.msg.config(foreground=self.T.ERR if err else self.T.MUTED,
-                        text=(f'Error: {err}{raw}' if err else
-                              'Not connected (connect in tab 1).' if not st else
-                              'Connected. ' + ('' if st['kam_valid'] else 'ECU memory was reset: the file\'s settings are in use. ')
-                              + ('Amber = waiting until that feature is idle.' if st['pending'] else '') + raw))
-        for f in self.extra_show: f()
+        on = self.app.pt is not None
+        for c, card in self.parts:
+            c.show()
+            if on: self._have(card, True if c.state else None if c.err else False)
+        self._layout()
+        # a card not shown can't say its own error (a version this app doesn't know)
+        hid = next((c.err for c, card in self.parts if c.err and not self.have_.get(card)), None) if on and not err else None
+        self.msg.config(foreground=self.T.ERR if err or hid else self.T.MUTED,
+                        text=(f'Error: {err or hid}{raw}' if err or hid else
+                              'Not connected (connect in tab 1).' if not on else
+                              'Nothing in the car\'s file can be switched from here. Live switches and the other extras are in '
+                              '2. Patch my ECU file.' if not self.shown else
+                              'Connected. ' + ('' if not st or st['kam_valid'] else 'ECU memory was reset: the file\'s settings are in use. ')
+                              + ('Amber = waiting until that feature is idle.' if st and st['pending'] else '') + (raw if st else '')))
 
 
 def attach(app):

@@ -785,7 +785,7 @@ class MapCard:
             b = make(str(n), 8); b.config(command=lambda n=n: self.press(n)); b.pack(side='right', padx=(live.T.px(6), 0))
             self.buttons[n] = b
         self.text = ttk.Label(sub, text='Not connected', style='Live.TLabel'); self.text.pack(anchor='w')
-        live.extra_poll.append(self.poll); live.extra_show.append(self.show)
+        live.add_part(self, sub)
 
     def poll(self, req, lock):                                  # worker thread: never raises, the other switches don't care
         try: self.state, self.err = MapClient(req, lock).status(), None

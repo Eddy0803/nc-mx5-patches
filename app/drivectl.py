@@ -1766,7 +1766,9 @@ class Client:
 
     def status(self):
         """-> the switches + what it is doing now, or None: not in the file on this ECU"""
-        s = decode(self._do(PID_SW))
+        r = self._do(PID_SW)
+        if not r: raise ValueError('no answer from the ECU (drive control)')
+        s = decode(r)
         if not s: return None
         s.update(bits=self._byte(PID_STAT) or 0)
         return s
@@ -1807,7 +1809,7 @@ class LiveCard:
             b = make(text, w); b.config(command=lambda key=key: self.press(key))
             b.pack(side='right', padx=(live.T.px(4), 0)); self.buttons[key] = b
         self.text = ttk.Label(sub, text='Not connected', style='Live.TLabel'); self.text.pack(anchor='w')
-        live.extra_poll.append(self.poll); live.extra_show.append(self.show)
+        live.add_part(self, sub)
 
     def poll(self, req, lock):                                  # worker thread: never raises
         try: self.state, self.err = Client(req, lock).status(), None

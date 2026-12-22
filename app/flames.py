@@ -2657,7 +2657,6 @@ def live_text(s):
     else: how = ' (switched here)' if s['live_style'] is not None and s['live_lift'] is not None else ' (partly switched here)'
     out = f'{style}, {lift}{how}.'
     if s['live_style'] == 'orange refused': out += ' Long orange needs the cut method "Per-firing dwell" in the file: clean blue.'
-    elif not s['orange_ok']: out += ' Long orange needs the cut method "Per-firing dwell" in the file.'
     return out
 
 
@@ -2691,6 +2690,7 @@ class FlameCard:
                 side='left', padx=(live.T.px(12) if i else 0, live.T.px(6)))
             b = ttk.Button(row, text=txt, style='Live.TButton', command=lambda k=k: self.switch(k))
             b.pack(side='left', padx=(live.T.px(12) if k == 'file' else 0, live.T.px(4))); b.state(['disabled']); self.sw[k] = b
+        self.row = row
         self.sw_text = ttk.Label(sub, text='', style='Live.TLabel'); self.sw_text.pack(anchor='w')
         ttk.Label(sub, text='Standing flames: car stopped, in NEUTRAL, clutch down and brake on, foot off the pedal, then hold '
                             'the button (at most the show time a press). It ends if the revs drop (a clutch that bites). The '
@@ -2698,7 +2698,7 @@ class FlameCard:
                             'goes back to the settings saved in the file.',
                   style='Live.TLabel', wraplength=live.T.px(700)).pack(anchor='w')
         self.q = queue.Queue(); threading.Thread(target=self._sender, daemon=True).start()
-        live.extra_poll.append(self.poll); live.extra_show.append(self.show)
+        live.add_part(self, sub)
 
     def poll(self, req, lock):                                  # worker thread: never raises
         try: self.state, self.err = ShowClient(req, lock).status(), None
@@ -2803,6 +2803,11 @@ class FlameCard:
             b.state(['!disabled'] if have and (k != 'orange' or s['orange_ok']) else ['disabled'])
             b.config(style='Accent.TButton' if lit[k] else 'Live.TButton')
         self.sw_text.config(text=live_text(s) if have else '')
+        if s:                                                   # what this file can't do isn't shown
+            if have: self.row.pack(anchor='w', pady=(T.px(4), 0), after=self.text)
+            else: self.row.pack_forget()
+            if s['orange_ok']: self.sw['orange'].pack(side='left', padx=(0, T.px(4)), after=self.sw['blue'])
+            else: self.sw['orange'].pack_forget()
 
 
 def attach_live(app):

@@ -531,7 +531,7 @@ class Card:
         self.b_on = make('On', 6); self.b_on.config(command=lambda: self.press(True)); self.b_on.pack(side='right', padx=(live.T.px(4), 0))
         self.text = ttk.Label(sub, text='Not connected', style='Live.TLabel', wraplength=live.T.px(760))
         self.text.pack(anchor='w')
-        live.extra_poll.append(self.poll); live.extra_show.append(self.show)
+        live.add_part(self, sub)
 
     def poll(self, req, lock):                                  # worker thread: never raises
         try: self.state, self.err = Client(req, lock).status(), None

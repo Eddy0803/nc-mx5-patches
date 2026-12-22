@@ -1045,7 +1045,7 @@ class PopCard:
             b = make('Off' if hz == 0 else str(hz), 4); b.config(command=lambda hz=hz: self.press(hz))
             b.pack(side='right', padx=(live.T.px(4), 0)); self.buttons[hz] = b
         self.text = ttk.Label(sub, text='Not connected', style='Live.TLabel'); self.text.pack(anchor='w')
-        live.extra_poll.append(self.poll); live.extra_show.append(self.show)
+        live.add_part(self, sub)
 
     def poll(self, req, lock):                                  # worker thread: never raises
         try: self.state, self.err = PopClient(req, lock).status(), None

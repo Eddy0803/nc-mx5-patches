@@ -605,7 +605,7 @@ class HeatCard:
         self.live, self.app, self.state, self.err = live, live.app, None, None
         _, sub = live.add_card('Heat guard', button=False)
         self.text = ttk.Label(sub, text='Not connected', style='Live.TLabel'); self.text.pack(anchor='w')
-        live.extra_poll.append(self.poll); live.extra_show.append(self.show)
+        live.add_part(self, sub)
 
     def poll(self, req, lock):                                  # worker thread: never raises
         try: self.state, self.err = read_status(req, lock), None

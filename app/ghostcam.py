@@ -1399,7 +1399,7 @@ class Card:
             b.pack(side='right', padx=(live.T.px(4) if lv < NLEV else live.T.px(16), 0)); self.chops[lv - 1] = b
         self.text = ttk.Label(sub, text='Not connected', style='Live.TLabel', wraplength=live.T.px(760))
         self.text.pack(anchor='w')
-        live.extra_poll.append(self.poll); live.extra_show.append(self.show)
+        live.add_part(self, sub)
 
     def poll(self, req, lock):                                  # worker thread: never raises
         try: self.state, self.err = Client(req, lock).status(), None

@@ -31,7 +31,7 @@ They use flash that romdrop also uses, so **romdrop files are not supported** he
 Choose **Per-firing dwell** under **Cut method** in the ignition cut's section. The plain *Dwell* method shortens the coil charge time for all cylinders together. This one decides again for every firing, so single sparks can be dropped. Brap and launch pops need it.
 
 ## Live switches
-Adds a **Live switches** tab. With the car connected and the engine running you can:
+Adds a **Live switches** tab. The tab shows only what the file in the car has. With the car connected and the engine running you can:
 - switch autoblip, smart flat shift and launch control on and off;
 - set the launch RPM;
 - set how hard you must be braking for a downshift blip: 0-15 km/h/s, 0 = every braked downshift. It changes at once. Lower it if a blip is missing, raise it if it blips in gentle traffic braking.
