@@ -504,6 +504,11 @@ class Client:
         if i < 1 or len(r) < i + 5: return None
         return decode(r[i + 1:i + 5])
 
+    def _send(self, payload):
+        """a command. The answer can get lost on the link: ask once more (it names the whole state, so twice does no harm)"""
+        try: return self._do(payload, quiet=True)
+        except ValueError: return self._do(payload, quiet=True)
+
     def status(self): return self._do(bytes([1, PID]))
 
     def set(self, on, step=None):
@@ -514,7 +519,7 @@ class Client:
                 if s is None: raise ValueError('the fan override is not in the file on this ECU')
                 step = s['step'] if 1 <= s['step'] <= 3 else START_STEP
             if step not in (1, 2, 3): raise ValueError(f'fan step must be 1-3 (got {step})')
-        s = self._do(cmd(on, step), quiet=True)
+        s = self._send(cmd(on, step))
         if s is None: raise ValueError('the fan override is not in the file on this ECU')
         if s['on'] != bool(on) or (on and s['step'] != step): raise ValueError('the ECU did not take the change. Try again.')
         return s

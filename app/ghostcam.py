@@ -1266,6 +1266,11 @@ class Client:
         if i < 1 or len(r) < i + 5: return None
         return decode(r[i + 1:i + 5])
 
+    def _send(self, payload):
+        """a command. The answer can get lost on the link: ask once more (it names the whole state, so twice does no harm)"""
+        try: return self._do(payload, quiet=True)
+        except ValueError: return self._do(payload, quiet=True)
+
     def status(self): return self._do(bytes([1, PID_ST]))
 
     def set(self, on, chop=None):
@@ -1276,9 +1281,9 @@ class Client:
                 if s is None: raise ValueError('ghost cam is not in the file on this ECU')
                 chop = s['chop'] if 1 <= s['chop'] <= NLEV else 3
             if chop not in range(1, NLEV + 1): raise ValueError(f'chop must be 1-5 (got {chop})')
-            s = self._do(bytes([1] + [PID_ST] * chop + [PID_CMD]), quiet=True)
+            s = self._send(bytes([1] + [PID_ST] * chop + [PID_CMD]))
         else:
-            s = self._do(bytes([1, PID_CMD, PID_CMD]), quiet=True)
+            s = self._send(bytes([1, PID_CMD, PID_CMD]))
         if s is None: raise ValueError('ghost cam is not in the file on this ECU')
         if s['on'] != bool(on) or (on and s['chop'] != chop): raise ValueError('the ECU did not take the change. Try again.')
         return s
