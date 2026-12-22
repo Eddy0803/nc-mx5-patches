@@ -15,7 +15,11 @@ These build on the main patches. **Live switches and the 95 / 99 maps are for LF
 | [95 / 99 octane maps](#95--99-octane-maps) | live switches |
 | [Exhaust flames](#exhaust-flames) | a car with **no catalytic converter**; rev-match and the shift controller for standing flames; per-firing dwell cut for long orange; OBD live data for the Live card |
 | [Torque reserve and fast spark](#torque-reserve-and-fast-spark) | the shift controller (LFJ1EE only) |
+| [Engine care](#engine-care) | nothing (OBD live data for its log values; LFJ1EE only) |
 | [Fuel cutoff switch](#fuel-cutoff-switch) | OBD live data; per-firing dwell cut to cut the spark too (LFJ1EE only) |
+| [Ghost cam](#ghost-cam) | OBD live data (LFJ1EE only) |
+| [Radiator fan override](#radiator-fan-override) | OBD live data (LFJ1EE only) |
+| [Live tuning](#live-tuning) | a tuning file on its own, with no other patch (LFJ1EE only, Windows program) |
 | [Injector learning](#injector-learning) | OBD live data (LFJ1EE only) |
 | [ECU torque in the datalog](#ecu-torque-in-the-datalog) | OBD live data (LFJ1EE only) |
 | [TC launch profile](#tc-launch-profile) | traction control (LFJ1EE only) |
@@ -29,7 +33,8 @@ Choose **Per-firing dwell** under **Cut method** in the ignition cut's section. 
 ## Live switches
 Adds a **Live switches** tab. With the car connected and the engine running you can:
 - switch autoblip, smart flat shift and launch control on and off;
-- set the launch RPM.
+- set the launch RPM;
+- set how hard you must be braking for a downshift blip: 0-15 km/h/s, 0 = every braked downshift. It changes at once. Lower it if a blip is missing, raise it if it blips in gentle traffic braking.
 
 The ECU remembers the choice when you switch the ignition off. A battery disconnect or a flash goes back to the settings in the file. Amber means the change waits until that feature is idle; autoblip changes when the clutch is up.
 
@@ -96,11 +101,38 @@ Air is slow: the throttle and intake take 0.1-0.3 s to change the torque. The sp
 
 Log the shift controller PIDs (71-75) with 78 (spark held back) and 79 (reserve pedal) the first time.
 
+## Engine care
+Three things a modern ECU does that this one doesn't. Each has its own tick box.
+- **Knock control at high revs:** the factory only pulls timing for knock up to 5250 rpm; above that the step is zero. This raises the limit (7000 rpm to start with) and limits the retard from 5500 rpm up to 5° (the factory table says 8°), because valve noise can pass for knock at high revs. The switch to the High Det maps and the fixed retard for a broken knock sensor stay as the factory has them. Log **Knock retard deg**: if it shows retard at the same revs on every pull with good fuel and safe timing, it is noise, so lower the rpm limit.
+- **Full-throttle fuel trim:** at full throttle the factory doesn't use the lambda sensor. This corrects the fuel to the ECU's own target (+10 % / -5 % at most) and remembers the trim at six engine speeds between 2000 and 7000 rpm. It learns after about a second at full throttle, and not with the clutch down, during a fuel cut, while sparks are being skipped, with a cold or faulty sensor, or when the target is richer than the sensor can read (11.4:1). Saving the patches after changing the injector, MAF or fuel tables starts the trims at zero again. A trim that sits at a limit means the MAF or injector data needs fixing.
+- **Smart alternator:** above 70 % pedal the charging voltage is lowered by 1.5 V (never under 13 V) for 15 s at most, then it charges normally for 30 s.
+
+Log values: 63 (**Full-throttle fuel trim %**) and 64 (**ECU lambda aim**, the ECU's real target; the standard "Commanded lambda" stays at 1.00 at full throttle).
+
 ## Fuel cutoff switch
 A switch on the Live tab that lets the engine crank without starting: for oil priming after an oil change, a compression test or checking the starter. It cuts every injector the way the factory's own fuel cuts do. With the per-firing dwell cut in the file the spark is cut too. The fuel pump keeps running.
 - It only switches on with the engine stopped (under 400 rpm), and it is **off at every key-on**.
 - On needs two PIDs in one request, so a scan tool reading PIDs can't switch it on by accident.
 
+
+## Ghost cam
+A lumpy big-cam idle at a standstill: more intake cam advance, a slow spark swing and a slightly higher idle. It makes no coil or injector cuts.
+- **Off until you switch it on** on the Live tab, where you also pick the chop, 1 to 5. The ECU remembers both at key-off. The five chops are set in the patch tab.
+- It eases out as soon as you touch the pedal or move, and steps aside for the shift controller.
+- **Bite-point idle comes with it and is always active** (set it to 0 to leave it out): while the clutch bites, under 10 km/h and with no pedal, the idle control holds 1200 rpm so the revs don't sag. **The car can move without your foot on the accelerator.** It sets the shift controller's own "revs go up by" to 0.
+
+## Radiator fan override
+A switch on the Live tab for the engine cooling fan. Off, the factory runs the fan as normal. On, it runs at the step you pick (1-3), and the factory can still go higher, never lower. The ECU remembers the switch at key-off, so switch it off when you are done.
+
+## Live tuning
+Change three tables while the engine runs: **VCT Target**, **Spark Target (High Fuel Demand, Low Det)** and the **full-throttle Fuel Target (Low Det)**. It is a **tuning file of its own**: ticking it unticks every other patch. Use it to find your values, then put them in your normal file.
+1. Tick **Live tuning** in the patch tab, set the limits, save and flash the file.
+2. Connect in tab 1. In **3. Edit tables**, open a table under "Live tuning parameters" and tick **Live**. Every edit goes to the car, and the cell the ECU is using is outlined.
+3. **Save edited file** keeps your values. The car goes back to the flashed tables at every key-off.
+
+- The ECU checks every value against the limits you set and refuses the rest. **Inside those limits you can still damage an engine:** watch knock retard and lambda, and change a little at a time.
+- When it hears knock the ECU can switch to its High Det tables. Live changes to spark and fuel do nothing there.
+- Have a second person drive or use a dyno. Don't edit tables while driving.
 
 ## Injector learning
 For new injectors. While you drive in closed loop, the ECU learns how far the injector flow (IPW Base) and dead time (Injector Battery Offset) are off. It learns from how the fuel trims change with the pulse width. NC Patcher reads what it learned over OBD, with the engine running or not, and writes corrected values into your file. It learns only when warm (70 °C), between 800 and 5000 rpm, at 12-15.5 V. A fuelling error that is the same at every pulse width (MAF scaling after an intake change, too) lands in IPW Base.
@@ -134,10 +166,14 @@ For the first seconds after a launch-control launch, the slip traction control a
 | Brap, smart flat shift | `FD400`–`FD7FF` | `FFFFAC90`–`AC99`, `ACC4`–`ACC7` | |
 | Exhaust flames | `E5000`–`E5BFF` | `FFFF3D00`–`3D3F` | `7A`–`7D` |
 | Torque reserve and fast spark | `E5C00`–`E65FF` | `FFFF3CE0`–`3CFF` | `78` `79` |
+| Engine care | `E2000`–`E27FF` | `FFFF3E00`–`3E3F` | `63` `64` |
 | Fuel cutoff switch | `E3400`–`E37FF` | `FFFFAC80`–`AC85` | `6F` `70` `7E` |
+| Ghost cam | `E2C00`–`E33FF` | `FFFF3DA0`–`3DE3` | `DB` `DC` |
+| Radiator fan override | `E2800`–`E2BFF` | `FFFF3DE8`–`3DF7` | `7F` |
+| Live tuning (its own file) | `FB400`–`FBFFF` | `FFFF1800`–`1FF3`, `FFFFAC40`–`AC6F` | `B7`–`BE` `CE` `D0`–`D7` `DA`–`DD` `DF` |
 | Injector learning | `FB000`–`FB3FF` | `FFFFAC9F`, `FFFF2BAA`–`2BFF` | `EC` `ED` |
 | ECU torque in the datalog | `FD020`–`FD0EF` | | `E9`–`EB` |
 | TC launch profile | `FCC00`–`FCFFF` | `FFFFAC9A`–`AC9D`, `ACF4`–`ACFF` | |
 | Torque-demand pedal | `FCB00`–`FCBFF`, `FDE00`–`FDFFF` | `FFFFAC9E`, `ACE4`–`ACE7` | |
 
-The code and its self-tests are in `app/` (`cutchain.py`, `livesw.py`, `multimap.py`, `lcpop.py`, `shiftctl.py`, `heatguard.py`, `fsplus.py`, `flames.py`, `sparkres.py`, `crankcut.py`, `injlearn.py`, `tqlog.py`, `tqmap.py`, `tcprof.py`, `tqdemand.py`). `python tests/addons.py stock.bin` builds every combination and tests it; `python tests/addons_extra.py stock.bin` does the same for the last six.
+The code and its self-tests are in `app/` (`cutchain.py`, `livesw.py`, `multimap.py`, `lcpop.py`, `shiftctl.py`, `heatguard.py`, `fsplus.py`, `flames.py`, `sparkres.py`, `enginecare.py`, `ghostcam.py`, `fanctl.py`, `livetune.py`, `crankcut.py`, `injlearn.py`, `tqlog.py`, `tqmap.py`, `tcprof.py`, `tqdemand.py`). `python tests/addons.py stock.bin` builds every combination and tests it; `python tests/addons_extra.py stock.bin` does the same for the extras after them.

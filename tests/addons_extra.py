@@ -1,5 +1,6 @@
-"""The LFJ1EE extras added in 1.3: TC launch profile, torque-demand pedal, ECU torque PIDs, injector learning,
-torque reserve and fast spark, fuel cutoff switch. Built in whole files the way NC Patcher builds them.
+"""The LFJ1EE extras added from 1.3 on: TC launch profile, torque-demand pedal, ECU torque PIDs, injector learning,
+torque reserve and fast spark, fuel cutoff switch, ghost cam, radiator fan override, engine care, and the live tuning
+file on its own. Built in whole files the way NC Patcher builds them.
 
 usage:  python tests/addons_extra.py <stock LFJ1EE .bin> [more .bin ...]
 
@@ -13,12 +14,13 @@ REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 sys.path.insert(0, os.path.join(REPO, 'app'))
 import core                                                    # noqa: E402
 import patchrm, fsplus, tcprof, tqdemand, tqlog, injlearn, lcpop, shiftctl, flames, heatguard, cutchain, sparkres, \
-    livesw, multimap, crankcut                                 # noqa: E402
+    livetune, livesw, multimap, crankcut, ghostcam, fanctl, enginecare      # noqa: E402
 MODS = (patchrm, fsplus, tcprof, tqdemand, tqlog, injlearn, lcpop, shiftctl, flames, heatguard, cutchain, sparkres,
-        livesw, multimap, crankcut)                            # the order the app attaches them
+        livetune, livesw, multimap, crankcut, ghostcam, fanctl, enginecare)      # the order the app attaches them
 ST = {m: m.attach_core() for m in MODS}
-NEW = (tcprof, tqdemand, tqlog, injlearn, sparkres, crankcut)
-KEYS = {tcprof: 'tcp', tqdemand: 'tqd', tqlog: 'tqlog', injlearn: 'injl', sparkres: 'sparkres', crankcut: 'crankcut'}
+NEW = (tcprof, tqdemand, tqlog, injlearn, sparkres, crankcut, ghostcam, fanctl, enginecare)
+KEYS = {tcprof: 'tcp', tqdemand: 'tqd', tqlog: 'tqlog', injlearn: 'injl', sparkres: 'sparkres', crankcut: 'crankcut',
+        ghostcam: 'ghostcam', fanctl: 'fanctl', enginecare: 'enginecare', livetune: 'ltune'}
 fails = []
 
 
@@ -32,7 +34,7 @@ def build(rom, A, want, tc=True):
     r = bytearray(rom)
     for m in MODS: ST[m]['want'] = False if 'want' in ST[m] else None
     ST[fsplus]['want'] = dict(fsplus.DEFAULTS, BEN=0.0, SMEN=0.0)
-    for m in (tcprof, tqdemand): ST[m]['want'] = None; ST[m]['drop'] = True     # unticked in the app: taken out with its settings
+    for m in (tcprof, tqdemand, livetune): ST[m]['want'] = None; ST[m]['drop'] = True     # unticked in the app: taken out with its settings
     for m, w in want.items(): ST[m]['want'] = w; ST[m].pop('drop', None)
     try:
         ig = {'LAUNCH': 4000.0, 'FS': 6500.0}
@@ -40,7 +42,7 @@ def build(rom, A, want, tc=True):
         notes = core.patch(r, A, ig, {'EN': 1.0, 'UPEN': 1.0, 'ASEN': 1.0}, None, tc=tcv, obd=True)
     finally:
         for m in MODS: ST[m]['want'] = None
-        for m in (tcprof, tqdemand): ST[m].pop('drop', None)
+        for m in (tcprof, tqdemand, livetune): ST[m].pop('drop', None)
         ST[tqlog]['want'] = True
     return r, notes
 
@@ -57,10 +59,13 @@ CASES = (
     ('injector learning', {injlearn: True}, {'injlearn'}),
     ('torque reserve and fast spark', {shiftctl: dict(shiftctl.DEFAULTS), sparkres: dict(sparkres.DEFAULTS)}, {'sparkres'}),
     ('fuel cutoff switch', {cutchain: True, livesw: {}, crankcut: True}, {'crankcut'}),
+    ('ghost cam', {ghostcam: {}}, {'ghostcam'}),
+    ('radiator fan override', {fanctl: True}, {'fanctl'}),
+    ('engine care', {enginecare: {}}, {'enginecare'}),
     ('all of them', {tcprof: dict(tcprof.DEFAULTS, EN=1.0), tqdemand: dict(tqdemand.DEFAULTS), tqlog: True, injlearn: True,
                      shiftctl: dict(shiftctl.DEFAULTS), sparkres: dict(sparkres.DEFAULTS), cutchain: True, livesw: {},
-                     crankcut: True},
-     {'tcprof', 'tqdemand', 'tqlog', 'injlearn', 'sparkres', 'crankcut'}))
+                     crankcut: True, ghostcam: {}, fanctl: True, enginecare: {}},
+     {'tcprof', 'tqdemand', 'tqlog', 'injlearn', 'sparkres', 'crankcut', 'ghostcam', 'fanctl', 'enginecare'}))
 
 
 def lfj1ee(rom, A):
@@ -79,7 +84,29 @@ def lfj1ee(rom, A):
         base = {m: w for m, w in want.items() if m not in NEW}
         out, _ = build(r, A, base); ref, _ = build(rom, A, base)
         check(f'{name}: taken out, the file without it is back', out == ref, [hex(i) for i in range(len(out)) if out[i] != ref[i]][:4])
+    tuning_file(rom, A)
     print(f'      {time.time() - t0:.0f} s')
+
+
+def tuning_file(rom, A):
+    """live tuning: a file of its own, with no other patch"""
+    def make(src, on):
+        r = bytearray(src)
+        for m in MODS: ST[m]['want'] = False if 'want' in ST[m] else None
+        for m in (tcprof, tqdemand, livetune): ST[m]['want'] = None; ST[m]['drop'] = True
+        if on: ST[livetune]['want'] = {}; ST[livetune].pop('drop')
+        try: core.patch(r, A, None, None, None, tc=None, obd=False)
+        finally:
+            for m in MODS: ST[m]['want'] = None
+            for m in (tcprof, tqdemand, livetune): ST[m].pop('drop', None)
+            ST[tqlog]['want'] = True
+        return r
+    r = make(rom, True)
+    check('live tuning: in the file, and nothing else of these', has(r, A) == {'livetune'}, has(r, A))
+    line, bad = core.emulate(bytes(r), A, [])['livetune']
+    check('live tuning: self-test', line == 'ALL PASS' and not bad, list(bad)[:3] if line != 'ALL PASS' else '')
+    check('live tuning: saving again changes nothing', make(r, True) == r)
+    check('live tuning: taken out, the file without it is back', make(r, False) == make(rom, False))
 
 
 def other(name, rom, A):
@@ -92,7 +119,8 @@ def areas():
     A = [('tcprof', tcprof.AREA, tcprof.AREA_END), ('tqdemand code', tqdemand.CODE, tqdemand.CODE_END),
          ('tqdemand tables', tqdemand.TAREA, tqdemand.TAREA_END), ('tqlog', tqlog.AREA, tqlog.AREA_END),
          ('injlearn', injlearn.AREA, injlearn.AREA_END), ('sparkres', sparkres.AREA, sparkres.AREA_END),
-         ('crankcut', crankcut.AREA, crankcut.AREA_END)]
+         ('crankcut', crankcut.AREA, crankcut.AREA_END), ('ghostcam', ghostcam.AREA, ghostcam.AREA_END),
+         ('fanctl', fanctl.AREA, fanctl.AREA_END), ('enginecare', enginecare.AREA, enginecare.AREA_END)]
     A += [(m.__name__, m.AREA, m.AREA_END) for m in (fsplus, lcpop, shiftctl, heatguard, flames, livesw, multimap)]
     A += [('99 set', multimap.ALT, multimap.ALT_END), ('cutchain', 0xFB400, 0xFB480), ('flat-foot upshift', shiftctl.FT_AREA, shiftctl.FT_END)]
     A += [(k, *v) for k, v in core.RV.LY.FLASH.items()]
@@ -100,7 +128,8 @@ def areas():
     bad = [(x[0], y[0]) for x, y in zip(A, A[1:]) if x[2] > y[1] and not (x[0] in core.RV.LY.FLASH and y[0] in core.RV.LY.FLASH)]
     check('flash areas do not overlap', not bad, bad or '')
     pids = {'tqlog': set(tqlog.PIDS), 'injlearn': set(injlearn.PIDS), 'sparkres': set(sparkres.PIDS), 'crankcut': {crankcut.PID_ST, crankcut.PID_ON, crankcut.PID_OFF}, 'shiftctl': set(shiftctl.PIDS),
-            'heatguard': set(heatguard.PIDS), 'flames': set(flames.PIDS), 'lcpop': set(lcpop.HZ_PIDS) | {lcpop.PID}}
+            'heatguard': set(heatguard.PIDS), 'flames': set(flames.PIDS), 'lcpop': set(lcpop.HZ_PIDS) | {lcpop.PID},
+            'ghostcam': {0xDB, 0xDC}, 'fanctl': {0x7F}, 'enginecare': set(enginecare.PIDS)}
     bad = [(a, b) for a in pids for b in pids if a < b and pids[a] & pids[b]]
     check('OBD PIDs are not shared', not bad, bad or '')
 

@@ -35,9 +35,9 @@ Push limits and the driver's pedal (21 Dec, car logs: a blip opened 30 % at 2000
 again and the clutch came up on that air: a jolt; an upshift hold caught a dip with 24 %). The engine model is fitted to the
 car's MAF: load = L0 x 1000/rpm + K x (throttle - TZ) x sqrt(1000/rpm), at most LMAX (the straight line from before was 1.5-2x
 short above 17 % throttle). The push (the gain x error part of the wanted rpm/s) is at most PMU Nm in a hold (Ford: 30) and
-PMD in a blip, and PMR once the revs were within 50 rpm of the target in this clutch press (flags 32). In an upshift hold the
-driver's pedal over MaxPedal no longer ends it up to PTR %: out = min(theirs, ours), so the revs stay at the next gear
-(the flat-foot block does that step). Older files: the straight-line model values and STRU 2.0 are replaced at install.
+PMD in a blip, and PMR once the revs were within 50 rpm of the target in this clutch press (flags 32). An upshift hold is
+a floor, as Ford's: the driver's pedal over MaxPedal no longer ends it up to PTR %, and out = max(theirs, ours): their pedal
+is never lowered (a trim to the next gear's revs, 21 Dec, is out again: it felt like the throttle being taken away). Older files: the straight-line model values and STRU 2.0 are replaced at install.
 
 Idle creep in gear (Ford's idle drive, cVcDtcRct: a feed-forward torque for the gearbox drag and the car's rolling load,
 faded in by how locked the clutch is, so the idle doesn't sag and the car creeps smoothly). The NC has no clutch slip
@@ -112,7 +112,7 @@ NAMES = {'OFSU': 'Upshift: rpm above the next gear', 'OFSD': 'Downshift: rpm abo
          'STRU': 'Upshift strength', 'STRD': 'Downshift strength', 'STOP': 'Downshift: ease off early (s)',
          'TU': 'Upshift time limit (s)', 'TD': 'Downshift time limit (s)',
          'PMU': 'Upshift: most push (Nm)', 'PMD': 'Downshift: most push (Nm)',
-         'PMR': 'Most push once the revs were at the target (Nm)', 'PTR': 'Upshift: trim your pedal up to (%, 0 = off)',
+         'PMR': 'Most push once the revs were at the target (Nm)', 'PTR': 'Upshift: hold stays on under your pedal up to (%)',
          'ASR': 'Anti-stall: hold above (rpm)', 'ASU': 'Pulling away: revs go up by (rpm)', 'ASM': 'Anti-stall: most pedal (%)',
          'FTEN': 'Flat-foot upshift: shut the throttle (1 on, 0 off)', 'FTPED': 'Flat-foot upshift: pedal at least (%)',
          'FTMRG': 'Flat-foot upshift: open again at next gear + (rpm)', 'FTLEAD': 'Flat-foot upshift: open again early by (s)',
@@ -471,7 +471,7 @@ d_go2:
 {k('T_PMAX', 'fr0')}
     fcmp/gt fr9,fr0             ; MaxPedal > real pedal
     bt d_ok
-    tst r5,r5                   ; on the pedal: only an upshift hold goes on (it trims the pedal), up to PTR %
+    tst r5,r5                   ; on the pedal: only an upshift hold goes on (under it, as a floor), up to PTR %
 {go(0, 'd_no')}
     mov r6,r0
     cmp/eq #2,r0
@@ -1434,19 +1434,6 @@ t_q2:
 ; =============== FT: from the shift controller's way out. fr3 = outgoing pedal. Uses r0-r2, r5, r7, fr0-fr2, fr4-fr11
 FT:
     li r7,S
-    mov.b @(1,r7),r0            ; an upshift hold with the driver on the pedal (over MaxPedal, up to PTR): out =
-    cmp/eq #1,r0                ; min(theirs, ours): the revs no higher than the next gear
-    bf q_tr0
-{k('PEDAL', 'fr0')}
-{k('T_PMAX', 'fr1')}
-    fcmp/gt fr1,fr0
-    bf q_tr0
-{ld('log', 'fr1')}
-    fcmp/gt fr1,fr3
-    bf q_tr0
-    fmov fr1,fr3
-{st('pu', 'fr3')}
-q_tr0:
     mov r7,r5
     add #{FTS},r5               ; r5 = &state, r5 + 1 = calls
     li r1,CLUTCH
@@ -2136,8 +2123,10 @@ def selftest(rom, A, full=False):
         check('hold: on after it, pedal added, cross-check told', dn(6) > 0 and e.state == 1 and e.flag == 1)
         check('  target = 4th gear at that speed', abs(e.rf(S + O['tgt']) - 70.0 * k[3]) < 2, f'{e.rf(S + O["tgt"]):.0f}')
         check('  real pedal larger than it: the real one', abs(dn(1, pedal=2.9, rpm=4500.0) - 2.9) < 1e-4)
-        u = dn(1, pedal=8.0, rpm=70.0 * k[3] + 300)
-        check('  on the pedal (up to PTR): still holding, the pedal trimmed to the next gear', e.state == 1 and u < 8.0, f'{u:.2f} {e.state}')
+        for ped in (3.5, 8.0, 19.0):
+            u = [dn(1, pedal=ped, rpm=70.0 * k[3] + d) for d in (-600, -100, 0, 100, 300, 1500)]
+            check(f'  on the pedal at {ped:g} % (up to PTR): still holding, never less than the driver\'s pedal', e.state == 1 and min(u) >= ped - 1e-4
+                  and max(u[3:]) < ped + 1e-4, str([round(x, 2) for x in u]))
         u = dn(1, pedal=8.0, rpm=70.0 * k[3] - 300)
         check('    under the next gear: at least the driver\'s pedal (the hold may add)', e.state == 1 and u >= 8.0 - 1e-4, f'{u:.2f}')
         check('  accelerator over PTR: over at once', dn(1, pedal=25.0) == 25.0 and e.state == 0)
@@ -2400,7 +2389,7 @@ _FULL = {'OFSU': 'Upshift RPM above Next Gear', 'OFSD': 'Downshift RPM above Nex
          'IDLE': 'Engine Model - Idle Throttle', 'KP': 'Engine Model - Throttle per Pedal', 'ASR': 'Anti-Stall Holds above RPM', 'ASU': 'Pulling Away - RPM Rise',
          'ASM': 'Anti-Stall Maximum Pedal', 'BITE': 'Pulling Away - Extra Load that Means the Clutch Bites',
          'PMU': 'Upshift Most Push', 'PMD': 'Downshift Most Push', 'PMR': 'Most Push after Reaching the Target',
-         'PTR': 'Upshift - Trim the Driver Pedal up to',
+         'PTR': 'Upshift - Hold Stays On under the Driver Pedal up to',
          'FTEN': 'Flat-Foot Upshift - Shut the Throttle (1 = on)', 'FTPED': 'Flat-Foot Upshift - Minimum Pedal',
          'FTMRG': 'Flat-Foot Upshift - Open Again at Next Gear plus', 'FTLEAD': 'Flat-Foot Upshift - Open Again Early by',
          'FTVMIN': 'Flat-Foot Upshift - Minimum Speed', 'FTMAX': 'Flat-Foot Upshift - Shut for at Most', 'FTCL': 'Flat-Foot Upshift - Pedal While Shut',
@@ -2514,8 +2503,8 @@ def check_form(d):
 
 HINT = ('One controller for all three boxes above: next gear up (hold), next gear down (blip), and just under idle '
         '(anti-stall). It replaces rev-match\'s own controllers on this calibration. The 3 brake taps are gone: use the Live switches (Autoblip). '
-        'Its push is limited the way Ford limits its hold (most push, less once the revs were at the target), and in an upshift '
-        'with your foot lightly on the pedal (up to the trim limit) it keeps the revs at the next gear instead of over it. '
+        'Its push is limited the way Ford limits its hold (most push, less once the revs were at the target). In an upshift it only '
+        'ever adds throttle: your own pedal always goes through in full. '
         'Idle creep (Ford\'s idle drive): in gear with the clutch up, rolling slowly with your foot off, it adds a little pedal '
         'so the idle doesn\'t sag and the car creeps smoothly; more when cold, gone at once when the clutch goes down.')
 

@@ -1,8 +1,8 @@
 # NC Patcher (Windows app)
 
-A point-and-click way to use everything in this repo: drag in your ECU file, choose the features, and save a patched file to flash with NC Flash. It knows 85 manual calibrations out of the box (see [calibrations.md](calibrations.md)), and connects to the car through a J2534 interface to find the pedal switch addresses, with a guide for the first run. It has four tabs, **1. Check my car**, **2. Patch my ECU file**, **3. Edit tables** and **4. Datalog**, plus **Report a problem** and **Request a feature** buttons at the top. It works with any J2534 interface (Tactrix OpenPort 2.0, OBDX, ...) and never writes to or flashes the ECU: flash the saved file with NC Flash.
+A point-and-click way to use everything in this repo: drag in your ECU file, choose the features, save a patched file and flash it. It knows 85 manual calibrations out of the box (see [calibrations.md](calibrations.md)), and connects to the car through a J2534 interface to find the pedal switch addresses, with a guide for the first run. It has five tabs, **1. Check my car**, **2. Patch my ECU file**, **3. Edit tables**, **4. Datalog** and **Flash**, plus **Report a problem** and **Request a feature** buttons at the top. It works with any J2534 interface (Tactrix OpenPort 2.0, OBDX, ...) and writes to the ECU only from the **Flash** tab (and the Live switches and live tuning, if your file has them).
 
-**Version 0.9.42 is a beta:**
+**Version 2.1 is a beta:**
 - **Proven:** patching gives exactly the same results as the scripts, and that's tested.
 
 ## Download and run
@@ -32,7 +32,7 @@ Two buttons at the top right of the window, on every tab. They open a short form
 - It goes to the project's Google Form. **Save to file...** keeps a copy instead (or as well), for example to post as a GitHub issue.
 
 ## Tab 1: Check my car (J2534)
-**Start here.** The patches need to know which RAM bytes your ECU uses for the **clutch and brake switches**. This tab finds them on your car, step by step. **The app never flashes the ECU, and this tab only reads.** The one thing it can change on the car is what you press on the *Live switches* tab (LFJ1EE files with that feature, see [extras.md](extras.md#live-switches)).
+**Start here.** The patches need to know which RAM bytes your ECU uses for the **clutch and brake switches**. This tab finds them on your car, step by step. **This tab only reads.** The one thing it can change on the car is what you press on the *Live switches* tab (LFJ1EE files with that feature, see [extras.md](extras.md#live-switches)).
 
 The first time you open the app, a **guide** at the top of this tab walks you through it. It shows one instruction at a time and highlights the button to press:
 1. **Plug in your interface,** ignition ON, engine OFF. Choose the interface in the bar at the bottom of the window and click **Connect**. The app identifies the ECU by reading its calibration ID.
@@ -96,7 +96,7 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
    - removes old entries earlier versions added that are no longer used (only this project's own, matched by exact name and address; other patches' tables are left alone).
    
    It lists what it changed. See [ncflash-ecuflash.md](ncflash-ecuflash.md#what-the-script-does).
-6. **Flash** the saved file with NC Flash. Do a **Full Flash** the first time, then test one feature at a time with a datalog.
+6. **Flash** the saved file in the [Flash tab](#flash-tab), or with NC Flash. Do a **Full Flash** the first time, then test one feature at a time with a datalog.
 
 **ECU addresses box:** the RAM bytes the patches read, filled in when you drop a file. Each one says where its value came from:
 - **Clutch and brake switches:** the addresses from the car check (tab 1) if you've done it; otherwise the calibration's usual addresses (on calibrations other than LFJ1EE, do the car check first).
@@ -170,6 +170,17 @@ The tab is laid out like a scan-tool dashboard (HP Tuners' VCM Scanner style). T
   - **Mazda (mode $22):** knock retard and most of Mazda's own values, on any NC ECU (the signed ones and the neutral switch are only in tab 4).
 
   **Defaults**, **All** and **None** set the ticks; fewer channels give more samples per second. Check a log appears and the values look right.
+
+## Flash tab
+Reads and flashes the ECU with NC Patcher's own loader, through the connection you made in tab 1. Engine **off**, ignition **on**, a battery charger connected.
+- **Fast read:** the whole 1 MB, saved in the Flash folder. That copy is replaced after each verified flash, so **keep your first read somewhere safe**.
+- **Dynamic Flash:** only the blocks that differ from the file. **Full Flash:** every block from 0x2000. The boot loader below that is never erased or written, so a flash that stops halfway can be repeated: ignition off 10 s, on, connect, flash the same file again.
+- After a flash every block is checked against the file, and the ECU restarts by itself. **Verify** repeats that check later.
+- **Black box:** after a flash that stopped, says where it stopped. Use it before switching the ignition off.
+- **Tests (optional):** the loader probe and the FWE test read registers and erase nothing.
+- **ECU password:** the password that unlocks the ECU is in the file. You can change it in a copy of the file or put the stock one back. **If you change it, write it down:** other tools can't read or flash the ECU without it.
+
+The Flash tab is in the released `NCPatcher.exe`. Its code is not in this repository, so a program you start from the source doesn't have it.
 
 ## How it reads memory (and why it's beta)
 The NC's "read memory by address" request format isn't publicly documented. On connecting, the app **tries a few standard encodings** and keeps the one that returns the calibration ID out of ROM, so it checks itself. If every read is refused, it tries a standard (non-programming) diagnostic session once. If it can't connect on yours, the log shows each format's reply; please open an issue with it.

@@ -1,0 +1,671 @@
+"""Radiator fan override (LFJ1EE): a switch on the apps' Live tab for the engine cooling fan.
+
+  Off   the factory runs the fan as normal (nothing is changed).
+  On    the fan runs at the step picked, 1, 2 or 3. The factory can still go higher (a hot engine or the A/C still
+        gets more fan), never lower.
+
+How the factory runs it (LFJ1EE): there is no fan speed output, only three relays. Each fan step switches a set of them,
+from the relay-mask words at 0xBFA00 / 02 / 04 (step 1 / 2 / 3; stock 0x1000, 0x1010, 0x1110: bit 0x1000 = relay 1,
+0x0100 = relay 2, 0x0010 = relay 3). The step (0-3, FFFF9FFE) follows coolant temperature and the A/C; the tasks
+0x98BE8 / 0x98B64 turn it into the relay requests FFFFA003 / 04 / 05, and the driver task 0x98992 (task-table entry
+0x1564C) sets the relay outputs FFFF9FE4 / E5 / E6 and the port pins from them. FFFF9170 = 1 is the factory's own
+"all fans off" (e.g. while cranking): then nothing is added.
+
+Hook: the driver's task-table entry -> FAN: while on, the picked step's relays are added (OR) to the requests, then
+the factory driver runs. Off, or the step out of 1-3: the factory driver runs alone.
+
+PID 0x7F (mode $01; the last free one), chained on the OBD live data patch's SUP / DATA pointers. Every 0x7F answers
+the status. 0x7Fs less than 5 ms apart (the PIDs of one request) count up; any other PID or a longer gap starts again.
+  count 1-2   status only (a datalogger polling 0x7F, even twice in a row, never changes anything)
+  count 3     OFF                  count 4 / 5 / 6   ON at step 1 / 2 / 3
+So: status 01 7F; off 01 7F 7F 7F; on at step 2 01 7F 7F 7F 7F 7F. The app waits 6 ms before a command.
+  status 4 bytes: b0 0x50 | on 1 | the factory's all-off now 2   b1 picked step   b2 factory step (FFFF9FFE)
+                  b3 relays now (FFFF9FE4 | 9FE5 << 1 | 9FE6 << 2)
+
+Keep-alive RAM FFFF3DE8-3DF7 (survives key-off; a file with other code, or memory lost, starts OFF at step 2):
+  +0 u8 0x46  +1 u8 on  +2 u8 step 1-3  +3 u8 0xB9  +4 u32 the file's stamp  +8 u32 TCNT0 at the last 0x7F  +C u8 count
+Flash 0xE2800-0xE2BFF (just below ghost cam).
+"""
+import struct, zlib
+
+import core as _core
+import sh2text
+import lcpop as LP
+
+AD, LY, OB = LP.AD, LP.LY, LP.OB
+
+AREA, AREA_END = 0xE2800, 0xE2C00
+VER, PREV_TASK, PREV_SUP, PREV_DATA, STAMP = (AREA + 4 * i for i in range(5))
+VERSION = 0x46414E31                    # 'FAN1'
+CODE = AREA + 0x40
+TASK_LIT, TASK_FN = 0x1564C, 0x98992    # the fan relay driver's entry in the task table
+MASKS = 0xBFA00                         # 3 x u16: the relays of fan step 1 / 2 / 3
+REQ = (0xFFFFA003, 0xFFFFA004, 0xFFFFA005)      # relay 1 / 2 / 3 requests (the driver reads these)
+OUT = (0xFFFF9FE4, 0xFFFF9FE5, 0xFFFF9FE6)      # relay 1 / 2 / 3 as driven
+BITS = (0x1000, 0x0100, 0x0010)
+STEP_NOW = 0xFFFF9FFE                   # the factory's fan step 0-3
+ALLOFF = 0xFFFF9170                     # u8 1: the factory switches every fan relay off
+TCNT0 = 0xFFFFF430
+S = 0xFFFF3DE8
+S_END = S + 0x10
+PID = 0x7F
+ARM_TICKS = 20000                       # 5 ms of TCNT0 (4 MHz)
+START_STEP = 2
+OTHER_PIDS = set(range(0x61, 0x7F)) | set(range(0x81, 0xA0)) | set(range(0xA1, 0xC0)) | set(range(0xC1, 0x100))
+assert not any(a < AREA_END and AREA < e for a, e in LY.FLASH.values()), 'fan override flash overlaps a public patch'
+assert PID not in OTHER_PIDS and not any(lo <= PID <= hi for lo, hi in OB.RANGES)
+assert S >= 0xFFFF3DE4 and S_END <= 0xFFFF3E00        # ghost cam ends at 3DE3
+
+u32 = lambda b, a: struct.unpack_from('>I', b, a)[0]
+u16 = lambda b, a: struct.unpack_from('>H', b, a)[0]
+
+
+def supported(A):
+    return bool(A) and A.get('cal') == 'LFJ1EE'
+
+
+# ---------------------------------------------------------------- ECU code
+_SRC = '''
+; =============== FAN: the relay driver's task. While on, the picked step's relays are added to the requests
+FAN:
+    li r7,S
+    mov.l @r7,r0
+    li r3,0xFF0000FF
+    and r3,r0
+    li r3,0x460000B9
+    cmp/eq r3,r0
+    bf f_new
+    mov.l @(4,r7),r0
+    li r1,STAMP
+    mov.l @r1,r1
+    cmp/eq r1,r0
+    bt f_ok
+f_new:                          ; memory lost or made for another file: off, the starting step
+    mov #0,r2
+    mov.l r2,@r7
+    mov.l r2,@(8,r7)
+    mov.l r2,@(12,r7)
+    mov #0x46,r0
+    mov.b r0,@r7
+    mov #-71,r0                 ; 0xB9
+    mov.b r0,@(3,r7)
+    mov #START_STEP,r0
+    mov.b r0,@(2,r7)
+    li r1,STAMP
+    mov.l @r1,r1
+    mov.l r1,@(4,r7)
+f_ok:
+    mov.b @(1,r7),r0
+    cmp/eq #1,r0
+    bf f_go
+    li r1,ALLOFF
+    mov.b @r1,r0
+    cmp/eq #1,r0
+    bt f_go                     ; the factory has every fan off: leave it
+    mov.b @(2,r7),r0
+    extu.b r0,r0
+    add #-1,r0
+    mov #2,r1
+    cmp/hi r1,r0
+    bt f_go                     ; not step 1-3: nothing
+    add r0,r0
+    li r1,MASKS
+    add r0,r1
+    mov.w @r1,r2                ; r2 = this step's relay mask
+    mov #1,r3
+    mov r2,r0
+    shlr8 r0
+    tst #0x10,r0                ; 0x1000: relay 1
+    bt f_r2
+    li r1,REQ1
+    mov.b r3,@r1
+f_r2:
+    tst #0x01,r0                ; 0x0100: relay 2
+    bt f_r3
+    li r1,REQ2
+    mov.b r3,@r1
+f_r3:
+    mov r2,r0
+    tst #0x10,r0                ; 0x0010: relay 3
+    bt f_go
+    li r1,REQ3
+    mov.b r3,@r1
+f_go:
+    li r1,PREV_TASK
+    mov.l @r1,r1
+    jmp @r1
+    nop
+    .pool
+
+; =============== SUP (r4 = mode, r5 = pid) -> r0 = 0 for ours
+SUP:
+    exts.b r5,r0
+    cmp/eq #127,r0
+    bt s_y
+    li r1,PREV_SUP
+    mov.l @r1,r1
+    jmp @r1
+    nop
+s_y:
+    rts
+    mov #0,r0
+    .pool
+
+; =============== DATA (r4 = pid, r5 = buffer) -> r0 = bytes. Uses r0-r3, r6, r7
+DATA:
+    li r7,S
+    exts.b r4,r0
+    cmp/eq #127,r0
+    bt d_me
+    mov #0,r0
+    mov.b r0,@(12,r7)           ; any other PID: the count starts again
+    li r1,PREV_DATA
+    mov.l @r1,r1
+    jmp @r1
+    nop
+d_me:
+    mov.b @r7,r0                ; memory not set up yet (the task has not run): zeros, no count
+    cmp/eq #0x46,r0
+    bt d_m1
+    mov #0,r0
+    mov.b r0,@r5
+    mov.b r0,@(1,r5)
+    mov.b r0,@(2,r5)
+    mov.b r0,@(3,r5)
+    rts
+    mov #4,r0
+d_m1:
+    li r1,TCNT0
+    mov.l @r1,r3
+    mov.l @(8,r7),r0
+    mov.l r3,@(8,r7)
+    sub r0,r3
+    li r1,ARMT
+    cmp/hi r1,r3
+    bt d_one
+    mov.b @(12,r7),r0
+    extu.b r0,r0
+    mov #6,r1
+    cmp/hs r1,r0
+    bt d_cnt
+    add #1,r0
+    bra d_cnt
+    nop
+d_one:
+    mov #1,r0
+d_cnt:
+    mov.b r0,@(12,r7)
+    mov r0,r6
+    mov #3,r1
+    cmp/hs r1,r6
+    bf d_ans                    ; 1-2: status only
+    cmp/eq r1,r6
+    bf d_on
+    mov #0,r0                   ; 3: off
+    bra d_ans
+    mov.b r0,@(1,r7)
+d_on:
+    mov r6,r0                   ; 4-6: on at step 1-3
+    add #-3,r0
+    mov.b r0,@(2,r7)
+    mov #1,r0
+    mov.b r0,@(1,r7)
+d_ans:
+    mov.b @(1,r7),r0
+    and #1,r0
+    mov r0,r6
+    li r1,ALLOFF
+    mov.b @r1,r0
+    cmp/eq #1,r0
+    bf d_a1
+    add #2,r6
+d_a1:
+    mov #0x50,r0
+    or r6,r0
+    mov.b r0,@r5
+    mov.b @(2,r7),r0
+    mov.b r0,@(1,r5)
+    li r1,STEP_NOW
+    mov.b @r1,r0
+    mov.b r0,@(2,r5)
+    mov #0,r6
+    li r1,OUT1
+    mov.b @r1,r0
+    tst r0,r0
+    bt d_b1
+    add #1,r6
+d_b1:
+    li r1,OUT2
+    mov.b @r1,r0
+    tst r0,r0
+    bt d_b2
+    add #2,r6
+d_b2:
+    li r1,OUT3
+    mov.b @r1,r0
+    tst r0,r0
+    bt d_b3
+    add #4,r6
+d_b3:
+    mov r6,r0
+    mov.b r0,@(3,r5)
+    rts
+    mov #4,r0
+    .pool
+'''
+
+_CACHE = {}
+
+
+def assemble(A=None):
+    if 'c' in _CACHE: return _CACHE['c']
+    sym = dict(S=S, STAMP=STAMP, PREV_TASK=PREV_TASK, PREV_SUP=PREV_SUP, PREV_DATA=PREV_DATA, MASKS=MASKS, ALLOFF=ALLOFF,
+               STEP_NOW=STEP_NOW, TCNT0=TCNT0, ARMT=ARM_TICKS, START_STEP=START_STEP,
+               REQ1=REQ[0], REQ2=REQ[1], REQ3=REQ[2], OUT1=OUT[0], OUT2=OUT[1], OUT3=OUT[2])
+    code, L = sh2text.assemble(_SRC, CODE, sym)
+    assert CODE + len(code) <= AREA_END, f'fan override code ends 0x{CODE + len(code):05X}'
+    _CACHE['c'] = (code, L)
+    return code, L
+
+
+# ---------------------------------------------------------------- install / remove
+def installed(rom, A=None):
+    return len(rom) >= AREA_END and u32(rom, VER) == VERSION
+
+
+def stamp(rom):
+    """a word that changes with the file (all but our own area and the checksum table): the switch's memory made for
+    another file starts off"""
+    b = bytes(rom[:AREA]) + bytes(rom[AREA_END:0xFF650]) + bytes(rom[0xFF650 + 12 * 35:])
+    v = zlib.crc32(b)
+    return v if v not in (0, 0xFFFFFFFF) else VERSION
+
+
+def step_relays(rom, step):
+    """-> (relay 1, 2, 3) the factory switches on at fan step 1-3 (from its mask words)"""
+    m = u16(rom, MASKS + 2 * (step - 1))
+    return tuple(int(bool(m & b)) for b in BITS)
+
+
+def install(rom, A):
+    """-> notes. AssertionError with the reason (file untouched) if it can't go in"""
+    assert supported(A), 'fan override: LFJ1EE only'
+    r = bytearray(rom)
+    remove(r, A)
+    assert all(b == 0xFF for b in r[AREA:AREA_END]), f'flash 0x{AREA:05X}-0x{AREA_END - 1:05X} is not empty'
+    assert u32(r, TASK_LIT) == TASK_FN, f'fan override: the fan driver task entry 0x{TASK_LIT:X} holds 0x{u32(r, TASK_LIT):X}'
+    sites = OB.find_sites(r)
+    assert sites and u32(r, sites[0]) == OB.CODE, 'fan override needs the OBD live data patch (its switch is a PID)'
+    code, L = assemble(A)
+    r[AREA:AREA + 20] = struct.pack('>5I', VERSION, TASK_FN, *struct.unpack_from('>2I', r, OB.ORIG_SUP), stamp(r))
+    r[CODE:CODE + len(code)] = code
+    r[TASK_LIT:TASK_LIT + 4] = struct.pack('>I', L['FAN'])
+    r[OB.ORIG_SUP:OB.ORIG_SUP + 8] = struct.pack('>2I', L['SUP'], L['DATA'])
+    rom[:] = r
+    steps = ', '.join(f'{n}: relay ' + '+'.join(str(i + 1) for i, x in enumerate(step_relays(r, n)) if x) for n in (1, 2, 3))
+    return [f'fan override: switch on the Live tab (off until then: the factory runs the fan); steps {steps}']
+
+
+def remove(rom, A=None):
+    """every pointer back, area erased -> True if it was there"""
+    if not installed(rom, A): return False
+    ours = lambda a: AREA <= u32(rom, a) < AREA_END
+    if ours(TASK_LIT): rom[TASK_LIT:TASK_LIT + 4] = rom[PREV_TASK:PREV_TASK + 4]
+    if ours(OB.ORIG_SUP): rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[PREV_SUP:PREV_SUP + 8]
+    rom[AREA:AREA_END] = b'\xFF' * (AREA_END - AREA)
+    return True
+
+
+# ---------------------------------------------------------------- emulator
+class Emu:
+    """runs this file's code; the factory driver behind it is a stub that copies the requests to the relay outputs,
+    the OBD live data patch behind the PIDs a stub that answers nothing"""
+    SP, RET, BUF, STUB = 0xFFFFE000, 0xDEAD0, 0xFFFFE100, 0xDEA00
+
+    def __init__(self, rom, A=None):
+        import livesw
+        X0 = livesw._cpu()
+
+        class X(X0):
+            def decode(self, op):
+                n = (op >> 8) & 15
+                if op & 0xF0FF == 0x400B:
+                    def h(c, pc, slot): t = c.r[n]; c.PR = pc + 4; c.step(pc + 2, True); return t
+                    return h
+                if op & 0xF00F == 0x600E:                                   # exts.b
+                    m = (op >> 4) & 15
+                    def h(c, pc, slot): c.setr(n, c.sx8(c.r[m] & 0xFF)); return pc + 2
+                    return h
+                return super().decode(op)
+        self.X, self.A, self.ram = X, A or AD.LFJ1EE, bytearray(0x10000)
+        self.rom = bytearray(rom)
+        self.L = assemble(self.A)[1]
+        self.t = 0
+        self.rom[PREV_TASK:PREV_TASK + 4] = struct.pack('>I', self.STUB)
+        self.rom[PREV_SUP:PREV_SUP + 8] = struct.pack('>2I', self.STUB + 4, self.STUB + 8)
+
+    def rd(self, a, n=1): o = a - 0xFFFF0000; return bytes(self.ram[o:o + n])
+
+    def wr(self, a, b): o = a - 0xFFFF0000; self.ram[o:o + len(b)] = b
+
+    def factory(self, req=(0, 0, 0), step=0, alloff=0):
+        """what the factory's own tasks left this pass"""
+        for a, v in zip(REQ, req): self.wr(a, bytes([v]))
+        self.wr(STEP_NOW, bytes([step])); self.wr(ALLOFF, bytes([alloff]))
+
+    def clock(self, dt):
+        self.t = (self.t + round(dt * 4e6)) & 0xFFFFFFFF
+        self.wr(TCNT0, struct.pack('>I', self.t))
+
+    def run(self, pc, stop=(), **regs):
+        c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET
+        for k, v in regs.items(): c.r[int(k[1:])] = v
+        n = 0
+        while pc != self.RET and pc not in stop:
+            if pc == self.STUB:                                             # the factory driver
+                for a, o in zip(REQ, OUT): self.wr(o, self.rd(a))
+                c.r[0:8] = [0x5A5A5A5A] * 8; pc = c.PR; continue
+            pc = c.step(pc); n += 1
+            assert n < 3000, 'no end'
+        c.pc = pc
+        return c
+
+    def task(self, dt=0.01, **fac):
+        """one pass of the driver task -> (relay 1, 2, 3) driven"""
+        self.clock(dt)
+        if fac: self.factory(**fac)
+        c = self.run(self.L['FAN'])
+        assert c.pc == self.RET and c.r[15] == self.SP and not set(c.tr) & set(range(8, 15)), (c.tr,)
+        return tuple(self.rd(o)[0] for o in OUT)
+
+    def request(self, payload, gap=0.00002, before=0.03):
+        """one mode $01 request, `before` s after the last"""
+        self.clock(before)
+        out = b'\x41'
+        for pid in payload[1:]:
+            self.clock(gap)
+            c = self.run(self.L['SUP'], stop=(self.STUB + 4,), r4=1, r5=pid)
+            mine = c.pc == self.RET and c.r[0] == 0
+            c = self.run(self.L['DATA'], stop=(self.STUB + 8,), r4=pid, r5=self.BUF)
+            assert mine == (c.pc == self.RET) and c.r[15] == self.SP
+            if mine: o = self.BUF - 0xFFFF0000; out += bytes([pid]) + bytes(self.ram[o:o + c.r[0]])
+        return out
+
+    @property
+    def on(self): return self.rd(S + 1)[0]
+
+    @property
+    def step(self): return self.rd(S + 2)[0]
+
+
+def cmd(on, step=None):
+    """the request for off, or on at step 1-3"""
+    return bytes([1] + [PID] * (3 + step if on else 3))
+
+
+def selftest(rom, A=None, full=False):
+    """-> [(ok, what)]"""
+    A = A or AD.LFJ1EE
+    out = []
+    check = lambda what, ok, info='': out.append((bool(ok), what + (f' ({info})' if info and not ok else '')))
+    L = assemble(A)[1]
+    check('hooks in place', u32(rom, TASK_LIT) == L['FAN'] and u32(rom, PREV_TASK) == TASK_FN
+          and u32(rom, OB.ORIG_SUP) == L['SUP'] and u32(rom, OB.ORIG_SUP + 4) == L['DATA'])
+    rel = {n: step_relays(rom, n) for n in (1, 2, 3)}
+    for fill in (0x00, 0xFF, 0x5A, 0x46):
+        e = Emu(rom, A); e.wr(S, bytes([fill]) * (S_END - S))
+        r = [e.task(req=(0, 0, 0)) for _ in range(3)] + [e.task(req=(1, 0, 1), step=2)]
+        check(f'memory left at {fill:02X}: off, the factory relays', e.on == 0 and e.step == START_STEP
+              and r[:3] == [(0, 0, 0)] * 3 and r[3] == (1, 0, 1))
+    e = Emu(rom, A)
+    r = e.request(bytes([1, PID]))
+    check('status before the task ran: zeros', r == bytes([0x41, PID, 0, 0, 0, 0]), r.hex())
+    e.task()
+    r = e.request(bytes([1, PID]))
+    check('status: off, starting step, 4 bytes', len(r) == 6 and r[2] == 0x50 and r[3] == START_STEP, r.hex())
+    for n in (1, 2):
+        e.request(bytes([1] + [PID] * n)); check(f'{n} x 7F in a request: nothing changes', e.on == 0)
+    e = Emu(rom, A); e.task()
+    for _ in range(4): e.request(bytes([1, PID]), before=0.010)
+    check('a logger polling 7F every 10 ms: nothing changes', e.on == 0)
+    e = Emu(rom, A); e.task()
+    e.request(bytes([1, PID, 0x0C, PID, PID])); check('another PID between: no command', e.on == 0)
+    e.request(bytes([1, PID])); e.request(bytes([1, PID, PID]), before=0.006)
+    check('7F 6 ms after another (separate requests): no command', e.on == 0)
+    for n in (1, 2, 3):
+        e = Emu(rom, A); e.task()
+        r = e.request(cmd(True, n))
+        check(f'on at step {n}: status says on, step {n}', e.on == 1 and e.step == n and r[-4] & 1 and r[-3] == n, r.hex())
+        got = e.task(req=(0, 0, 0), step=0)
+        check(f'  factory off: relays {rel[n]}', got == rel[n], f'{got}')
+        r = e.request(bytes([1, PID]))
+        check('  status: relays now', r[5] == rel[n][0] | rel[n][1] << 1 | rel[n][2] << 2, r.hex())
+        got = e.task(req=(1, 1, 1), step=3)
+        check('  factory at step 3: all three stay on (never lower)', got == (1, 1, 1), f'{got}')
+        got = e.task(req=(0, 0, 0), step=0, alloff=1)
+        check('  factory all-off (cranking): nothing added', got == (0, 0, 0), f'{got}')
+        r = e.request(bytes([1, PID])); check('  status shows the all-off', r[2] & 2, r.hex())
+    e = Emu(rom, A); e.task(); e.request(cmd(True, 3)); e.task()
+    e.request(cmd(True, 1)); got = e.task(req=(0, 0, 0))
+    check('step changed while on', e.step == 1 and got == rel[1], f'{got}')
+    e.request(cmd(False)); got = e.task(req=(0, 0, 0))
+    check('off: the factory relays again', e.on == 0 and got == (0, 0, 0), f'{got}')
+    got = e.task(req=(1, 0, 1)); check('  off: factory step 2 passes as it is', got == (1, 0, 1))
+    check('  off keeps the step it switches on at', e.step == 1)
+    e = Emu(rom, A); e.task(); e.request(cmd(True, 2)); e.wr(S + 2, b'\x09'); got = e.task(req=(0, 0, 0))
+    check('a wrong step in memory: nothing added', got == (0, 0, 0))
+    e = Emu(rom, A); e.task(); e.request(cmd(True, 2)); e.task()
+    e.rom[STAMP:STAMP + 4] = struct.pack('>I', u32(e.rom, STAMP) ^ 1); got = e.task(req=(0, 0, 0))
+    check('another file flashed: off', e.on == 0 and got == (0, 0, 0))
+    check('other PIDs go on to the OBD live data patch', Emu(rom, A).request(bytes([1, 0x0C, 0x6F, 0xDB, 0xDC])) == b'\x41')
+    c = bytearray(rom); remove(c, A)
+    check('removal puts every pointer back', u32(c, TASK_LIT) == TASK_FN and u32(c, OB.ORIG_SUP) == u32(rom, PREV_SUP)
+          and all(b == 0xFF for b in c[AREA:AREA_END]) and not installed(c, A))
+    return out
+
+
+def selftest_result(rom, A=None):
+    """-> ('ALL PASS', []) or ('SOME FAILED', [lines]), as the other add-ons give it. Run before every save."""
+    try:
+        fails = [f'FAIL  {what}' for ok, what in selftest(rom, A) if not ok]
+    except Exception as ex:
+        import traceback
+        fails = [f'FAIL  self-test raised {type(ex).__name__}: {ex} ({traceback.format_exc().splitlines()[-3].strip()})']
+    return ('ALL PASS' if not fails else 'SOME FAILED'), fails
+
+
+# ---------------------------------------------------------------- client (apps)
+def decode(b):
+    b = bytes(b)
+    if len(b) < 4 or b[0] & 0xF0 != 0x50: raise ValueError(f'fan override status: {b.hex(" ")}')
+    return {'on': bool(b[0] & 1), 'alloff': bool(b[0] & 2), 'step': b[1], 'factory': b[2],
+            'relays': tuple(int(bool(b[3] & (1 << i))) for i in range(3))}
+
+
+class Client:
+    """request_fn(payload) -> reply bytes; lock = the link's lock"""
+    def __init__(self, request_fn, lock=None):
+        self.req, self.lock = request_fn, lock
+
+    def _do(self, payload, quiet=False):
+        """-> status after the request, or None: not in the file on this ECU. quiet: first 6 ms with nothing sent, so a
+        status poll just before can't add to the command's count"""
+        import time
+        def go():
+            if quiet: time.sleep(0.006)
+            return self.req(payload)
+        if self.lock is None: r = go()
+        else:
+            with self.lock: r = go()
+        r = bytes(r or b'')
+        if not r: raise ValueError('no answer from the ECU (fan override)')
+        if r[0] != 0x41: return None
+        i = r.rfind(bytes([PID]), 1)
+        if i < 1 or len(r) < i + 5: return None
+        return decode(r[i + 1:i + 5])
+
+    def status(self): return self._do(bytes([1, PID]))
+
+    def set(self, on, step=None):
+        """on at step 1-3 (None: the step it has), or off"""
+        if on:
+            if step is None:
+                s = self.status()
+                if s is None: raise ValueError('the fan override is not in the file on this ECU')
+                step = s['step'] if 1 <= s['step'] <= 3 else START_STEP
+            if step not in (1, 2, 3): raise ValueError(f'fan step must be 1-3 (got {step})')
+        s = self._do(cmd(on, step), quiet=True)
+        if s is None: raise ValueError('the fan override is not in the file on this ECU')
+        if s['on'] != bool(on) or (on and s['step'] != step): raise ValueError('the ECU did not take the change. Try again.')
+        return s
+
+
+def status_text(s, err=None):
+    if err: return f'Error: {err}'
+    if not s: return 'Not in this file'
+    rel = '+'.join(str(i + 1) for i, x in enumerate(s['relays']) if x) or 'none'
+    fac = f'factory step {s["factory"]}, relays on: {rel}'
+    if not s['on']: return f'Off: the factory runs the fan ({fac}). Switches on at step {s["step"]}.'
+    if s['alloff']: return f'ON, step {s["step"]}: held off by the factory just now (cranking) ({fac})'
+    return f'ON, step {s["step"]} ({fac})'
+
+
+# ---------------------------------------------------------------- NC Patcher (core wrap, Patch tab, Live switches card)
+_CORE_ST = None
+
+
+def attach_core():
+    """wrap core.patch / state / emulate. Attach after ghostcam (outermost of all). st['want']: None = keep what the
+    file has, True = put it in, False = take it out"""
+    global _CORE_ST
+    if _CORE_ST is not None: return _CORE_ST
+    core = _core
+    st = _CORE_ST = {'want': None}
+    _patch, _state, _emulate = core.patch, core.state, core.emulate
+
+    def clean(rom, A):
+        r = bytearray(rom); remove(r, A); return r
+
+    def patch(rom, A, *a, **kw):
+        had = installed(rom, A)
+        remove(rom, A)
+        notes = _patch(rom, A, *a, **kw)
+        want = st['want'] if st['want'] is not None else had
+        if want and supported(A):
+            try:
+                notes += install(rom, A)
+            except AssertionError as ex:
+                notes.append(f'fan override not added: {ex}')
+        elif had: notes.append('fan override removed')
+        return notes
+
+    def state(rom, A):
+        s = _state(clean(rom, A), A)
+        s['fanctl'] = installed(rom, A)
+        return s
+
+    def emulate(rom, A, which):
+        res = _emulate(bytes(clean(rom, A)), A, which)
+        if installed(rom, A): res['fan override'] = selftest_result(rom, A)
+        return res
+
+    core.patch, core.state, core.emulate = patch, state, emulate
+    return st
+
+
+class Card:
+    """the Radiator fan card on the Live switches tab: On / Off, step 1-3"""
+    def __init__(self, live):
+        self.live, self.app = live, live.app
+        self.state, self.err, self.pick = None, None, None
+        from tkinter import ttk
+        make, sub = live.add_card('Radiator fan override', button=False)
+        self.b_off = make('Off', 6); self.b_off.config(command=lambda: self.press(False)); self.b_off.pack(side='right', padx=(live.T.px(4), 0))
+        self.b_on = make('On', 6); self.b_on.config(command=lambda: self.press(True)); self.b_on.pack(side='right', padx=(live.T.px(4), 0))
+        self.steps = [None] * 3
+        for n in (3, 2, 1):
+            b = make(str(n), 3); b.config(command=lambda n=n: self.press_step(n))
+            b.pack(side='right', padx=(live.T.px(4) if n < 3 else live.T.px(16), 0)); self.steps[n - 1] = b
+        self.text = ttk.Label(sub, text='Not connected', style='Live.TLabel', wraplength=live.T.px(760))
+        self.text.pack(anchor='w')
+        live.extra_poll.append(self.poll); live.extra_show.append(self.show)
+
+    def poll(self, req, lock):                                  # worker thread: never raises
+        try: self.state, self.err = Client(req, lock).status(), None
+        except Exception as e: self.state, self.err = None, str(e)
+
+    def _send(self, on, step):
+        pt = self.app.pt
+        if not self.state or pt is None: return
+        cl = Client(pt.request, getattr(self.app, 'lock', None))
+
+        def done(st, err):
+            if err: self.err = str(err)
+            else: self.state, self.err = st, None
+            self.show()
+        self.app.work(lambda: cl.set(on, step), done=done)
+
+    def press(self, on):
+        if not self.state: return
+        self._send(on, (self.pick or self.state['step']) if on else None)
+
+    def press_step(self, n):
+        """on: changes it now; off: the step it switches on at"""
+        if not self.state: return
+        if self.state['on']: self._send(True, n)
+        else: self.pick = n; self.show()
+
+    def show(self):
+        s = self.state if self.app.pt is not None else None
+        self.live._paint(self.b_on, None if not s else 'on' if s['on'] else 'off', 'On')
+        self.live._paint(self.b_off, None if not s else 'off' if s['on'] else 'on', 'Off')
+        cur = None if not s else (s['step'] if s['on'] else self.pick or s['step'])
+        for i, b in enumerate(self.steps):
+            self.live._paint(b, None if not s else 'on' if cur == i + 1 else 'off', str(i + 1))
+        self.text.config(text=status_text(s, self.err) if self.app.pt is not None else 'Not connected',
+                         foreground=self.live.T.ERR if self.err else self.live.T.TEXT2)
+
+
+def attach_live(app):
+    """after livesw.attach: the card on its tab"""
+    if getattr(app, 'live', None) is not None: app.live.fanctl = Card(app.live)
+
+
+HINT = ('A switch on the Live switches tab (and the phone\'s Live tab) for the radiator cooling fan. Off: the factory runs '
+        'the fan as normal. On: the fan runs at the step you pick (1, 2 or 3, the factory\'s own relay sets); the factory '
+        'can still go higher when the engine or the A/C needs it, never lower. While cranking the factory keeps the fan '
+        'off. The ECU remembers the switch over key-off.')
+
+
+def attach(app):
+    import tkinter as tk
+    from tkinter import ttk
+    st = attach_core()
+    if not hasattr(app, 'make_section'): return
+    app.fan_on = tk.BooleanVar(value=False)
+    app.dep_rules = getattr(app, 'dep_rules', []) + [('fan_on', 'fanctl', ('ob_on',))]      # patchrm greys it out without OBD live data
+    fr = app.make_section('fanctl', 'Radiator fan override, switched on the Live tab - needs OBD live data', app.fan_on).content
+    ttk.Label(fr, text=HINT, style='Hint.TLabel', wraplength=760).grid(row=0, column=0, sticky='w', padx=4, pady=(2, 4))
+    _set_defaults, _save = app.set_defaults, app.save_patched
+
+    def set_defaults(stt=None):
+        _set_defaults(stt)
+        app.fan_on.set(bool((stt or {}).get('fanctl')))
+
+    def save_patched():
+        st['want'] = bool(app.fan_on.get())
+        try:
+            _save()
+        finally:
+            st['want'] = None
+
+    app.set_defaults, app.save_patched = set_defaults, save_patched
+    try:
+        app.btn_save.config(command=app.save_patched)
+    except Exception:
+        pass
+
+
+import descriptions as _descriptions                # what this patch does (patch tab, both apps)
+_descriptions.EXTRA['fanctl'] = ('A switch on the Live tab for the radiator fan: off = the factory runs it as normal; '
+                                 'on = it runs at the step you pick (1-3), and the factory can still go higher.')

@@ -196,7 +196,7 @@ def free_ids():
     """flames' PIDs and keep-alive RAM: no other add-on here uses them"""
     used = set(shiftctl.PIDS) | set(heatguard.PIDS) | set(lcpop.HZ_PIDS) | {lcpop.PID, livesw.PID_OV, livesw.PID_ARM, livesw.PID_STATUS,
             livesw.cmd_ov(0), livesw.cmd_ov(1)} | {livesw.cmd_switch(n, o) for n in livesw.NAMES for o in (0, 1)} | \
-        {livesw.cmd_lc_rpm(r) for r in livesw.LC_RPMS} | {livesw.cmd_ri_rpm(r) for r in livesw.RI_RPMS} | {livesw.cmd_chop(i) for i in range(1, 6)} | \
+        {livesw.cmd_lc_rpm(r) for r in livesw.LC_RPMS} | {livesw.cmd_decel(v) for v in livesw.DECELS} | \
         {livesw.cmd_ov_dur(d) for d in livesw.OV_DURS} | {livesw.cmd_ov_str(p) for p in livesw.OV_STRS} | \
         {multimap.PID_ARM, multimap.PID_95, multimap.PID_99, multimap.PID_STATUS} | {p for lo, hi in lcpop.OB.RANGES for p in range(lo, hi + 1)}
     check('flames PIDs are free', not set(flames.PIDS) & used, sorted(hex(p) for p in set(flames.PIDS) & used) or '')

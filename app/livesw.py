@@ -1,11 +1,13 @@
-"""Live switches (LFJ1EE). The switches work on a car with the engine off; not yet driven with.
+"""Live switches (LFJ1EE).
 
 Switch installed patches on and off from NC Patcher while the car runs, and set the launch RPM. The choice is kept in keep-alive RAM (KAM): it survives key-off; a battery
 disconnect, a flash or a bad checksum falls back to the flashed settings.
 
   autoblip   downshift rev-match only (rev-match's own switch word AC5C, the one the brake-tap gesture toggles).
              Upshift hold and anti-stall follow rev-match's master Enable and are never touched.
-  rotidle    (rotational idle is withdrawn: never offered) its engage trigger (replaces the TCS-off byte), plus its Target RPM and chop (PERIOD/NCUT).
+             How hard you must be braking for a blip (MinDecel) is set here too: 0-15 km/h/s, 0 = every braked downshift.
+  rotidle    (rotational idle is withdrawn: never offered) its engage trigger only. Its RPM and chop commands and their
+             place in the KAM block are MinDecel's now.
   ffs        flat-foot shift; with fsplus Smart on it is the smart flat shift (next gear's RPM).
   lc         launch control, at the RPM set from the app.
 
@@ -14,22 +16,21 @@ Talking to it: private mode $01 PIDs, chained in front of the OBD live data patc
   C1        status (4 bytes, below)
   C2 / C3   autoblip off / on        C4 / C5 rotidle off / on       C6 / C7 FFS off / on       C8 / C9 LC off / on
   81-8B     LC RPM 2000, 2500 ... 7000 (refused at or above the fuel cut + the ignition cut's offset)
-  8C-96     rotational idle RPM 1000, 1100 ... 2000
-  97-9B     chop level 1-5: (period, cuts) = (11,1) (7,1) (5,1) (3,1) (5,2)
+  8C-9B     autoblip MinDecel 0, 1 ... 15 km/h/s
   CA / CB   overrun crackle off / on      CC overrun status (4 bytes: on | installed << 1, time x10, strength %)
   A1-AA     overrun time after lift-off 0.5, 1.0 ... 5.0 s      AB-B5 overrun strength 0, 10 ... 100 %
   Every command answers the status after it.
   status    b0 = requested on/off bits 0-3 (autoblip, rotidle, ffs, lc) | installed bits << 4
-            b1 = pending bits 0-3 (waiting for that feature to be idle) | KAM valid << 4 | chop << 5
-            b2 = LC RPM / 100          b3 = rotational idle RPM / 10
+            b1 = pending bits 0-3 (waiting for that feature to be idle) | KAM valid << 4 | 7 << 5 (b3 is MinDecel; 1-5 = an older file)
+            b2 = LC RPM / 100          b3 = MinDecel x 5
 
 How it applies them: a task hook runs in front of rev-match in the pedal-copy chain (every ~5.5 ms). It keeps RAM
 copies the patches read instead of their flashed settings (every literal that held the setting's flash address is
 redirected to the copy; removal puts each back from a list kept in flash):
   Launch RPM -> LA copy (KAM RPM or 0)   Flat Shift RPM (fsplus / OBD) -> FS copy (flashed value or 0)
-  rotidle TARGET / PERIOD / NCUT / MAXRPM -> copies    rotidle's TCS slots -> our slots: a RAM byte = the switch
+  MinDecel (shift controller, rev-match, OBD) -> its copy    rotidle's TCS slots -> our slots: a RAM byte = the switch
 A change waits while that feature is busy: autoblip while the clutch is down; LC while the ignition cut is
-cutting or the clutch is in at a standstill; FFS while cutting or the clutch is in. Rotational idle changes at once.
+cutting or the clutch is in at a standstill; FFS while cutting or the clutch is in. MinDecel changes at once.
 
 Flash 0xFB480-0xFBBFF. Not for romdrop'd files (romdrop uses FB9D0 up). KAM block and RAM copies at FFFF3C00-FFFF3C31, in a part
 of the keep-alive RAM (FFFF2000-3FFF) that no factory code references.
@@ -53,36 +54,38 @@ TC = _load('scripts/build_tc.py', 'build_tc')
 LY = _load('scripts/layout.py', 'layout')
 import sh2text                                              # noqa: E402
 
-VERSION = 2                                 # 2: overrun crackle switch, duration, strength (KAM +30/+31)
+VERSION = 3                                 # 2: overrun crackle switch, duration, strength (KAM +30/+31); 3: MinDecel
 AREA, AREA_END = 0xFB480, 0xFBC00         # FB400-FB47F: the TCNR cut test adapter (tcnr_cut.py)
 PREV_SUP, PREV_DATA, PREV_TASK = AREA, AREA + 4, AREA + 8
 DEF_KAM = AREA + 0x10                       # 14 bytes: the KAM block (12) + overrun duration / strength (2)
 SLOT_TCSA, SLOT_TCSM, SLOT_TCSV, INST = AREA + 0x20, AREA + 0x24, AREA + 0x25, AREA + 0x26
-CHOP_TBL = AREA + 0x28                      # 5 x (f32 period, f32 cuts)
+# (AREA + 0x28-0x4F: free, the chop table before version 3)
 REDIR_N, REDIR = AREA + 0x50, AREA + 0x54       # u32 count, then (u32 literal address, u32 original) pairs
 REDIR_MAX = 24
 CODE = AREA + 0x120
 K = 0xFFFF3C00                          # KAM block (+0..+0B) and RAM copies
 KAM_SIG = 0x4C53
-#  +0 u16 sig  +2 u8 ver  +3 u8 flags  +4 u16 LC rpm  +6 u16 idle rpm  +8 u8 chop  +9 pad  +A u16 checksum
+#  +0 u16 sig  +2 u8 ver  +3 u8 flags  +4 u16 LC rpm  +6 u16 MinDecel x 50  +8 u8 7  +9 file id  +A u16 checksum
 #  +C u8 applied (bit 7 = force all copies this call)  +D u8 pending  +E u8 arm  +F u8 arm timer  +10 u16 AC5C mirror
-#  +13 u8 rotidle trigger  +14 f32 LA  +18 f32 FS  +1C f32 RI target  +20 f32 RI period  +24 f32 RI cuts  +28 f32 RI max
+#  +13 u8 rotidle trigger  +14 f32 LA  +18 f32 FS  +1C f32 MinDecel  (+20-2B free)
 #  +30 u8 overrun duration x10  +31 u8 overrun strength %   (KAM, in the checksum; flags bit 4 = overrun on)
 #  +34 f32 OV enable  +38 f32 OV strength  +3C f32 OV duration   (RAM copies the overrun patch reads)
 RI_TCS = K + 0x13
 ARM_CALLS = 20                          # ~0.11 s at the pedal-copy task rate
-CHOPS = ((11.0, 1.0), (7.0, 1.0), (5.0, 1.0), (3.0, 1.0), (5.0, 2.0))
+DECELS = tuple(range(16))               # MinDecel from the apps, km/h/s (hard braking on the road is 5-15)
+DECEL_X, DECEL_MARK = 50, 7             # stored x 50 (sent / 10 = x 5); the mark in the old chop byte: b3 is MinDecel
 NAMES = ('autoblip', 'rotidle', 'ffs', 'lc')
 PID_OV = 0xCC                           # overrun status: b0 = on | installed << 1, b1 = duration x10, b2 = strength %
 # (A0 / C0 are the standard 'PIDs supported' queries: never ours)
 OV_DURS = tuple(x / 10 for x in range(5, 51, 5)); OV_STRS = tuple(range(0, 101, 10))
 LABELS = {'autoblip': 'Autoblip (downshift)', 'rotidle': 'Rotational idle', 'ffs': 'Flat-foot shift (smart)',
           'lc': 'Launch control'}
-TBL_LA, TBL_FS = IG.TBL['LAUNCH'], IG.TBL['FS']
+TBL_LA, TBL_FS, TBL_DEC = IG.TBL['LAUNCH'], IG.TBL['FS'], RV.TBL['MINDEC']
+DEC_AREAS = ((RV.CODE, RV.CODE_END), (0xE6A00, 0xE7800), (0xE3800, 0xE4000))      # rev-match, the shift controller and its blocks: MinDecel only
 SW = LY.RAM_REVMATCH_SW[0]                              # AC5C switch word
 SW_ON, SW_OFF = RV.SW_ON, RV.SW_OFF
 PID_ARM, PID_STATUS = 0xDE, 0xC1
-LC_RPMS = tuple(range(2000, 7001, 500)); RI_RPMS = tuple(range(1000, 2001, 100))
+LC_RPMS = tuple(range(2000, 7001, 500))
 assert not any(a < AREA_END and AREA < e for a, e in LY.FLASH.values()), 'live switches flash overlaps a public patch'
 
 
@@ -100,14 +103,9 @@ def cmd_lc_rpm(rpm):
     return 0x81 + LC_RPMS.index(rpm)
 
 
-def cmd_ri_rpm(rpm):
-    if rpm not in RI_RPMS: raise ValueError(f'rotational idle RPM must be 1000-2000 in 100 rpm steps (got {rpm})')
-    return 0x8C + RI_RPMS.index(rpm)
-
-
-def cmd_chop(level):
-    if level not in (1, 2, 3, 4, 5): raise ValueError(f'chop must be 1-5 (got {level})')
-    return 0x96 + level
+def cmd_decel(v):
+    if v not in DECELS: raise ValueError(f'the braking for a blip must be 0-15 km/h/s in whole steps (got {v})')
+    return 0x8C + DECELS.index(v)
 
 
 def cmd_ov(on):
@@ -142,7 +140,8 @@ def decode_status(b):
     st = {n: bool(b[0] >> i & 1) for i, n in enumerate(NAMES)}
     st.update(installed={n for i, n in enumerate(NAMES) if b[0] >> (4 + i) & 1},
               pending={n for i, n in enumerate(NAMES) if b[1] >> i & 1}, kam_valid=bool(b[1] & 0x10),
-              chop=b[1] >> 5, lc_rpm=b[2] * 100, ri_rpm=b[3] * 10)
+              lc_rpm=b[2] * 100,
+              decel=b[3] / 5 if b[1] >> 5 == DECEL_MARK else None)      # None: a file from before this setting
     return st
 
 
@@ -186,8 +185,7 @@ class LiveClient:
 
     def set_switch(self, name, on): return self._cmd(cmd_switch(name, on))
     def set_lc_rpm(self, rpm): return self._cmd(cmd_lc_rpm(int(rpm)))
-    def set_ri_rpm(self, rpm): return self._cmd(cmd_ri_rpm(int(rpm)))
-    def set_chop(self, level): return self._cmd(cmd_chop(int(level)))
+    def set_decel(self, v): return self._cmd(cmd_decel(v))
     def set_ov(self, on): return self._cmd(cmd_ov(bool(on)))
     def set_ov_dur(self, sec): return self._cmd(cmd_ov_dur(sec))
     def set_ov_str(self, pct): return self._cmd(cmd_ov_str(pct))
@@ -407,9 +405,9 @@ d_lcok:
     nop
 d_notlc:
     mov    r6,r0
-{_range('dr', 0x8C, 11, 'd_notri')}
-    li     r1,1000
-    mov    #100,r0
+{_range('dr', 0x8C, 16, 'd_notch')}
+    mov    #0,r1
+    mov    #DECEL_X,r0
 d_rim:
     tst    r3,r3
     bt     d_rid
@@ -418,17 +416,7 @@ d_rim:
     add    #-1,r3
 d_rid:
     mov    r1,r0
-    mov.w  r0,@(6,r2)
-    bsr    KWRITE
-    nop
-    bra    d_status
-    nop
-d_notri:
-    mov    r6,r0
-{_range('dc', 0x97, 5, 'd_notch')}
-    mov    r3,r0
-    add    #1,r0
-    mov.b  r0,@(8,r2)
+    mov.w  r0,@(6,r2)           ; MinDecel x 50
     bsr    KWRITE
     nop
     bra    d_status
@@ -823,7 +811,7 @@ ap_fspend:
     or     #4,r0
     mov.b  r0,@(13,r2)
 ap_ri:
-    ; ---- rotational idle (at once)
+    ; ---- rotational idle's trigger, and the autoblip's MinDecel (at once)
     mov.b  @(3,r2),r0
     shlr   r0
     and    #1,r0
@@ -831,42 +819,14 @@ ap_ri:
     mov.b  r0,@r1
     mov.w  @(6,r2),r0
     extu.w r0,r0
-    mov    r0,r3
-    .word  0x405A
-    .word  0xF02D
+    .word  0x405A               ; lds r0,fpul
+    .word  0xF02D               ; float fpul,fr0
+    mov    #DECEL_X,r1
+    .word  0x415A
+    .word  0xF12D               ; fr1 = 50
+    .word  0xF013               ; fdiv fr1,fr0
     mov    #0x1C,r0
-    .word  0xF207               ; target
-    li     r1,500
-    add    r1,r3
-    .word  0x435A               ; lds r3,fpul
-    .word  0xF12D               ; float fpul,fr1 = idle + 500
-    li     r1,RI_MAX_TBL
-    .word  0xF018               ; fr0 = flashed max
-    .word  0xF015               ; fcmp/gt fr1,fr0
-    bt     ap_mx
-    .word  0xF01C               ; fmov fr1,fr0
-ap_mx:
-    mov    #0x28,r0
-    .word  0xF207
-    mov.b  @(8,r2),r0
-    extu.b r0,r0
-    add    #-1,r0
-    mov    #5,r1
-    cmp/hs r1,r0
-    bf     ap_ch
-    mov    #2,r0                ; bad level -> 3
-ap_ch:
-    shll2  r0
-    shll   r0
-    li     r1,CHOP_TBL
-    add    r0,r1
-    .word  0xF018
-    mov    #0x20,r0
-    .word  0xF207               ; period
-    add    #4,r1
-    .word  0xF018
-    mov    #0x24,r0
-    .word  0xF207               ; cuts
+    .word  0xF207               ; MinDecel, km/h/s
     ; ---- overrun crackle (at once; a lift-off already running keeps its own timer)
     mov.b  @(3,r2),r0
     tst    #0x10,r0
@@ -948,7 +908,7 @@ def _syms(A):
     return dict(PREV_SUP=PREV_SUP, PREV_DATA=PREV_DATA, PREV_TASK=PREV_TASK, K=K, ARM_CALLS=ARM_CALLS,
                 FS_TBL=TBL_FS, FCUT=A['fuel_cut_rpm'], IG_OFS=IG.TBL['OFS'], INST=INST, KAM_SIG=KAM_SIG,
                 VERSION=VERSION, DEF_KAM=DEF_KAM, DEF_ID=DEF_KAM + 9, SW=SW, SW_ON=SW_ON, SW_OFF=SW_OFF, RI_TCS=RI_TCS,
-                RI_MAX_TBL=RI.TBL['MAXRPM'], CHOP_TBL=CHOP_TBL, LATCH=IG.RAM_LATCH, CLUTCH=A['clutch'],
+                DECEL_X=DECEL_X, LATCH=IG.RAM_LATCH, CLUTCH=A['clutch'],
                 VSS=A['speed'], VSPLIT=IG.TBL['VSPLIT'])
 
 
@@ -967,8 +927,7 @@ def redirect_areas():
 
 
 def _redirect_map():
-    m = {TBL_LA: K + 0x14, TBL_FS: K + 0x18, RI.TBL['TARGET']: K + 0x1C, RI.TBL['PERIOD']: K + 0x20,
-         RI.TBL['NCUT']: K + 0x24, RI.TBL['MAXRPM']: K + 0x28,
+    m = {TBL_LA: K + 0x14, TBL_FS: K + 0x18, TBL_DEC: K + 0x1C,
          OV.TBL['EN']: K + 0x34, OV.TBL['STR']: K + 0x38, OV.TBL['DUR']: K + 0x3C}
     tcs = {OV.TCS['TCSA']: SLOT_TCSA, OV.TCS['TCSM']: SLOT_TCSM, OV.TCS['TCSV']: SLOT_TCSV}
     return m, tcs
@@ -1055,10 +1014,8 @@ def defaults(rom, A):
     ok = [g for g in LC_RPMS if g < limit and (la != la or la <= 0 or g <= la)]
     lc = max(ok) if ok else LC_RPMS[0]
     if not ok or not g_ok(lc, limit): flags &= ~8
-    ri = snap(_f(rom, RI.TBL['TARGET']), RI_RPMS, 1300)
-    per, nc = _f(rom, RI.TBL['PERIOD']), _f(rom, RI.TBL['NCUT'])
-    chop = next((i + 1 for i, c in enumerate(CHOPS) if c == (per, nc)), 3)
-    b = bytearray(struct.pack('>HBBHHBB', KAM_SIG, VERSION, flags, lc, ri, chop, file_id(rom)))
+    dec = _f(rom, TBL_DEC); dec = RV.DEFAULTS['MINDEC'] if dec != dec else max(0.0, min(40.0, dec))
+    b = bytearray(struct.pack('>HBBHHBB', KAM_SIG, VERSION, flags, lc, round(dec * DECEL_X), DECEL_MARK, file_id(rom)))
     d, t = _f(rom, OV.TBL['DUR']), _f(rom, OV.TBL['STR'])
     dur = round(snap(d, OV_DURS, 2.0) * 10); stp = snap(t, OV_STRS, 0) if t == t and t > 0 else 0
     return bytes(b) + struct.pack('>H', (~(sum(b) + dur + stp)) & 0xFFFF) + bytes([dur, stp])
@@ -1081,6 +1038,7 @@ def install(rom, A, vals=None):
             v = struct.unpack_from('>I', rom, at)[0]
             if v in m: redir.append((at, v, m[v]))
             elif v in tcs and (a0, a1) == LY.ROTIDLE_AIR: redir.append((at, v, tcs[v]))
+    redir += [(at, TBL_DEC, m[TBL_DEC]) for a0, a1 in DEC_AREAS for at in range(a0, a1, 4) if struct.unpack_from('>I', rom, at)[0] == TBL_DEC]
     assert len(redir) <= REDIR_MAX, 'too many literals to redirect'
     inst = (1 if _f(rom, RV.TBL['EN']) > 0 else 0) | (2 if rotidle_in(rom) else 0) | \
            (4 if smart_ffs_in(rom) and _f(rom, TBL_FS) > 0 else 0) | (8 if _f(rom, IG.TBL['EN']) > 0 else 0) | \
@@ -1090,7 +1048,6 @@ def install(rom, A, vals=None):
     rom[DEF_KAM:DEF_KAM + 14] = defaults(rom, A)
     rom[SLOT_TCSA:SLOT_TCSA + 4] = struct.pack('>I', RI_TCS)
     rom[SLOT_TCSM], rom[SLOT_TCSV], rom[INST] = 0x01, 0x01, inst
-    rom[CHOP_TBL:CHOP_TBL + 40] = b''.join(struct.pack('>2f', *c) for c in CHOPS)
     rom[REDIR_N:REDIR_N + 4] = struct.pack('>I', len(redir))
     for k, (at, orig, new) in enumerate(redir):
         rom[REDIR + 8 * k:REDIR + 8 * k + 8] = struct.pack('>2I', at, orig)
@@ -1236,7 +1193,6 @@ def selftest(rom, A):
     fl = lambda off: b2f(R(K + off, 4))
     def setf(a, v): rom[a:a + 4] = f2b(v)
     setf(A['fuel_cut_rpm'], 7200.0); setf(IG.TBL['OFS'], -300.0); setf(TBL_FS, 6000.0); setf(IG.TBL['VSPLIT'], 10.0)
-    setf(RI.TBL['MAXRPM'], 2000.0)
 
     # ---- hooks
     check('hooks in place', struct.unpack_from('>2I', rom, OB.ORIG_SUP) == (L['SUP3'], L['DATA3'])
@@ -1300,15 +1256,16 @@ def selftest(rom, A):
     check('  then off: copy 0', fl(0x18) == 0.0)
     setf(TBL_FS, 0.0); cmd(0xC7); task()
     check('FFS on refused while the flashed Flat Shift RPM is 0', not st()['ffs'] and fl(0x18) == 0.0); setf(TBL_FS, 6000.0)
-    # rotational idle
-    cmd(0xC5); cmd(0x91); cmd(0x9B); task()
-    check('rotational idle on, 1500 rpm, chop 5: trigger byte 1, target 1500, period 5 cuts 2, max 2000',
-          R(RI_TCS, 1) == b'\x01' and fl(0x1C) == 1500.0 and fl(0x20) == 5.0 and fl(0x24) == 2.0 and fl(0x28) == 2000.0,
-          f'{fl(0x1C)} {fl(0x20)} {fl(0x24)} {fl(0x28)}')
-    cmd(0x96); task()
-    check('idle 2000: max rpm raised to 2500', fl(0x28) == 2500.0 and st()['ri_rpm'] == 2000)
-    cmd(0x97); task(); check('chop 1 = 1 in 11', fl(0x20) == 11.0 and fl(0x24) == 1.0)
-    cmd(0xC4); task(); check('rotational idle off: trigger 0', R(RI_TCS, 1) == b'\x00')
+    # how hard you brake for a blip
+    s0 = st(); want = max(0.0, min(40.0, _f(rom, TBL_DEC)))
+    check('MinDecel: the file\'s own at first', s0['decel'] is not None and abs(s0['decel'] - want) <= 0.2 and abs(fl(0x1C) - want) < 0.02, f"{s0['decel']} {fl(0x1C)} {want}")
+    for v in DECELS:
+        s = cmd(cmd_decel(v)); task()
+        if s['decel'] != v or abs(fl(0x1C) - v) > 1e-5 or not kam_ok(): check(f'MinDecel {v}: read back, in the copy, KAM valid', False, f"{s['decel']} {fl(0x1C)}")
+    s1 = cmd(cmd_decel(6)); task()
+    check('  the other settings are left alone', {k: v for k, v in s1.items() if k not in ('decel', 'kam_valid')} == {k: v for k, v in s0.items() if k not in ('decel', 'kam_valid')}, f'{s0} {s1}')
+    data(cmd_decel(9)); task(); check('  unarmed command: no change', st()['decel'] == 6 and fl(0x1C) == 6.0)
+    cmd(0xC5); task(); check('rotational idle trigger on', R(RI_TCS, 1) == b'\x01'); cmd(0xC4); task(); check('  and off', R(RI_TCS, 1) == b'\x00')
     # ---- overrun crackle: switch, time after lift-off, strength (status PID C0; commands answer it)
     if overrun_in(rom):
         ov = lambda: decode_ov(data(PID_OV)[1])
@@ -1346,7 +1303,7 @@ def selftest(rom, A):
     ram2 = bytearray(0x10000); ram2[K - 0xFFFF0000:K - 0xFFFF0000 + KL] = ram[K - 0xFFFF0000:K - 0xFFFF0000 + KL]; ram[:] = ram2     # power cycle: KAM kept
     task()
     check('key-off and on: KAM kept, every switch restored', kam() == keep and sw() == (SW_ON if keep[3] & 1 else SW_OFF)
-          and fl(0x14) == (keep[4] << 8 | keep[5] if keep[3] & 8 else 0) and st()['kam_valid'])      # kept, not reloaded from flash
+          and fl(0x14) == (keep[4] << 8 | keep[5] if keep[3] & 8 else 0) and fl(0x1C) == (keep[6] << 8 | keep[7]) / DECEL_X and st()['kam_valid'])      # kept, not reloaded from flash
     ram2 = bytearray(0x10000); ram2[K - 0xFFFF0000:K - 0xFFFF0000 + KL] = ram[K - 0xFFFF0000:K - 0xFFFF0000 + KL]; ram2[K - 0xFFFF0000 + 0x0A] ^= 0x55; ram[:] = ram2
     task()
     check('a torn / corrupt KAM block: back to the flashed settings', kam() == bytes(rom[DEF_KAM:DEF_KAM + 12])
@@ -1381,6 +1338,9 @@ def selftest(rom, A):
     m, tcs = _redirect_map()
     la = [at for a0, a1 in redirect_areas() for at in range(a0, a1, 4) if struct.unpack_from('>I', rom, at)[0] == TBL_LA]
     check('no literal in the patches still reads the flashed Launch RPM', not la, str([hex(x) for x in la]))
+    de = [at for a0, a1 in DEC_AREAS for at in range(a0, a1, 4) if struct.unpack_from('>I', rom, at)[0] == TBL_DEC]
+    n = sum(struct.unpack_from('>I', rom, at)[0] == K + 0x1C for a0, a1 in DEC_AREAS for at in range(a0, a1, 4))
+    check('MinDecel is read from the copy, nowhere from the file', not de and n >= 1, f'{[hex(x) for x in de]} {n}')
     return ('ALL PASS' if not fails else 'SOME FAILED'), fails
 
 
@@ -1495,6 +1455,7 @@ class _Slider:
         self.val.config(text=self.fmt.format(v) + ' ' + self.unit)
 
     def set(self, v): self.var.set(v); self._snap()
+    def say(self, text): self.val.config(text=text)               # until it is moved
     def get(self): return self.var.get()
     def bind(self, *a): self.scale.bind(*a)
     def grid(self, **kw): self.frame.grid(**kw)
@@ -1555,19 +1516,14 @@ class LiveTab:
             ttk.Label(sub, text=label, style='Live.TLabel', width=24).grid(row=r, column=0, sticky='w', pady=T.px(2))
             slider.grid(row=r, column=1, sticky='w')
 
-        self.buttons, self.chop_buttons, self.ri_scale = {}, [], None
+        self.buttons = {}
         for n in NAMES:
-            if n == 'rotidle' and not _core.RI_ON: continue
+            if n == 'rotidle': continue                   # withdrawn
             b, sub = card(LABELS[n]); b.config(command=lambda n=n: self.press(n)); self.buttons[n] = b
-            if n == 'rotidle':
-                self.ri_scale = _Slider(sub, 1000, 2000, 100, 'rpm', L, '{:.0f}')
-                row(sub, 0, 'Idle RPM', self.ri_scale); self.ri_scale.bind('<ButtonRelease-1>', lambda e: self.apply_ri())
-                ttk.Label(sub, text='Chop', style='Live.TLabel', width=24).grid(row=1, column=0, sticky='w', pady=T.px(2))
-                cf = ttk.Frame(sub, style='Live.TFrame'); cf.grid(row=1, column=1, sticky='w')
-                self.chop_buttons = []
-                for lv in range(1, 6):
-                    cb = ttk.Button(cf, text=str(lv), width=3, style='Live.TButton', command=lambda lv=lv: self.set_chop(lv))
-                    cb.pack(side='left', padx=(0, T.px(4))); cb.state(['disabled']); self.chop_buttons.append(cb)
+            if n == 'autoblip':
+                self.dec_scale = _Slider(sub, 0, 15, 1, 'km/h/s', L, '{:.0f}')
+                row(sub, 0, 'Blip only when braking over', self.dec_scale); self.dec_scale.bind('<ButtonRelease-1>', lambda e: self.apply_decel())
+                self.dec_note = ttk.Label(sub, text='', style='Live.TLabel'); self.dec_note.grid(row=1, column=0, columnspan=2, sticky='w')
             if n == 'lc':
                 self.lc_scale = _Slider(sub, 2000, 7000, 500, 'rpm', L, '{:.0f}')
                 row(sub, 0, 'Launch RPM', self.lc_scale); self.lc_scale.bind('<ButtonRelease-1>', lambda e: self.apply_lc())
@@ -1622,8 +1578,7 @@ class LiveTab:
         self._run(lambda cl: cl.set_switch(n, on))
 
     def apply_lc(self): v = int(self.lc_scale.get()); self._run(lambda cl: cl.set_lc_rpm(v))
-    def apply_ri(self): v = int(self.ri_scale.get()); self._run(lambda cl: cl.set_ri_rpm(v))
-    def set_chop(self, lv): self._run(lambda cl: cl.set_chop(lv))
+    def apply_decel(self): v = int(round(self.dec_scale.get())); self._run(lambda cl: cl.set_decel(v))
 
     def press_ov(self):
         ov = (self.status or {}).get('ov')
@@ -1647,12 +1602,16 @@ class LiveTab:
             pend = n in st['pending']
             self._paint(b, 'wait' if pend else 'on' if st[n] else 'off', 'WAITING' if pend else 'ON' if st[n] else 'OFF')
         live = bool(st)
-        for w in filter(None, (self.lc_scale, self.ri_scale)): w.config(state='normal' if live else 'disabled')
-        for cb in self.chop_buttons: cb.state(['!disabled'] if live else ['disabled'])
+        self.lc_scale.config(state='normal' if live else 'disabled')
+        dec = (st or {}).get('decel') if 'autoblip' in (st or {}).get('installed', ()) else None
+        self.dec_scale.config(state='disabled' if dec is None else 'normal')
+        self.dec_note.config(text='0 = every braked downshift. Lower = blips with gentler braking.' if dec is not None else
+                             'Patch and flash the file again with this version to change this from here.' if st and 'autoblip' in st['installed'] else '')
+        if dec is not None and not self.busy and not self.dec_scale.has_focus(self.app):
+            self.dec_scale.set(dec)
+            if dec > DECELS[-1]: self.dec_scale.say(f'{dec:g}: too high')
         if st:
             if not self.busy and not self.lc_scale.has_focus(self.app): self.lc_scale.set(st['lc_rpm'])
-            if self.ri_scale and not self.busy and not self.ri_scale.has_focus(self.app): self.ri_scale.set(st['ri_rpm'])
-            for k, cb in enumerate(self.chop_buttons): cb.config(style='Accent.TButton' if st['chop'] == k + 1 else 'Live.TButton')
         ov = (st or {}).get('ov')
         if not st or not ov or not ov['installed']:
             self._paint(self.ov_button, None, 'Not in this file' if st else 'Not connected')
@@ -1682,7 +1641,7 @@ def attach(app):
     app.lsw_on = tk.BooleanVar(value=False)
     fr = app.make_section('livesw', 'Live switches from the apps - needs OBD live data, rev-match, the ignition '
                           'cut and smart flat shift', app.lsw_on).content
-    ttk.Label(fr, text='Switch autoblip, smart flat-foot shift, launch '
+    ttk.Label(fr, text='Switch autoblip (and how hard you must brake for it), smart flat-foot shift, launch '
                        'control (with its RPM) and overrun crackle (with its time and strength) from the Live switches tab while the car runs. The '
                        'ECU remembers them in keep-alive RAM; a battery disconnect or a flash goes back to this file\'s '
                        'settings.', style='Hint.TLabel', wraplength=760).grid(
@@ -1691,8 +1650,7 @@ def attach(app):
 
     def ri_note(*_):
         if not hasattr(app, 'ri_note'): return
-        app.ri_note.config(text=('Switched on and off from the Live switches tab , with its idle '
-                                 'RPM and chop: no TCS byte needed. ' if app.lsw_on.get() else '') + app.ri_note_default)
+        app.ri_note.config(text=('Switched on and off from the Live switches tab: no TCS byte needed. ' if app.lsw_on.get() else '') + app.ri_note_default)
     app.lsw_on.trace_add('write', ri_note)
 
     def set_defaults(stt=None):

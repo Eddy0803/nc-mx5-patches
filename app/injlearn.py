@@ -180,7 +180,7 @@ def assemble(A):
 
 
 def installed(rom, A=None):
-    L = assemble(A or {'ect': 0, 'rpm': 0})[1]
+    L = assemble({'ect': 0, 'rpm': 0, **(A or {})})[1]
     return struct.unpack_from('>I', rom, TASK_ENTRY)[0] == L['TASK']
 
 

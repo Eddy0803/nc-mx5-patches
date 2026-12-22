@@ -98,10 +98,10 @@ def for_table(t, notes):
 SECTIONS = {
     'g_drive': 'One patch for how the car drives, launches and shifts: the ignition-cut rev limiter, launch control and '
                'flat-foot shift, the Ford-style shift controller (blip, hold, anti-stall, idle creep), launch pops, drive '
-               'control, torque reserve, OBD live data, the live switches and the 95 / 99 octane maps. Untick this box to '
+               'control, torque reserve, engine care, OBD live data, the live switches and the 95 / 99 octane maps. Untick this box to '
                'take all of it out; untick a single option below to leave just that one out.',
     'g_tc': 'Traction control, with its launch profile and the torque-demand pedal prototype.',
-    'g_live': 'Extras switched from the Live tab of the apps, and extra datalog values. They need OBD live data '
+    'g_live': 'Extras switched from the Live tab of the apps (fuel cutoff, ghost cam, radiator fan), and extra datalog values. They need OBD live data '
               '(in Drivability, Launch Control and Multimap).',
     'g_flames': 'Exhaust flames, only for a car with NO catalytic converter.',
     'g_injl': 'Injector learning: the ECU learns IPW Base and dead time while you drive; read it back with NC Patcher.',

@@ -3,7 +3,7 @@
 NC Patcher is covered by [LICENSE](LICENSE). These parts belong to other people and keep their own licences.
 
 ## mx5rw - the ECU security key
-The Android app's seed -> key calculation (used to unlock the ECU for reading and flashing) follows mx5rw:
+The seed -> key calculation of the Flash tab (Windows) and the Android app (used to unlock the ECU for reading and flashing) follows mx5rw:
 https://github.com/petrolhead-electronics/mx5rw
 
     MIT License

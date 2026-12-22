@@ -2,7 +2,7 @@
 
 Tab 1: check my car - connect through a J2534 interface (read-only), identify the ECU and run the guided pedal check,
        which finds the clutch / brake switch (and optionally the TCS byte) RAM addresses, remembered per calibration.
-Tab 2: drop your ECU file, check the addresses, choose features and settings, save a patched file (flash it with NC Flash).
+Tab 2: drop your ECU file, check the addresses, choose features and settings, save a patched file, then flash it (the Flash tab of the released program, or NC Flash).
 Top bar: report a problem or request a feature (to the project's Google Form, only when the user presses Submit).
 """
 import os, platform, queue, sys, threading, traceback
@@ -39,6 +39,8 @@ import elm327, obdxwin            # noqa: E402  ELM327 adapters, OBDX over WiFi 
 import patchrm, fsplus, vdyno, lcpop, shiftctl, heatguard, cutchain, livesw, multimap          # noqa: E402  add-on features
 import flames                     # noqa: E402  exhaust flames (full decat)
 import tcprof, tqdemand, tqlog, tqmap, injlearn, sparkres, crankcut   # noqa: E402  TC launch profile, torque, injectors, fuel cutoff
+import enginecare                 # noqa: E402  knock at high revs, full-throttle fuel trim, smart alternator
+import livetune, ghostcam, fanctl  # noqa: E402  live tuning file, ghost cam, radiator fan override
 import updatebar                  # noqa: E402  auto-update (the public exe)
 try:
     import dragdrop               # noqa: E402
@@ -46,7 +48,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '2.0.1 beta'
+VERSION = '2.1 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -277,13 +279,14 @@ GROUPS = (('g_drive', 'Drivability, Launch Control and Multimap'),
           ('g_flames', 'Exhaust flames'),
           ('g_injl', 'Injector learning'))
 GROUP_OF = {'igncut': 'g_drive', 'revmatch': 'g_drive', 'obd': 'g_drive', 'heatguard': 'g_drive', 'livesw': 'g_drive',
+            'enginecare': 'g_drive',
             'tc': 'g_tc', 'tqd': 'g_tc',
-            'tqlog': 'g_live', 'crankcut': 'g_live',
+            'tqlog': 'g_live', 'fanctl': 'g_live', 'ghostcam': 'g_live', 'crankcut': 'g_live',
             'flames': 'g_flames', 'injl': 'g_injl'}
-GROUP_MAIN = {'g_drive': ('igncut', 'revmatch', 'obd', 'heatguard'), 'g_tc': ('tc',), 'g_live': ('tqlog', 'crankcut'),
+GROUP_MAIN = {'g_drive': ('igncut', 'revmatch', 'obd', 'heatguard', 'enginecare'), 'g_tc': ('tc',), 'g_live': ('tqlog', 'crankcut', 'fanctl'),
               'g_flames': ('flames',), 'g_injl': ('injl',)}              # ticked with a patch that had nothing on
 # the sections of features made for LFJ1EE only
-ADDON_SECTIONS = ('fsx_brap', 'fsx_smart', 'lcpop', 'shiftctl', 'flames', 'heatguard', 'livesw', 'multimap', 'crankcut')
+ADDON_SECTIONS = ('fsx_brap', 'fsx_smart', 'lcpop', 'shiftctl', 'flames', 'heatguard', 'livesw', 'multimap', 'crankcut', 'ghostcam', 'fanctl', 'enginecare')
 
 
 class Section(ttk.Frame):
@@ -890,7 +893,7 @@ class App(tk.Tk):
         inst = [n for n, k in (('ignition cut', 'igncut'), ('rev-match', 'revmatch'), ('overrun', 'overrun'),
                                ('rotational idle', 'rotidle'), ('traction control', 'tc'), ('OBD live data', 'obdpid'), ('flat-shift extras', 'fsx'),
                                ('launch pops', 'lcpop'), ('shift controller', 'shiftctl'), ('flames', 'flames'), ('heat guard', 'heatguard'),
-                               ('live switches', 'livesw'), ('95 / 99 octane maps', 'multimap')) if st.get(k)]
+                               ('live switches', 'livesw'), ('95 / 99 octane maps', 'multimap'), ('ghost cam', 'ghostcam'), ('fan override', 'fanctl'), ('engine care', 'enginecare')) if st.get(k)]
         self.info1.config(text=('Already installed: ' + ', '.join(inst) + ' - current settings loaded below.') if inst
                           else 'No patches installed yet (a stock or tuned ROM).')
         self.set_defaults(st)
@@ -988,7 +991,7 @@ class App(tk.Tk):
                     if not lo <= val <= hi:
                         raise ValueError(f'rotational idle: {labels[k]} must be {lo:g}-{hi:g} (got {val:g})')
                 ri['EN'] = 1.0 if self.ri_en.get() else 0.0
-                if self.ri_en.get() and not tcs:
+                if self.ri_en.get() and not tcs and not (getattr(self, 'lsw_on', None) and self.lsw_on.get()):   # live switches trigger it
                     raise ValueError('rotational idle needs the TCS byte in the addresses box (find it with the TCS button step in tab 1)')
                 if tcs: ri.update(tcs)
             if core.TC_ON and self.tc_on.get():
@@ -1061,7 +1064,7 @@ class App(tk.Tk):
         self.log_to(self.log1, f'Saved {p}'); self.progress(1.0, f'Saved {os.path.basename(p)}')
         self.load_rom(p)        # the patched file is now the open one: a table edit saved later keeps the patches
         self.remember_entered(A, tcs)
-        messagebox.showinfo(APP, f'Saved:\n{p}\n\nNext:\n1. Click "Show the new tables in NC Flash" (once).\n'
+        messagebox.showinfo(APP, f'Saved:\n{p}\n\nNext: flash it in the Flash tab, or with NC Flash:\n1. Click "Show the new tables in NC Flash" (once).\n'
                                  '2. Open the file in NC Flash, check the settings, and do a FULL flash the first time.\n'
                                  '3. Test one feature at a time, with a datalog.')
 
@@ -1086,7 +1089,7 @@ class App(tk.Tk):
         self.scroll3 = ScrollArea(outer); self.scroll3.pack(fill='both', expand=True)
         t = self.scroll3.inner
         intro = ttk.Label(t, text='Start here: this finds the RAM bytes your ECU uses for the clutch and brake switches, which the patches '
-                                  'need. Connect with a J2534 interface (OBDX, Tactrix OpenPort, ...). This app only READS from the ECU - '
+                                  'need. Connect with a J2534 interface (OBDX, Tactrix OpenPort, ...). This tab only READS from the ECU - '
                                   'it never writes or flashes.', wraplength=px(860))
         intro.pack(anchor='w', **PAD); autowrap(intro, t)
         gd = tk.Frame(t, bg=T.SURFACE, highlightthickness=1, highlightbackground=T.ACCENT, highlightcolor=T.ACCENT)
@@ -1200,6 +1203,14 @@ class App(tk.Tk):
         """the features that live in their own modules. Order matters: each wraps core.patch, the last one outermost"""
         nb = self.nb
         obdxwin.install(self); elm327.install(self)
+        try:                                                   # the Flash tab: comes with the released program, not in this repository
+            import ownflash
+            self.t_own = ttk.Frame(nb); nb.add(self.t_own, text=' Flash ')
+            self.ownflash = ownflash.OwnFlashTab(self, self.t_own, px, PAD, T)
+            nb.bind('<<NotebookTabChanged>>', lambda e: self.ownflash.refresh()
+                    if nb.select() == str(self.t_own) else None, add='+')
+        except ImportError:
+            pass
         patchrm.attach(self)                                   # first: innermost
         fsplus.attach(self)
         tcprof.attach(self)                                    # TC launch profile
@@ -1219,12 +1230,16 @@ class App(tk.Tk):
             drivectl = None
         self.cut_rb['chain'].grid()
         if core.settings().get('cut_method', 'chain') == 'chain': self.cut_method.set('chain')
+        livetune.attach(self)                                  # a tuning file on its own
         livesw.attach(self)                                    # after every patch above
         lcpop.attach_live(self); heatguard.attach_live(self)
         flames.attach_live(self)
         if drivectl: drivectl.attach_live(self)
         multimap.attach(self)                                  # outside livesw
         crankcut.attach(self); crankcut.attach_live(self)      # fuel cutoff switch
+        ghostcam.attach(self); ghostcam.attach_live(self)      # after crankcut
+        fanctl.attach(self); fanctl.attach_live(self)          # after ghost cam
+        enginecare.attach(self)                                # outermost: round every other fuel hook and PID
         self.patch_notes()
         _sd = self.set_defaults                                # every add-on wraps it: the five patches' boxes follow
         def set_defaults(st=None):                             # their options after all of them
@@ -1329,7 +1344,7 @@ class App(tk.Tk):
         if cc: self.cut_rb['chain'].grid()
         elif self.cut_method.get() == 'chain': self.cut_method.set('dwell')
         for v, k in (('fsx_ben', 'fsx_brap'), ('fsx_smen', 'fsx_smart'), ('pop_on', 'lcpop'),
-                     ('lsw_on', 'livesw'), ('mm_on', 'multimap'), ('heg_on', 'heatguard')):
+                     ('lsw_on', 'livesw'), ('mm_on', 'multimap'), ('heg_on', 'heatguard'), ('enc_on', 'enginecare')):
             if not ok_of[k] and hasattr(self, v): getattr(self, v).set(False)
         self.sync_groups()
 
@@ -1417,6 +1432,7 @@ class App(tk.Tk):
         if not d['usable']:
             messagebox.showerror(APP, f'{d["name"]} has a {d["bits"]}-bit driver; this app is {j2534.APP_BITS}-bit.'); return
         self.conn_lbl.config(text=f'Connecting to {d["name"]}...'); self.btn_conn.config(state='disabled')
+        self.recovery = False
         self.conn_dev = d['name']; self._conn_state('busy', f'Connecting to {d["name"]}...')
         log = lambda s: self.ui(self.log_to, self.log3, s)
 
@@ -1430,7 +1446,14 @@ class App(tk.Tk):
                 except ECU.EcuError as err:            # flash reads refused: try RAM, else standard OBD-II (any NC ECU)
                     obd = ECU.Obd(pt)
                     cal = obd.calibration_id()
-                    if not cal and not obd.supported(): raise
+                    if not cal and not obd.supported():
+                        try:
+                            import ownflash                # an ECU left in its boot loader by a stopped flash
+                            self.recovery = ownflash.recovery_probe(pt, log)
+                        except ImportError:
+                            pass
+                        if not self.recovery: raise
+                        return pt, None, None, v
                     ok = False
                     try:
                         A = core.AD.for_cal(cal) if cal else None
@@ -1457,6 +1480,15 @@ class App(tk.Tk):
             self.A3 = core.AD.for_cal(cal) if cal else None
         except AssertionError:
             self.A3 = None
+        if self.recovery:
+            self.ecu_cal = None
+            self.conn_lbl.config(text=f'Connected ({v}). The ECU is in its boot loader (recovery): its program is not complete. '
+                                      'Flash your file again in the Flash tab to restore it.')
+            self.log_to(self.log3, 'The ECU is in its boot loader (recovery). Flash your file again in the Flash tab.')
+            self.btn_conn.config(text='Disconnect'); self._conn_state('on', cal=None, note='recovery: flash again')
+            messagebox.showinfo(APP, 'The ECU is in its boot loader (recovery): its program is not complete, so the car will '
+                                     'not start yet.\n\nOpen your file in tab 2, then flash it again in the Flash tab.')
+            return
         if self.ecu is None:                       # memory reads refused: tab 1's checks need them, tab 4 logs standard OBD-II
             self.ecu_cal = cal
             self.conn_lbl.config(text=f'Connected ({v}). ECU calibration: {cal or "unknown"}. This ECU doesn\'t answer memory '
