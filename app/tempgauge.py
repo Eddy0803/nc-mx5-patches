@@ -29,7 +29,6 @@ N = 18
 TICKS = [float(i) for i in range(N)]
 CURVE = [50.0, 55.0, 55.0, 57.8, 61.1, 64.0, 65.5, 68.9, 110.5, 112.0, 114.0, 115.0, 117.0, 118.8, 120.0, 120.5, 123.8, 127.0]
 DEFAULTS = {'LO': 50.0, 'HI': 127.0}
-T_LIM, V_LIM = (-40.0, 150.0), (0.0, float(N - 1))          # what the form takes
 
 u32 = lambda b, a: struct.unpack_from('>I', b, a)[0]
 floats = lambda b, a, n=N: list(struct.unpack_from(f'>{n}f', b, a))
@@ -216,6 +215,8 @@ def install(rom, A, vals=None):
     r[G.LIT:G.LIT + 4] = struct.pack('>I', L['GAUGE'])
     rom[:] = r
     notes = [f'temperature gauge: {x[0]:g} to {x[-1]:g} C' + (' (your own table)' if edited(read_state(r, A)) else ', even steps')]
+    down = next((i for i in range(N - 1) if x[i + 1] < x[i]), None)
+    if down is not None: notes.append(f'temperature gauge: the temperatures must rise, but point {down + 2} ({x[down + 1]:g} C) is below point {down + 1} ({x[down]:g} C): put it right in Edit tables')
     low = low_when_hot(x, t)
     if low: notes.append(f'temperature gauge: at {low} C the needle stands LOWER than the factory one would, so overheating is harder to see')
     return notes
@@ -325,14 +326,15 @@ def selftest_result(rom, A=None):
 
 
 # ---------------------------------------------------------------- app side
-CAT, TABLE = 'Instrument Cluster - Temperature Gauge', 'Temperature Gauge - Needle Position vs Coolant Temperature (custom patch)'
-HINT = ('The factory needle hardly moves between about 69 and 110 C. Here you say where it stands at each of 18 temperatures: 0 = bottom, '
-        '17 = top, and between two points it moves evenly. Every number can be changed. Only the dash changes: the ECU still uses the real '
-        f'temperature for fan, fuel and spark. The same table is in Edit tables, under "{CAT}".')
+CAT = 'Instrument Cluster - Temperature Gauge'
+TABLE = 'Temperature Gauge - Coolant Temperature vs Needle Position (custom patch)'      # the needle positions are its fixed top row
+HINT = ('The factory needle hardly moves between about 69 and 110 C. Tick this and save, then set the temperatures in Edit tables, '
+        f'under "{CAT}". It starts with even steps from {DEFAULTS["LO"]:g} to {DEFAULTS["HI"]:g} C. Only the dash changes: the ECU '
+        'still uses the real temperature for fan, fuel and spark.')
 BLOCKED = 'NOT AVAILABLE: this file has RomDrop in it'
 BLOCKED_NOTE = ("The temperature gauge scale can't go into this file, because it has RomDrop in it.\n\nRomDrop has a gauge table of its "
                 'own, in the same place. Change that one instead.')
-TITLE = 'Temperature gauge scale: where the needle on the dash stands'
+TITLE = 'Temperature gauge scale (set the temperatures in Edit tables)'
 _CORE_ST = None
 
 
@@ -340,8 +342,8 @@ def tables_xml(A):
     G = where(A)
     return ('<scaling name="tgs_c" units="deg C" toexpr="x" frexpr="x" format="%0.1f" min="-40" max="150" inc="1" storagetype="float" endian="big"/>\n'
             '<scaling name="tgs_pos" units="needle position (0 = bottom, 17 = top)" toexpr="x" frexpr="x" format="%0.1f" min="0" max="17" inc="0.5" storagetype="float" endian="big"/>\n'
-            f'<table level="4" type="2D" category="{CAT}" swapxy="true" name="{TABLE}" address="{G.GV:x}" elements="{N}" scaling="tgs_pos">\n'
-            f'  <table type="Y Axis" name="Coolant Temperature" address="{G.GX:x}" elements="{N}" scaling="tgs_c"/>\n</table>\n')
+            f'<table level="4" type="2D" category="{CAT}" swapxy="true" name="{TABLE}" address="{G.GX:x}" elements="{N}" scaling="tgs_c">\n'
+            f'  <table type="Y Axis" name="Needle Position" address="{G.GV:x}" elements="{N}" scaling="tgs_pos"/>\n</table>\n')
 
 
 def attach_core():
@@ -393,33 +395,6 @@ def attach_core():
     return st
 
 
-def form_of(s):
-    """core.state's entry (or None) -> the form: X = 18 temperatures, V = the needle position at each"""
-    ok = lambda v, d: [round(a, 1) if a == a and abs(a) < 1000 else b for a, b in zip(v, d)]
-    s, x = s or {}, even(DEFAULTS['LO'], DEFAULTS['HI'])
-    return {'X': ok(s.get('GX', x), x), 'V': ok(s.get('GV', TICKS), TICKS)}
-
-
-def check_form(d, have=None):
-    """{X, V as typed} -> {GX, GV}. ValueError with the reason if one is wrong. have: the file's own (numbers left alone stay
-    exactly as they are)"""
-    own, out = form_of(have) if have else {}, {}
-    for k, g, what, (lo, hi), unit in (('X', 'GX', 'temperature', T_LIM, ' C'), ('V', 'GV', 'needle position', V_LIM, '')):
-        v = d.get(k) or []
-        if len(v) != N: raise ValueError(f'Temperature gauge: {N} numbers are needed for the {what}')
-        out[g] = []
-        for i, a in enumerate(v):
-            try: a = float(str(a).replace(',', '.'))
-            except ValueError: a = float('nan')
-            if not a == a: raise ValueError(f'Temperature gauge: {what} {i + 1} must be a number')
-            if own and a == own[k][i] and have[g][i] == have[g][i]: a = have[g][i]
-            elif not lo <= a <= hi: raise ValueError(f'Temperature gauge: {what} {i + 1} must be {lo:g} to {hi:g}{unit}')
-            out[g].append(a)
-    for i, (a, b) in enumerate(zip(out['GX'], out['GX'][1:])):
-        if a > b: raise ValueError(f'Temperature gauge: the temperatures must rise from left to right, and number {i + 2} ({b:g} C) is under the one before it')
-    return out
-
-
 def attach(app):
     import tkinter as tk
     from tkinter import ttk, messagebox
@@ -427,34 +402,8 @@ def attach(app):
     st = attach_core()
     if not hasattr(app, 'make_section'): return
     app.tgs_on = tk.BooleanVar(value=False)
-    app.tgs_vars = {k: [tk.StringVar() for _ in range(N)] for k in ('X', 'V')}
-    app.tgs_have = None
     sec = app.make_section('tempgauge', TITLE, app.tgs_on); fr = sec.content
     ttk.Label(fr, text=HINT, style='Hint.TLabel', wraplength=760).grid(row=0, column=0, sticky='w', padx=4, pady=(2, 4))
-    grid = ttk.Frame(fr); grid.grid(row=1, column=0, sticky='w')
-    for i in range(N):
-        r, c = i // 9 * 3 + 1, i % 9 + 1
-        for n, (k, name) in enumerate((('X', 'Temperature, C'), ('V', 'Needle position'))):
-            if c == 1: ttk.Label(grid, text=name).grid(row=r + n, column=0, sticky='w', padx=4, pady=(8 if n == 0 else 0, 0))
-            ttk.Entry(grid, textvariable=app.tgs_vars[k][i], width=6, justify='center').grid(row=r + n, column=c, padx=2, pady=(8 if n == 0 else 0, 2))
-    bar = ttk.Frame(fr); bar.grid(row=2, column=0, sticky='w', pady=(8, 2)); app.tgs_ends = {}
-
-    def fill(x, v):
-        for k, a in (('X', x), ('V', v)):
-            for var, b in zip(app.tgs_vars[k], a): var.set(f'{round(b, 1):g}')
-
-    def steps():
-        try: lo, hi = (float(app.tgs_ends[k].get().replace(',', '.')) for k in ('LO', 'HI'))
-        except ValueError: lo = hi = 0.0
-        if not T_LIM[0] <= lo < hi <= T_LIM[1]:
-            messagebox.showerror('NC Patcher', f'Temperature gauge: even steps need two temperatures from {T_LIM[0]:g} to {T_LIM[1]:g} C, the lower one first'); return
-        fill(even(lo, hi), TICKS)
-    app.tgs_steps = steps
-    for k, name in (('LO', 'Fill in even steps from'), ('HI', 'to')):
-        app.tgs_ends[k] = tk.StringVar(value=f'{DEFAULTS[k]:g}')
-        ttk.Label(bar, text=name).pack(side='left', padx=4); ttk.Entry(bar, textvariable=app.tgs_ends[k], width=6, justify='center').pack(side='left')
-    ttk.Label(bar, text='C').pack(side='left', padx=4); ttk.Button(bar, text='Fill in', command=steps).pack(side='left', padx=4)
-    ttk.Button(bar, text='Factory needle', command=lambda: fill(CURVE, TICKS)).pack(side='left', padx=4)
     no = lambda: bool(app.A) and blocked(app.rom, app.A)
 
     def say_no(_=None):                                             # a click on the greyed-out box
@@ -464,26 +413,18 @@ def attach(app):
 
     def set_defaults(stt=None):
         _set_defaults(stt)
-        app.tgs_have = (stt or {}).get('tempgauge')
-        f = form_of(app.tgs_have); fill(f['X'], f['V'])
-        app.tgs_on.set(bool(app.tgs_have))
+        app.tgs_on.set(bool((stt or {}).get('tempgauge')))
         sec.chk.config(state='disabled' if no() else 'normal')
         sec.title.config(text='Temperature gauge scale - ' + BLOCKED if no() else TITLE, foreground=T.ERR if no() else '')
 
     def save_patched():
-        want = False
-        if app.tgs_on.get() and app.A and supported(app.A):
-            try: want = check_form({k: [v.get() for v in vs] for k, vs in app.tgs_vars.items()}, app.tgs_have)
-            except ValueError as e:
-                messagebox.showerror('NC Patcher', str(e)); return
-        st['want'] = want
+        st['want'] = {} if app.tgs_on.get() and app.A and supported(app.A) else False       # {}: the table the file has, or even steps
         try:
             _save()
         finally:
             st['want'] = None
 
     app.set_defaults, app.save_patched = set_defaults, save_patched
-    fill(even(DEFAULTS['LO'], DEFAULTS['HI']), TICKS)
     try:
         app.btn_save.config(command=app.save_patched)
     except Exception:
@@ -493,5 +434,6 @@ def attach(app):
 import descriptions as _descriptions                # what this patch does (patch tab, table editor, both apps)
 _descriptions.EXTRA['tempgauge'] = ('Makes the temperature needle on the dash move evenly with the coolant temperature. '
                                     'The factory needle hardly moves between about 69 and 110 C.')
-_descriptions.PATCH[TABLE] = ('Where the dash needle stands (0 = bottom, 17 = top) at each coolant temperature. Keep the temperatures rising '
-                              'from left to right. Between two points the needle moves evenly.')
+_descriptions.PATCH[TABLE] = ('Set the coolant temperature at which the dash needle reaches each position (top row: 0 = bottom, 17 = top). '
+                              'Between two points it moves evenly. Keep the temperatures rising. If the needle stands lower than the '
+                              'factory one above 100 C, overheating is harder to see.')

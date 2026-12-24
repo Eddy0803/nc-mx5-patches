@@ -154,8 +154,9 @@ A switch on the Live tab for the engine cooling fan. Off, the factory runs the f
 The factory needle hardly moves between about 69 and 110 °C. With this it moves evenly from the bottom temperature to the top one (50 and 127 °C to start with), so you can see the engine getting hotter.
 - Only the dash changes. The ECU still uses the real temperature for the fan, fuel and spark, and OBD still reports it. Anything else that reads the temperature from CAN `0x420` sees the changed value.
 - A warm engine still puts the needle near the middle, but now it goes up and down as the temperature does and the fan comes on. Learn how far it moves on a normal drive before you go by it.
-- **All 18 points can be changed**, right in the patch or in **Edit tables**: the temperature, and where the needle stands there (0 = bottom, 17 = top). **Fill in even steps** makes a new even scale between two temperatures. The temperatures must rise from left to right; the needle may go up, down or stay.
-- NC Patcher tells you when saving if the needle would stand lower than the factory's above 100 °C, because overheating is then harder to see.
+- **The patch tab only turns it on or off.** Tick it, save, then set the numbers in **Edit tables**, under *Instrument Cluster - Temperature Gauge*. The top row is the needle position, 0 (bottom) to 17 (top), and is fixed. Below it you set the coolant temperature for each position. The temperatures must rise from left to right.
+- Saving the patches again keeps your numbers. Unticking it brings the factory needle back, and your numbers are gone.
+- NC Patcher tells you when saving the patches if the needle would stand lower than the factory's above 100 °C, because overheating is then harder to see.
 - The dash's own needle positions are from romdrop's definitions, which use the same ones for every calibration.
 
 ## Live tuning
