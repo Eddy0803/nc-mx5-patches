@@ -2,7 +2,7 @@
 
 These build on the main patches. Tick them in tab 2, inside the patch they belong to. NC Patcher only shows the ones your calibration can take, and [calibrations.md](calibrations.md#manual-calibrations) shows which it gets:
 - **44 calibrations (LFJ1EE and 43 others):** per-firing dwell cut, shift controller, drive control, launch pops, brap and smart flat shift, heat guard, exhaust flames, live switches, 95 / 99 octane maps, ghost cam.
-- **76 calibrations (those and 32 others):** engine care, radiator fan override, live tuning.
+- **76 calibrations (those and 32 others):** engine care, radiator fan override, temperature gauge scale, live tuning.
 - **LFJ1EE only:** the ones marked so below.
 
 > Every file is run through emulator tests before NC Patcher saves it, but that isn't the same as driving. Test one feature at a time, somewhere safe, with a datalog running.
@@ -23,13 +23,14 @@ These build on the main patches. Tick them in tab 2, inside the patch they belon
 | [Fuel cutoff switch](#fuel-cutoff-switch) | OBD live data; per-firing dwell cut to cut the spark too (LFJ1EE only) |
 | [Ghost cam](#ghost-cam) | OBD live data |
 | [Radiator fan override](#radiator-fan-override) | OBD live data |
+| [Temperature gauge scale](#temperature-gauge-scale) | nothing |
 | [Live tuning](#live-tuning) | a tuning file on its own, with no other patch (Windows program) |
 | [Injector learning](#injector-learning) | OBD live data (LFJ1EE only) |
 | [ECU torque in the datalog](#ecu-torque-in-the-datalog) | OBD live data (LFJ1EE only) |
 | [TC launch profile](#tc-launch-profile) | traction control (LFJ1EE only) |
 | [Torque-demand pedal](#torque-demand-pedal) | LFJ1EE only. A prototype, off by default |
 
-**romdrop files:** most of these go in. The 95 / 99 octane maps, ghost cam and live tuning don't: see [romdrop.md](romdrop.md). If something you ticked can't go into your file, NC Patcher says so.
+**romdrop files:** most of these go in. The 95 / 99 octane maps, ghost cam, the temperature gauge scale and live tuning don't: see [romdrop.md](romdrop.md). If something you ticked can't go into your file, NC Patcher says so.
 
 ## Per-firing dwell cut
 Choose **Per-firing dwell** under **Cut method** in the ignition cut's section. The plain *Dwell* method shortens the coil charge time for all cylinders together. This one decides again for every firing, so single sparks can be dropped. Brap and launch pops need it.
@@ -149,6 +150,14 @@ A lumpy big-cam idle at a standstill: more intake cam advance, a slow spark swin
 ## Radiator fan override
 A switch on the Live tab for the engine cooling fan. Off, the factory runs the fan as normal. On, it runs at the step you pick (1-3), and the factory can still go higher, never lower. The ECU remembers the switch at key-off, so switch it off when you are done.
 
+## Temperature gauge scale
+The factory needle hardly moves between about 69 and 110 °C. With this it moves evenly from the bottom temperature to the top one (50 and 127 °C to start with), so you can see the engine getting hotter.
+- Only the dash changes. The ECU still uses the real temperature for the fan, fuel and spark, and OBD still reports it. Anything else that reads the temperature from CAN `0x420` sees the changed value.
+- A warm engine still puts the needle near the middle, but now it goes up and down as the temperature does and the fan comes on. Learn how far it moves on a normal drive before you go by it.
+- **All 18 points can be changed**, right in the patch or in **Edit tables**: the temperature, and where the needle stands there (0 = bottom, 17 = top). **Fill in even steps** makes a new even scale between two temperatures. The temperatures must rise from left to right; the needle may go up, down or stay.
+- NC Patcher tells you when saving if the needle would stand lower than the factory's above 100 °C, because overheating is then harder to see.
+- The dash's own needle positions are from romdrop's definitions, which use the same ones for every calibration.
+
 ## Live tuning
 Change three tables while the engine runs: **VCT Target**, **Spark Target (High Fuel Demand, Low Det)** and the **full-throttle Fuel Target (Low Det)**. It is a **tuning file of its own**: ticking it unticks every other patch. Use it to find your values, then put them in your normal file.
 1. Tick **Live tuning** in the patch tab, set the limits, save and flash the file.
@@ -185,7 +194,7 @@ These are LFJ1EE's. The other calibrations use the same places, except where the
 | Live switches | `FB480`–`FBBFF` (`F3000`–`F377F` in a romdrop file) | `FFFF3C00`–`3C31` | `81`–`9B`, `A1`–`B5`, `C1`–`CC`, `DE` |
 | 95 / 99 maps | `FBC00`–`FBFFF`, `E8000`–`EAFFF` | `FFFF3C40`–`3C4B` | `CD` `CF` `D8` `D9` |
 | Launch pops | `E7800`–`E7FFF` | `FFFF3C50`–`3C6F` | `9C`–`9F` `B6` `BF` `EE`–`F0` |
-| Shift controller | `E6A00`–`E77FF`, `E3800`–`E3BFF` (flat-foot upshift), `E3C80`–`E3FFF` (idle creep) | `FFFF3C70`–`3CCF`, `FFFF3DF8`–`3DFB` | `71`–`75` |
+| Shift controller | `E6A00`–`E77FF`, `E3800`–`E3BFF` (flat-foot upshift), `E3C80`–`E3FFF` (idle creep) | `FFFF3C70`–`3CCF`, `FFFF3DF8`–`3DFF` | `71`–`75` |
 | Drive control | `E4000`–`E4FFF` | `FFFF3D40`–`3D9F` | `61`–`6E` (`63` `64` are engine care's) |
 | Heat guard | `E6600`–`E69FF` | `FFFF3CD0`–`3CDF` | `76` `77` |
 | Brap, smart flat shift | `FD400`–`FD7FF` | `FFFFAC90`–`AC99` | |
@@ -195,10 +204,11 @@ These are LFJ1EE's. The other calibrations use the same places, except where the
 | Fuel cutoff switch | `E3400`–`E37FF` | `FFFFAC80`–`AC85` | `6F` `70` `7E` |
 | Ghost cam | `E2C00`–`E33FF` | `FFFF3DA0`–`3DE3` | `DB` `DC` |
 | Radiator fan override | `E2800`–`E2BFF` | `FFFF3DE8`–`3DF7` | `7F` |
+| Temperature gauge scale | `E1000`–`E13FF`, or `F1000`–`F13FF` where the factory uses that | | |
 | Live tuning (its own file) | `FB400`–`FBFFF` | `FFFF1800`–`1FF3`, `FFFFAC40`–`AC6F` | `B7`–`BE` `CE` `D0`–`D7` `DA`–`DD` `DF` |
 | Injector learning | `FB000`–`FB3FF` | `FFFFAC9F`, `FFFF2BAA`–`2BFF` | `EC` `ED` |
 | ECU torque in the datalog | `FD020`–`FD0EF` | | `E9`–`EB` |
 | TC launch profile | `FCC00`–`FCFFF` | `FFFFAC9A`–`AC9D`, `ACF4`–`ACFF` | |
 | Torque-demand pedal | `FCB00`–`FCBFF`, `FDE00`–`FDFFF` | `FFFFAC9E`, `ACE4`–`ACE7` | |
 
-The code and its self-tests are in `app/` (`cutchain.py`, `livesw.py`, `multimap.py`, `lcpop.py`, `shiftctl.py`, `drivectl.py`, `heatguard.py`, `fsplus.py`, `flames.py`, `sparkres.py`, `enginecare.py`, `ghostcam.py`, `fanctl.py`, `livetune.py`, `crankcut.py`, `injlearn.py`, `tqlog.py`, `tqmap.py`, `tcprof.py`, `tqdemand.py`). `python tests/addons.py stock.bin` builds every combination and tests it; `python tests/addons_extra.py stock.bin` does the same for the extras after them.
+The code and its self-tests are in `app/` (`cutchain.py`, `livesw.py`, `multimap.py`, `lcpop.py`, `shiftctl.py`, `drivectl.py`, `heatguard.py`, `fsplus.py`, `flames.py`, `sparkres.py`, `enginecare.py`, `tempgauge.py`, `ghostcam.py`, `fanctl.py`, `livetune.py`, `crankcut.py`, `injlearn.py`, `tqlog.py`, `tqmap.py`, `tcprof.py`, `tqdemand.py`). `python tests/addons.py stock.bin` builds every combination and tests it; `python tests/addons_extra.py stock.bin` does the same for the extras after them.

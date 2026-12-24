@@ -324,12 +324,12 @@ def port_ford(ref, tgt, A, log, W):
     return None
 
 
-# ---- fan override, engine care, 95 / 99 maps, live switches, ghost cam, live tuning (scripts/addrs.py, 'extras')
+# ---- fan override, engine care, 95 / 99 maps, live switches, ghost cam, live tuning, gauge scale (scripts/addrs.py, 'extras')
 X = REF['extras']
 KAM_END = 0xFFFF3FD0                        # the factory's own marks start here
 TUNE_RAM_MIN, TUNE_RAM_END = 0xFFFF1700, 0xFFFF1FF4
-SPARE = {'care': 0xF1400, 'fan': 0xF1C00, 'switches': 0xF2000, 'tune': 0xF2800}     # flash for a patch whose usual place is taken
-ROOM = {'care': 0x800, 'fan': 0x400, 'switches': 0x780, 'tune': 0xC00, 'ghost': 0x800}
+SPARE = {'gauge': 0xF1000, 'care': 0xF1400, 'fan': 0xF1C00, 'switches': 0xF2000, 'tune': 0xF2800}     # flash for a patch whose usual place is taken
+ROOM = {'gauge': 0x400, 'care': 0x800, 'fan': 0x400, 'switches': 0x780, 'tune': 0xC00, 'ghost': 0x800}
 
 
 def _find_lit(ref, tgt, la):
@@ -500,7 +500,22 @@ def port_extras(ref, tgt, A, log):
         if used: raise Fail(f'its RAM is used by the factory code (0x{used:X})')
         return o
 
-    for k, f in (('fan', fan), ('care', care), ('maps', maps), ('switches', switches), ('ghost', ghost), ('tune', tune)):
+    def gauge():
+        # the routine that fills the coolant byte of CAN 0x420, by what it does: the versions order its instructions differently
+        kind = lambda w: w >> 8 if w >> 12 in (0xC, 0xD) else w
+        hits = []
+        for a in range(0x400, 0xC0000, 2):
+            if u16(tgt, a) != 0x4F22 or [kind(u16(tgt, a + i)) for i in (2, 4, 6, 8)] != [0xD4, 0xD3, 0x430B, 9]: continue
+            w = {kind(u16(tgt, a + i)): a + i for i in range(10, 22, 2)}
+            if set(w) != {0xF40C, 0xC7, 0xF608, 0xD3, 0x430B, 0xF59D}: continue
+            la, fn = lit_of(tgt, a + 4)
+            if f32((w[0xC7] & ~3) + 4 + (u16(tgt, w[0xC7]) & 0xFF) * 4) == -40.0 and u32(tgt, fn) == 0x000BF048: hits.append((la, fn))
+        if len(hits) != 1: raise Fail(f'the routine that sends the temperature to the dash was found {len(hits)} times')
+        la, fn = hits[0]
+        if sum(u16(tgt, p) >> 12 == 0xD and lit_of(tgt, p)[0] == la for p in range(la - 1022, la, 2)) != 1: raise Fail(f'0x{la:X} is used more than once')
+        return {'lit': la, 'fn': fn, 'area': place('gauge', X['gauge']['area'])}
+
+    for k, f in (('fan', fan), ('care', care), ('maps', maps), ('switches', switches), ('ghost', ghost), ('tune', tune), ('gauge', gauge)):
         try: out[k] = f()
         except Fail as ex: no[k] = str(ex)
     if 'switches' not in out: out.pop('maps', None)
@@ -951,7 +966,7 @@ def update_ford(ref_path, rom_path, folder, log=print):
 
 
 EXTRA_NAMES = {'fan': 'radiator fan override', 'care': 'engine care', 'maps': '95 / 99 octane maps', 'switches': 'live switches',
-               'ghost': 'ghost cam', 'tune': 'live tuning'}
+               'ghost': 'ghost cam', 'tune': 'live tuning', 'gauge': 'temperature gauge scale'}
 EXTRA_SECTION = '## Live tab features, engine care and live tuning'
 
 
@@ -1054,7 +1069,7 @@ def main():
     ap.add_argument('--ford-only', action='store_true',
                     help='only add the Ford-derived extras\' addresses to an existing port (keeps the rest of addresses.json)')
     ap.add_argument('--extras-only', action='store_true',
-                    help='only add the fan / engine care / octane map / live switch / ghost cam / live tuning addresses to an existing port')
+                    help='only add the fan / engine care / octane map / live switch / ghost cam / live tuning / gauge scale addresses to an existing port')
     a = ap.parse_args()
     cal = a.cal.upper()
     if a.extras_only:

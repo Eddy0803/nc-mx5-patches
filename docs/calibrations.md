@@ -8,7 +8,7 @@ Every calibration other than LFJ1EE is a port: it passes all its emulator tests,
 |---|---|
 | Ignition cut + traction control | 85 (29 of them two-path, see below) |
 | Shift controller with rev-match, drive control and the other Ford-derived extras, live switches, 95 / 99 octane maps, ghost cam | 44 (LFJ1EE and 43 others) |
-| Engine care, radiator fan override, live tuning | 76 (every one with a stock ROM to work from) |
+| Engine care, radiator fan override, temperature gauge scale, live tuning | 76 (every one with a stock ROM to work from) |
 | The LFJ1EE-only extras | 1, see [extras.md](extras.md) |
 | None: automatic gearbox | 28 |
 
@@ -16,7 +16,7 @@ The `coil_sched` / `coil_lit` addresses (known for 76 of the 85) are only used b
 
 ## Manual calibrations
 
-| Calibration | Gearbox | Ignition cut | Traction control | Shift controller, rev-match, live switches, 95 / 99 maps, ghost cam | Engine care, fan override, live tuning |
+| Calibration | Gearbox | Ignition cut | Traction control | Shift controller, rev-match, live switches, 95 / 99 maps, ghost cam | Engine care, fan override, gauge scale, live tuning |
 |---|---|---|---|---|---|
 | L831ED | 5-speed manual | yes | yes | no | no |
 | L831EE | 5-speed manual | yes | yes | no | no |
@@ -118,7 +118,7 @@ Rev-match runs only together with the shift controller. That needs a few more ad
 
 **Idle creep in gear** (part of the shift controller) needs the neutral switch's address, which isn't found on L843EB, L843EC, LF9HED, LF9JED, LF9VEB, LF9WEB and LFABEB. They get the rest.
 
-**Engine care, the fan override and live tuning** need nothing from rev-match. L831ED, L831EE, L831EF, L831EG, LF5DEG, LFAAEB, LFDMEA, LFG3EN and LSYAEA don't have them, because there is no stock ROM of those to find the addresses in.
+**Engine care, the fan override, the temperature gauge scale and live tuning** need nothing from rev-match. L831ED, L831EE, L831EF, L831EG, LF5DEG, LFAAEB, LFDMEA, LFG3EN and LSYAEA don't have them, because there is no stock ROM of those to find the addresses in.
 
 ## Automatic gearboxes (not supported)
 

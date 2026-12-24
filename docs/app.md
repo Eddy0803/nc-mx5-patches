@@ -102,7 +102,7 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
 
 **Supported calibrations:** 85 manual calibrations are built in (see [calibrations.md](calibrations.md)), so most stock files are recognised straight away. All 85 get the ignition cut and traction control; 44 also get the shift controller with rev-match and the other Ford-derived extras.
 
-**There are five patches, each a folder with its options inside:** Drivability, Launch Control and Multimap; Traction control; Live tab extras and datalog values; Exhaust flames; Injector learning. Click a title (the arrow) to open or shut it. A patch's box is ticked while any of its options is. Unticking it unticks them all; ticking it again puts them back, and on a file that has none of them it ticks the main ones. An option that needs another one is greyed out until that is ticked.
+**There are six patches, each a folder with its options inside:** Drivability, Launch Control and Multimap; Traction control; Live tab extras and datalog values; Exhaust flames; Injector learning; Temperature gauge scale. Click a title (the arrow) to open or shut it. A patch's box is ticked while any of its options is. Unticking it unticks them all; ticking it again puts them back, and on a file that has none of them it ticks the main ones. An option that needs another one is greyed out until that is ticked.
 
 **Unticked patches are taken out:** with **Remove the patches I untick** on (next to Save, the default), saving removes everything you unticked. Switch it off to leave unticked patches in the file as they are.
 
@@ -185,6 +185,8 @@ The Flash tab is in the released `NCPatcher.exe`. Its code is not in this reposi
 
 ## Android app
 `NCPatcher-<version>.apk` in the same release. Android 8 or later, 64-bit. It reads, patches, flashes and datalogs from a phone, and has the table editor and the Live tab. It connects through an OBDX Pro (WiFi / Bluetooth) or a USB ELM327 cable. Live tuning is only in the Windows program.
+
+**A datalog keeps running** with the app closed or the phone locked. A notification shows that it runs, and has a **Stop logging** button. It ends by itself when the car hasn't answered for 10 minutes. If your phone still ends it, set NC Patcher's battery use to *Unrestricted* in Android's settings.
 
 ## How it reads memory
 The NC's "read memory by address" request format isn't publicly documented. On connecting, the app **tries a few standard encodings** and keeps the one that returns the calibration ID out of ROM, so it checks itself. If every read is refused, it tries a standard (non-programming) diagnostic session once. If it can't connect on yours, the log shows each format's reply; please open an issue with it.

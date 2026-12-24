@@ -44,7 +44,7 @@ LFJ1EE = {
     'sched_lit': 0x19E44, 'sched': 0x9E4E,
     'verified_on_car': True,
 }
-# What fan override, engine care, the 95 / 99 maps, live switches, ghost cam and live tuning need. One entry per feature; a
+# What fan override, engine care, the 95 / 99 maps, live switches, ghost cam, live tuning and the gauge scale need. One entry per feature; a
 # feature whose entry is missing is not offered. 'area' / 'alt' = where its own code goes, 'ram' = its own RAM.
 LFJ1EE['extras'] = {
     # the relay driver's task-table entry and routine, 3 x u16 relay masks, relay requests / outputs, step 0-3, all-off flag
@@ -79,6 +79,8 @@ LFJ1EE['extras'] = {
     'tune': {'lookup': 0x20DC, 'vct': [0xBADC4, 0x92DC0, 0x59E58, 13, 15, 0x59E60],
              'spark': [0xCF3D4, 0x9408C, 0x4E3D4, 14, 15, 0x4E3B8], 'fuel': [0xCD330, 0x93F1C, 0x48EF8, 13, 8, 0x48EB4],
              'area': 0xFB400, 'ram': 0xFFFF1800},
+    # the float read the dash temperature (CAN 0x420) goes through: the literal that calls it, and the routine
+    'gauge': {'lit': 0x357C0, 'fn': 0x1B984, 'area': 0xE1000},
 }
 OPTIONAL = ('igncut_pedal', 'pedal_copy', 'crosscheck_lit', 'pedal_override',   # may be absent / None in a port
             'ect', 'dfco_routine', 'dfco_lit', 'dfco_mult', 'spark2_site', 'spark2_term', 'wheel_speeds',

@@ -1,6 +1,6 @@
 """The LFJ1EE extras added from 1.3 on: TC launch profile, torque-demand pedal, ECU torque PIDs, injector learning,
-torque reserve and fast spark, fuel cutoff switch, ghost cam, radiator fan override, engine care, and the live tuning
-file on its own. Built in whole files the way NC Patcher builds them.
+torque reserve and fast spark, fuel cutoff switch, ghost cam, radiator fan override, engine care, temperature gauge
+scale, and the live tuning file on its own. Built in whole files the way NC Patcher builds them.
 
 usage:  python tests/addons_extra.py <stock LFJ1EE .bin> [more .bin ...]
 
@@ -14,13 +14,13 @@ REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 sys.path.insert(0, os.path.join(REPO, 'app'))
 import core                                                    # noqa: E402
 import patchrm, fsplus, tcprof, tqdemand, tqlog, injlearn, lcpop, shiftctl, flames, heatguard, cutchain, sparkres, \
-    livetune, livesw, multimap, crankcut, ghostcam, fanctl, enginecare      # noqa: E402
+    livetune, livesw, multimap, crankcut, ghostcam, fanctl, enginecare, tempgauge      # noqa: E402
 MODS = (patchrm, fsplus, tcprof, tqdemand, tqlog, injlearn, lcpop, shiftctl, flames, heatguard, cutchain, sparkres,
-        livetune, livesw, multimap, crankcut, ghostcam, fanctl, enginecare)      # the order the app attaches them
+        livetune, livesw, multimap, crankcut, ghostcam, fanctl, enginecare, tempgauge)      # the order the app attaches them
 ST = {m: m.attach_core() for m in MODS}
-NEW = (tcprof, tqdemand, tqlog, injlearn, sparkres, crankcut, ghostcam, fanctl, enginecare)
+NEW = (tcprof, tqdemand, tqlog, injlearn, sparkres, crankcut, ghostcam, fanctl, enginecare, tempgauge)
 KEYS = {tcprof: 'tcp', tqdemand: 'tqd', tqlog: 'tqlog', injlearn: 'injl', sparkres: 'sparkres', crankcut: 'crankcut',
-        ghostcam: 'ghostcam', fanctl: 'fanctl', enginecare: 'enginecare', livetune: 'ltune'}
+        ghostcam: 'ghostcam', fanctl: 'fanctl', enginecare: 'enginecare', tempgauge: 'tempgauge', livetune: 'ltune'}
 fails = []
 
 
@@ -62,10 +62,11 @@ CASES = (
     ('ghost cam', {ghostcam: {}}, {'ghostcam'}),
     ('radiator fan override', {fanctl: True}, {'fanctl'}),
     ('engine care', {enginecare: {}}, {'enginecare'}),
+    ('temperature gauge scale', {tempgauge: {}}, {'tempgauge'}),
     ('all of them', {tcprof: dict(tcprof.DEFAULTS, EN=1.0), tqdemand: dict(tqdemand.DEFAULTS), tqlog: True, injlearn: True,
                      shiftctl: dict(shiftctl.DEFAULTS), sparkres: dict(sparkres.DEFAULTS), cutchain: True, livesw: {},
-                     crankcut: True, ghostcam: {}, fanctl: True, enginecare: {}},
-     {'tcprof', 'tqdemand', 'tqlog', 'injlearn', 'sparkres', 'crankcut', 'ghostcam', 'fanctl', 'enginecare'}))
+                     crankcut: True, ghostcam: {}, fanctl: True, enginecare: {}, tempgauge: {}},
+     {'tcprof', 'tqdemand', 'tqlog', 'injlearn', 'sparkres', 'crankcut', 'ghostcam', 'fanctl', 'enginecare', 'tempgauge'}))
 
 
 def lfj1ee(rom, A):
@@ -124,7 +125,7 @@ def other(name, rom, A):
 
 def areas():
     from addons import flash_areas, overlaps
-    mods = (tqlog, injlearn, sparkres, crankcut, ghostcam, fanctl, enginecare, fsplus, lcpop, shiftctl, heatguard, flames, livesw, multimap)
+    mods = (tqlog, injlearn, sparkres, crankcut, ghostcam, fanctl, enginecare, tempgauge, fsplus, lcpop, shiftctl, heatguard, flames, livesw, multimap)
     bad = {}
     for A in core.AD.known():
         x = flash_areas(A, mods)

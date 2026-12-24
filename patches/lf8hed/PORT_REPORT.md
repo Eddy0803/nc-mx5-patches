@@ -43,6 +43,7 @@ Available (shift controller, drive control, launch pops, flames, heat guard, per
 - live switches: available
 - ghost cam: available
 - live tuning: available
+- temperature gauge scale: available
 
 ## Addresses
 | Name | LFJ1EE | LF8HED | How found |

@@ -41,6 +41,7 @@ import flames                     # noqa: E402  exhaust flames (full decat)
 import tcprof, tqdemand, tqlog, tqmap, injlearn, sparkres, crankcut   # noqa: E402  TC launch profile, torque, injectors, fuel cutoff
 import enginecare                 # noqa: E402  knock at high revs, full-throttle fuel trim, smart alternator
 import livetune, ghostcam, fanctl  # noqa: E402  live tuning file, ghost cam, radiator fan override
+import tempgauge                  # noqa: E402  dash temperature gauge scale
 import updatebar                  # noqa: E402  auto-update (the public exe)
 try:
     import dragdrop               # noqa: E402
@@ -48,7 +49,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '2.1.1 beta'
+VERSION = '2.2 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -287,7 +288,7 @@ GROUP_MAIN = {'g_drive': ('igncut', 'revmatch', 'obd', 'heatguard', 'enginecare'
               'g_flames': ('flames',), 'g_injl': ('injl',)}              # ticked with a patch that had nothing on
 # the sections of features not every calibration can take
 ADDON_SECTIONS = ('fsx_brap', 'fsx_smart', 'lcpop', 'shiftctl', 'flames', 'heatguard', 'livesw', 'multimap', 'crankcut', 'ghostcam', 'fanctl', 'enginecare',
-                  'tqlog', 'injl', 'tqd', 'tcp')
+                  'tempgauge', 'tqlog', 'injl', 'tqd', 'tcp')
 SECTION_MOD = {'fsx_brap': 'fsplus', 'fsx_smart': 'fsplus', 'injl': 'injlearn', 'tqd': 'tqdemand', 'tcp': 'tcprof'}   # (the others: the section's own name)
 
 
@@ -895,7 +896,8 @@ class App(tk.Tk):
         inst = [n for n, k in (('ignition cut', 'igncut'), ('rev-match', 'revmatch'), ('overrun', 'overrun'),
                                ('rotational idle', 'rotidle'), ('traction control', 'tc'), ('OBD live data', 'obdpid'), ('flat-shift extras', 'fsx'),
                                ('launch pops', 'lcpop'), ('shift controller', 'shiftctl'), ('flames', 'flames'), ('heat guard', 'heatguard'),
-                               ('live switches', 'livesw'), ('95 / 99 octane maps', 'multimap'), ('ghost cam', 'ghostcam'), ('fan override', 'fanctl'), ('engine care', 'enginecare')) if st.get(k)]
+                               ('live switches', 'livesw'), ('95 / 99 octane maps', 'multimap'), ('ghost cam', 'ghostcam'), ('fan override', 'fanctl'), ('engine care', 'enginecare'),
+                               ('temperature gauge', 'tempgauge')) if st.get(k)]
         self.info1.config(text=('Already installed: ' + ', '.join(inst) + ' - current settings loaded below.') if inst
                           else 'No patches installed yet (a stock or tuned ROM).')
         self.set_defaults(st)
@@ -1245,7 +1247,8 @@ class App(tk.Tk):
         crankcut.attach(self); crankcut.attach_live(self)      # fuel cutoff switch
         ghostcam.attach(self); ghostcam.attach_live(self)      # after crankcut
         fanctl.attach(self); fanctl.attach_live(self)          # after ghost cam
-        enginecare.attach(self)                                # outermost: round every other fuel hook and PID
+        enginecare.attach(self)                                # round every other fuel hook and PID
+        tempgauge.attach(self)
         self.patch_notes()
         _sd = self.set_defaults                                # every add-on wraps it: the five patches' boxes follow
         def set_defaults(st=None):                             # their options after all of them

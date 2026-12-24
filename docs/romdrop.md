@@ -1,6 +1,6 @@
 # Using the patches with romdrop
 
-**Short answer:** on **LFJ1EE**, NC Patcher's patches and romdrop's patch can be used together, as long as you use **NC Patcher 0.9.24 or later** and **don't run romdrop's launch control or flat shift at the same time as the ignition-cut patch's.** This covers the ignition cut, rev-match, traction control, OBD live data and most of the [extras](extras.md). **Three don't go into a romdrop file:** the 95 / 99 octane maps, ghost cam and live tuning.
+**Short answer:** on **LFJ1EE**, NC Patcher's patches and romdrop's patch can be used together, as long as you use **NC Patcher 0.9.24 or later** and **don't run romdrop's launch control or flat shift at the same time as the ignition-cut patch's.** This covers the ignition cut, rev-match, traction control, OBD live data and most of the [extras](extras.md). **Four don't go into a romdrop file:** the 95 / 99 octane maps, ghost cam, the temperature gauge scale and live tuning.
 
 romdrop is a separate project with its own licence. Nothing from it is included in this repository or in NC Patcher.
 
@@ -12,6 +12,7 @@ romdrop is a separate project with its own licence. Nothing from it is included 
 | Live switches | yes: NC Patcher puts their code at `0xF3000`–`0xF377F` there, because romdrop's own code is in their usual place. That area is empty in every stock ROM and every romdrop patch checked (100 and 103 calibrations). |
 | 95 / 99 octane maps | no: they use flash that romdrop's code is in, and romdrop has its own fuel and spark blends |
 | Ghost cam | no: romdrop already changes the cam timing lookup it needs |
+| Temperature gauge scale | no: romdrop has a gauge table of its own, which uses the same call |
 | Live tuning | no: a tuning file must have no other patch in it |
 
 Each one that goes in was built into an LFJ1EE romdrop ROM. None of romdrop's bytes were changed, and the self-tests pass. The live switches were also built into romdrop ROMs of three other calibrations (LFG3EE, LF9WEB, LFH9EE).

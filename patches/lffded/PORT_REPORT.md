@@ -30,6 +30,7 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFFDED
 - live switches: **not available** (rev-match and the shift controller are not available)
 - ghost cam: **not available** (the shift controller is not available)
 - live tuning: available
+- temperature gauge scale: available
 
 ## Addresses
 | Name | LFJ1EE | LFFDED | How found |

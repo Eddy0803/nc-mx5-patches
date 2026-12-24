@@ -8,7 +8,7 @@
 Extra ECU features for the manual NC, of the kind newer cars and aftermarket ECUs have. They patch the factory ECU software directly, so they work on a **stock** ROM. **NC Patcher**, for Windows and Android, does the whole job: read the ECU, tick what you want, edit the tables, flash and datalog.
 
 ## The patches
-NC Patcher groups everything into five patches. Tick one and it ticks its main options; each option can also be switched on or off by itself.
+NC Patcher groups everything into six patches. Tick one and it ticks its main options; each option can also be switched on or off by itself.
 
 ### 1. Drivability, Launch Control and Multimap
 | Option | What it does | For |
@@ -41,6 +41,9 @@ Clean blue or long orange, on lift-off or standing. **Only for a car with no cat
 ### 5. Injector learning (LFJ1EE)
 The ECU learns the flow and dead time of new injectors while you drive. See [docs/extras.md](docs/extras.md#injector-learning).
 
+### 6. Temperature gauge scale
+The dash needle moves evenly with the coolant temperature, instead of standing still from about 69 to 110 °C. 76 calibrations. See [docs/extras.md](docs/extras.md#temperature-gauge-scale).
+
 **[Live tuning](docs/extras.md#live-tuning)** (76 calibrations, Windows) is a tuning file of its own: change cam timing, spark and full-throttle fuel while the engine runs.
 
 ## Download the app
@@ -61,7 +64,7 @@ Get it from **[Releases](https://github.com/Eddy0803/nc-mx5-patches/releases)**.
 Both apps tell you when a newer version is out and update themselves when you say so. The full guide is [docs/app.md](docs/app.md).
 
 ## Supported calibrations
-**85 manual-gearbox calibrations, ready to use.** All 85 get the ignition cut and traction control. 44 of them also get the shift controller, drive control and the other extras marked 44 above, and 76 get engine care, the fan override and live tuning. [docs/calibrations.md](docs/calibrations.md) lists them. On calibrations other than LFJ1EE, check the clutch and brake addresses on your car (NC Patcher tab 1) and test carefully. Automatics aren't supported.
+**85 manual-gearbox calibrations, ready to use.** All 85 get the ignition cut and traction control. 44 of them also get the shift controller, drive control and the other extras marked 44 above, and 76 get engine care, the fan override, the temperature gauge scale and live tuning. [docs/calibrations.md](docs/calibrations.md) lists them. On calibrations other than LFJ1EE, check the clutch and brake addresses on your car (NC Patcher tab 1) and test carefully. Automatics aren't supported.
 
 A calibration that isn't in the list can still be ported:
 - **`tools/port.py`** does it automatically from your stock ROM: it finds every address, builds and tests the patches, and writes a report. See [docs/porting.md](docs/porting.md).
@@ -92,7 +95,7 @@ A calibration that isn't in the list can still be ported:
 
 You can also use the scripts and NC Flash or EcuFlash: see [docs/installing.md](docs/installing.md). They need Python 3.8 or newer, and `tools/dis.py` also needs `capstone`.
 
-**Using romdrop too?** The patches and most extras go into a romdrop file. The 95 / 99 octane maps, ghost cam and live tuning don't. See [docs/romdrop.md](docs/romdrop.md).
+**Using romdrop too?** The patches and most extras go into a romdrop file. The 95 / 99 octane maps, ghost cam, the temperature gauge scale and live tuning don't. See [docs/romdrop.md](docs/romdrop.md).
 
 ## Docs
 - [NC Patcher app](docs/app.md)
