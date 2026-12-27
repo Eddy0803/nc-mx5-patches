@@ -47,7 +47,7 @@ The dash needle moves evenly with the coolant temperature, instead of standing s
 **[Live tuning](docs/extras.md#live-tuning)** (76 calibrations, Windows) is a tuning file of its own: change cam timing, spark and full-throttle fuel while the engine runs.
 
 ## Download the app
-Get it from **[Releases](https://github.com/Eddy0803/nc-mx5-patches/releases)**. *Version 2.1 is a beta.*
+Get it from **[Releases](https://github.com/Eddy0803/nc-mx5-patches/releases)**. *Version 2.3 is a beta.*
 
 | | Windows | Android |
 |---|---|---|
@@ -120,7 +120,7 @@ You can also use the scripts and NC Flash or EcuFlash: see [docs/installing.md](
 | `patches/<cal>/` | `addresses.json`, the port report and the table definitions of each calibration. LFJ1EE has its ignition cut as a `.patch` file |
 | `scripts/` | The main patches: `build_igncut.py`, `build_revmatch.py`, `build_tc.py` and `build_obdpid.py` show exactly how each is assembled (`sh_asm.py` is the tiny assembler they use). `apply_patch.py` applies or removes a `.patch` file, `upgrade_igncut.py` installs the ignition cut or changes its settings. `layout.py` is the map of where every patch lives. `build_overrun.py` and `build_rotidle.py` are withdrawn features, kept to take them out of older files and for the code other patches share |
 | `ncflash/` | Table definitions for NC Flash / EcuFlash |
-| `tests/` | `run_all.py <rom.bin> ...` installs every patch the calibration supports (in memory) and runs every emulator on it. `addons.py` and `addons_extra.py` do the same for the extras. They share one SH-2E emulator, `sh2emu.py`, and run the patch code from your ROM |
+| `tests/` | `run_all.py <rom.bin> ...` installs every patch the calibration supports (in memory) and runs every emulator on it. `factory_code.py` runs the factory's own code around some patches. `addons.py` and `addons_extra.py` do the same for the extras. They share one SH-2E emulator, `sh2emu.py`, and run the patch code from your ROM |
 | `tools/` | `port.py` (ports the patches to another calibration), `add_definitions.py` (makes the new tables show up in NC Flash / EcuFlash), `make_update.py` (the signed update list of a release), disassembler, checksum checker, and a gear-ratio calculator from datalogs |
 
 ## Support

@@ -30,7 +30,7 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock L831EE
 | cruise_flag | `0xFFFF585E` | `0xFFFF585A` | site; 27/27 references agree |
 | fuel_cut_rpm | `0xC487C` | `0xC4868` | site; 1/1 references agree |
 | factory_short_dwell | `0xBB9FC` | `0xBB9FC` | site; 1/1 references agree |
-| ect | `0xFFFF6D44` | `0xFFFF6D40` | vote; 3/3 references agree |
+| ect | `0xFFFF6CC8` | `0xFFFF6CC4` | derived: 0x7C under the value it replaces, as in every calibration checked against its file |
 | dfco_mult | `0xFFFF7560` | `0xFFFF7554` | site; 14/14 references agree |
 | spark2_term | `0xFFFF9F74` | `0xFFFF9F60` | site (a term of the spark-advance sum) |
 | dwell_site | `0x50D00` | `0x509A0` | code site |

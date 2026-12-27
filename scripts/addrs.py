@@ -26,9 +26,10 @@ LFJ1EE = {
     # COP: coil-charge scheduler (r4 = cylinder 0..3), the task-list literal that holds it,
     # and the 4×0x18 ATU channel table (masks 1/2/4/8). Rotational idle hooks the scheduler.
     'coil_sched': 0x9DD0, 'coil_lit': 0x1A7C0, 'coil_table': 0x10CDC,
-    # overrun: coolant temp (f32 degC), decel fuel cut (DFCO) routine + its task literal + its fuel multiplier,
+    # overrun: coolant temp (f32 degC; what the dash gauge's CAN byte is made from), decel fuel cut (DFCO) routine + its
+    # task literal + its fuel multiplier,
     # and the second spark-advance term load
-    'ect': 0xFFFF6D44, 'dfco_routine': 0x45940, 'dfco_lit': 0x1384C, 'dfco_mult': 0xFFFF7560,
+    'ect': 0xFFFF6CC8, 'dfco_routine': 0x45940, 'dfco_lit': 0x1384C, 'dfco_mult': 0xFFFF7560,
     'spark2_site': 0x4DAF4, 'spark2_orig': 'D374F200D274F338', 'spark2_term': 0xFFFF9F74,
     # rev-match default gearing (5-speed, 4.10 final drive, stock tyres)
     'gears': [113.8, 68.5, 48.3, 36.3, 29.5, 0.0], 'gearbox': '5MT',
@@ -262,6 +263,24 @@ def find_wheel_speeds(rom):
         if fl >> 24 == 1 and (fl >> 8) & 0xFF == 8 and buf >> 16 == 0xFFFF and tail in (0, 0x01000000):
             hits.append(buf)
     return hits[0] if len(hits) == 1 else None
+
+
+def find_coolant(rom):
+    """RAM address of the coolant temperature (f32, C), from the routine that makes the dash gauge's byte of CAN 0x420
+    (coolant + 40): sts.l pr / mov.l coolant,r4 / mov.l float-read,r3 / jsr @r3 / nop, then + 40, a clamp and the float to
+    a byte. None unless exactly one routine matches. (One match in all 100 NC stock ROMs checked.)"""
+    u16 = lambda a: struct.unpack_from('>H', rom, a)[0]
+    lit = lambda pc: struct.unpack_from('>I', rom, (pc & ~3) + 4 + (u16(pc) & 0xFF) * 4)[0]
+    kind = lambda w: w >> 8 if w >> 12 in (0xC, 0xD) else w
+    hits, a, end = [], rom.find(b'\x4F\x22', 0x400), min(len(rom), 0xC0000)
+    while 0 <= a < end:
+        if a % 2 == 0 and [kind(u16(a + i)) for i in (2, 4, 6, 8)] == [0xD4, 0xD3, 0x430B, 9]:
+            w = {kind(u16(a + i)): a + i for i in range(10, 22, 2)}
+            if set(w) == {0xF40C, 0xC7, 0xF608, 0xD3, 0x430B, 0xF59D}:
+                k = (w[0xC7] & ~3) + 4 + (u16(w[0xC7]) & 0xFF) * 4
+                if struct.unpack_from('>f', rom, k)[0] == -40.0: hits.append(lit(a + 2))    # (the float-read may be a patch's)
+        a = rom.find(b'\x4F\x22', a + 1)
+    return hits[0] if len(hits) == 1 and hits[0] >> 16 == 0xFFFF else None
 
 
 def wheel_kmh(raw):

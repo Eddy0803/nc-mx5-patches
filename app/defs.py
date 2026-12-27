@@ -128,6 +128,108 @@ class Table:
         return self.cell_index(r, c, self.x.elements if self.x else None, self.y.elements if self.y else None)
 
 
+def _between(axis, a, b, i):
+    """how far i is from a to b (0..1): by the axis values if they rise or fall all the way, else by cells"""
+    if axis:
+        k = axis[a:b + 1]
+        if all(p < q for p, q in zip(k, k[1:])) or all(p > q for p, q in zip(k, k[1:])): return (axis[i] - axis[a]) / (axis[b] - axis[a])
+    return (i - a) / (b - a)
+
+
+def interpolate(rows, xs, ys, cells, how):
+    """straight lines between the outermost selected cells (they keep their values), as shown: rows[r][c], xs across, ys down.
+    how: 'across' (each row on its own), 'down' (each column) or 'both' (from the block's four corners).
+    -> {(r, c): value} for the cells in between, {} when there are none"""
+    cells = set(cells); out = {}
+    if not cells: return out
+    r0, r1 = min(r for r, _ in cells), max(r for r, _ in cells); c0, c1 = min(c for _, c in cells), max(c for _, c in cells)
+    if how == 'both' and r0 == r1: how = 'across'
+    if how == 'both' and c0 == c1: how = 'down'
+    if how == 'across':
+        for r in range(r0, r1 + 1):
+            cs = [c for q, c in cells if q == r]
+            if not cs: continue
+            a, b = min(cs), max(cs)
+            for c in range(a + 1, b): out[r, c] = rows[r][a] + (rows[r][b] - rows[r][a]) * _between(xs, a, b, c)
+    elif how == 'down':
+        for c in range(c0, c1 + 1):
+            rs = [r for r, q in cells if q == c]
+            if not rs: continue
+            a, b = min(rs), max(rs)
+            for r in range(a + 1, b): out[r, c] = rows[a][c] + (rows[b][c] - rows[a][c]) * _between(ys, a, b, r)
+    elif how == 'both':
+        for r in range(r0, r1 + 1):
+            v = _between(ys, r0, r1, r)
+            left, right = rows[r0][c0] + (rows[r1][c0] - rows[r0][c0]) * v, rows[r0][c1] + (rows[r1][c1] - rows[r0][c1]) * v
+            for c in range(c0, c1 + 1):
+                if r in (r0, r1) and c in (c0, c1): continue
+                out[r, c] = left + (right - left) * _between(xs, c0, c1, c)
+    else: raise ValueError(how)
+    return out
+
+
+# ---------------------------------------------------------------- paste: cells copied in VersaTuner, NC Flash, Excel, ...
+def parse_cells(text):
+    """copied text -> rows of numbers (None = empty or a label), without the rows and columns that hold only labels"""
+    lines = [l for l in text.lstrip('\ufeff').replace('\r\n', '\n').replace('\r', '\n').split('\n')
+             if l.strip() and not re.fullmatch(r'\s*\[\w+\]\s*', l)]                    # [Table3D] / [Selection3D]: EcuFlash, RomRaider
+    sep = '\t' if any('\t' in l for l in lines) else ';' if any(';' in l for l in lines) else None
+    if sep is None and any(',' in l for l in lines) and all(re.fullmatch(r'\s*[^,\s]*(\s*,\s*[^,\s]*)+\s*', l) for l in lines) \
+            and any('.' in l for l in lines): sep = ','
+    point = any('.' in l for l in lines)                          # with a decimal point in it, a comma is only a thousands mark
+    def num(s):
+        s = s.strip().replace('\u2212', '-')
+        if sep != ',': s = s.replace(',', '' if point else '.')
+        try:
+            v = float(s)
+        except ValueError:
+            return None
+        return v if v == v and abs(v) != float('inf') else None
+    rows = [[num(x) for x in l.split(sep)] for l in lines]
+    n = max((len(r) for r in rows), default=0)
+    rows = [r + [None] * (n - len(r)) for r in rows]
+    rows = [r for r in rows if any(v is not None for v in r)]
+    keep = [c for c in range(n) if any(r[c] is not None for r in rows)]
+    return [[r[c] for c in keep] for r in rows]
+
+
+def _axis_at(vals, axis):
+    """where a run of copied axis values sits on the table's axis (copied ones are rounded for display), or None"""
+    if not axis or not vals or None in vals: return None
+    for k in range(len(axis) - len(vals) + 1):
+        if all(abs(a - v) <= 0.001 + 0.01 * abs(a) for a, v in zip(axis[k:], vals)): return k
+    return None
+
+
+def place_cells(cells, shape, xs, ys, at):
+    """where copied cells go in a table of `shape` -> ({(row, col): value}, None), or (None, what is wrong).
+    With the axes copied along, they say where; a whole table goes over the whole table; a part goes to `at` (the selected
+    cell)."""
+    R, C = shape; m, n = len(cells), len(cells[0]) if cells else 0
+    if not m or not n: return None, 'There are no numbers in what you copied.'
+    top = side = False
+    if m > 1 and n > 1 and (cells[0][0] is None or (m == R + 1 and n == C + 1)): top = side = True
+    elif m > 1 and (m == R + 1 and n == C) and _axis_at(cells[0], xs) == 0: top = True
+    elif n > 1 and (n == C + 1 and m == R) and _axis_at([r[0] for r in cells], ys) == 0: side = True
+    r0 = c0 = None
+    if top or side:
+        hx = cells[0][1 if side else 0:] if top else None; hy = [r[0] for r in cells[1 if top else 0:]] if side else None
+        cells = [r[1 if side else 0:] for r in cells[1 if top else 0:]]; m, n = len(cells), len(cells[0])
+        c0 = _axis_at(hx, xs) if top and xs else 0; r0 = _axis_at(hy, ys) if side and ys else 0
+        if r0 is None or c0 is None:
+            if (top and side) and xs and ys and _axis_at(hx, ys) is not None and _axis_at(hy, xs) is not None:
+                r0, c0 = _axis_at(hx, ys), _axis_at(hy, xs); cells = [list(c) for c in zip(*cells)]; m, n = n, m   # copied turned round
+            else:
+                return None, ('The axis values copied with the table are not the ones of this table, so the numbers would land in '
+                              'the wrong cells. Is it the same table? Copy only the cells, without the axes, to paste anyway.')
+    if r0 is None:
+        r0, c0 = (0, 0) if (m, n) == (R, C) else at
+    if r0 + m > R or c0 + n > C:
+        return None, (f'You copied {m} rows x {n} columns, which does not fit here: this table is {R} x {C}' +
+                      ('.' if (r0, c0) == (0, 0) else f' and the selected cell is in row {r0 + 1}, column {c0 + 1}.'))
+    return {(r0 + r, c0 + c): v for r, row in enumerate(cells) for c, v in enumerate(row) if v is not None}, None
+
+
 class Definition:
     def __init__(self, path, cal):
         root = ET.parse(path).getroot()

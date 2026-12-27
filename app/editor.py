@@ -5,78 +5,17 @@ Navigator: search, Favourites, Frequently accessed, Differs from compare, then t
 set, add or multiply the selection. Compare: load a second file of the same calibration; values that differ are red, and
 ticked tables can be copied across from it. Edits change the same in-memory file tab 2 patches. Only changed cells are
 written; saving over the open file keeps the old one in a backups folder beside it; nothing is written to the ECU."""
-import json, os, re, webbrowser
+import json, os, webbrowser
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-import core, defs, descriptions
+import core, defs, surface, descriptions
+from defs import parse_cells, place_cells
 
 FAV, FREQ, DIFFG = '★ Favourites', 'Frequently accessed', 'Differs from compare'
 
 
 def _close(a, b):
     return a == b or (a == a and b == b and abs(a - b) <= 1e-6 * max(1.0, abs(a), abs(b)))
-
-
-# ---------------------------------------------------------------- paste: cells copied in VersaTuner, NC Flash, Excel, ...
-def parse_cells(text):
-    """copied text -> rows of numbers (None = empty or a label), without the rows and columns that hold only labels"""
-    lines = [l for l in text.lstrip('\ufeff').replace('\r\n', '\n').replace('\r', '\n').split('\n')
-             if l.strip() and not re.fullmatch(r'\s*\[\w+\]\s*', l)]                    # [Table3D] / [Selection3D]: EcuFlash, RomRaider
-    sep = '\t' if any('\t' in l for l in lines) else ';' if any(';' in l for l in lines) else None
-    if sep is None and any(',' in l for l in lines) and all(re.fullmatch(r'\s*[^,\s]*(\s*,\s*[^,\s]*)+\s*', l) for l in lines) \
-            and any('.' in l for l in lines): sep = ','
-    point = any('.' in l for l in lines)                          # with a decimal point in it, a comma is only a thousands mark
-    def num(s):
-        s = s.strip().replace('\u2212', '-')
-        if sep != ',': s = s.replace(',', '' if point else '.')
-        try:
-            v = float(s)
-        except ValueError:
-            return None
-        return v if v == v and abs(v) != float('inf') else None
-    rows = [[num(x) for x in l.split(sep)] for l in lines]
-    n = max((len(r) for r in rows), default=0)
-    rows = [r + [None] * (n - len(r)) for r in rows]
-    rows = [r for r in rows if any(v is not None for v in r)]
-    keep = [c for c in range(n) if any(r[c] is not None for r in rows)]
-    return [[r[c] for c in keep] for r in rows]
-
-
-def _axis_at(vals, axis):
-    """where a run of copied axis values sits on the table's axis (copied ones are rounded for display), or None"""
-    if not axis or not vals or None in vals: return None
-    for k in range(len(axis) - len(vals) + 1):
-        if all(abs(a - v) <= 0.001 + 0.01 * abs(a) for a, v in zip(axis[k:], vals)): return k
-    return None
-
-
-def place_cells(cells, shape, xs, ys, at):
-    """where copied cells go in a table of `shape` -> ({(row, col): value}, None), or (None, what is wrong).
-    With the axes copied along, they say where; a whole table goes over the whole table; a part goes to `at` (the selected
-    cell)."""
-    R, C = shape; m, n = len(cells), len(cells[0]) if cells else 0
-    if not m or not n: return None, 'There are no numbers in what you copied.'
-    top = side = False
-    if m > 1 and n > 1 and (cells[0][0] is None or (m == R + 1 and n == C + 1)): top = side = True
-    elif m > 1 and (m == R + 1 and n == C) and _axis_at(cells[0], xs) == 0: top = True
-    elif n > 1 and (n == C + 1 and m == R) and _axis_at([r[0] for r in cells], ys) == 0: side = True
-    r0 = c0 = None
-    if top or side:
-        hx = cells[0][1 if side else 0:] if top else None; hy = [r[0] for r in cells[1 if top else 0:]] if side else None
-        cells = [r[1 if side else 0:] for r in cells[1 if top else 0:]]; m, n = len(cells), len(cells[0])
-        c0 = _axis_at(hx, xs) if top and xs else 0; r0 = _axis_at(hy, ys) if side and ys else 0
-        if r0 is None or c0 is None:
-            if (top and side) and xs and ys and _axis_at(hx, ys) is not None and _axis_at(hy, xs) is not None:
-                r0, c0 = _axis_at(hx, ys), _axis_at(hy, xs); cells = [list(c) for c in zip(*cells)]; m, n = n, m   # copied turned round
-            else:
-                return None, ('The axis values copied with the table are not the ones of this table, so the numbers would land in '
-                              'the wrong cells. Is it the same table? Copy only the cells, without the axes, to paste anyway.')
-    if r0 is None:
-        r0, c0 = (0, 0) if (m, n) == (R, C) else at
-    if r0 + m > R or c0 + n > C:
-        return None, (f'You copied {m} rows x {n} columns, which does not fit here: this table is {R} x {C}' +
-                      ('.' if (r0, c0) == (0, 0) else f' and the selected cell is in row {r0 + 1}, column {c0 + 1}.'))
-    return {(r0 + r, c0 + c): v for r, row in enumerate(cells) for c, v in enumerate(row) if v is not None}, None
 
 
 class EditorTab:
@@ -134,11 +73,19 @@ class EditorTab:
         ttk.Button(tb, text='Copy', command=self.copy_cells).pack(side='left', padx=(px(8), 0))
         ttk.Button(tb, text='Paste', command=self.paste_cells).pack(side='left', padx=(px(3), 0))
         ttk.Button(tb, text='Revert table', command=self.revert_table).pack(side='left', padx=(px(12), 0))
+        t2 = ttk.Frame(right); t2.pack(fill='x', pady=(0, px(4)))
+        ttk.Label(t2, text='Interpolate').pack(side='left', padx=(0, px(6)))
+        for txt, how in (('↔ Across', 'across'), ('↕ Down', 'down'), ('Both', 'both')):
+            ttk.Button(t2, text=txt, command=lambda how=how: self.interpolate(how)).pack(side='left', padx=(0, px(3)))
+        self.show3d = tk.BooleanVar(value=self._store()[1].get('show3d', True))
+        ttk.Checkbutton(t2, text='3D view', variable=self.show3d, command=self.toggle3d).pack(side='left', padx=px(10))
         self.view = tk.StringVar(value='This file')
         self.view_box = ttk.Combobox(tb, textvariable=self.view, state='readonly', width=14, values=('This file',))
         self.view_box.pack(side='right'); self.view_box.bind('<<ComboboxSelected>>', lambda e: self.draw())
         ttk.Label(tb, text='Show', style='Hint.TLabel').pack(side='right', padx=px(4))
-        gf = ttk.Frame(right); gf.pack(fill='both', expand=True)
+        self.split = ttk.PanedWindow(right, orient='vertical'); self.split.pack(fill='both', expand=True)
+        gf = ttk.Frame(self.split); self.split.add(gf, weight=3)
+        self.surf = surface.Surface(self.split, T, px, self.heat_color); self.surf_on = False
         self.cv = tk.Canvas(gf, bg=T.GRID_BG, highlightthickness=1, highlightbackground=T.BORDER, takefocus=1)
         gx = ttk.Scrollbar(gf, orient='horizontal', command=self.cv.xview); gy = ttk.Scrollbar(gf, orient='vertical', command=self.cv.yview)
         self.cv.configure(xscrollcommand=gx.set, yscrollcommand=gy.set)
@@ -152,7 +99,8 @@ class EditorTab:
         self.cv.bind('<MouseWheel>', lambda e: self.cv.yview_scroll(-1 if e.delta > 0 else 1, 'units'))
         self.status = ttk.Label(right, text='', style='Hint.TLabel'); self.status.pack(anchor='w', pady=(px(4), 0))
         ttk.Label(right, text='Click, drag, Shift- or Ctrl-click to select cells; type a number or double-click to change them '
-                              '(Enter = keep, Esc = cancel), or type a number in the box and use + − × % =. Ctrl+C / Ctrl+V copy and '
+                              '(Enter = keep, Esc = cancel), or type a number in the box and use + − × % =. Interpolate (or the keys H, V, B) draws a '
+                              'straight line between the outermost selected cells. Ctrl+C / Ctrl+V copy and '
                               'paste cells, also from VersaTuner or Excel. Red cell = differs '
                               'from the compare file; amber border = changed since the file was loaded. Click a category to see '
                               'its single values in a list.', style='Hint.TLabel', wraplength=px(640)).pack(anchor='w')
@@ -497,7 +445,7 @@ class EditorTab:
             if self.table: self.title.config(text=self.table.name); self.sub.config(text='Cannot show this table.')
             elif self.cat_tables is not None:
                 self.title.config(text=self.cat_title); self.sub.config(text='No single-value tables in this group: pick a table.')
-            return
+            self.draw3d(None, ''); return
         rows, cmp, base, xs, ys = m['rows'], m['cmp'], m['base'], m['xs'], m['ys']
         view = self.view.get(); listing = 'names' in m
         self.shape = (len(rows), len(rows[0]))
@@ -584,7 +532,7 @@ class EditorTab:
             s = t.scaling; rng = f'range {s.min:g} to {s.max:g}' if s.min is not None and s.max is not None else ''
             self.title.config(text=t.name + (' (edited)' if t.name in self.edited else ''))
             self.sub.config(text=f'{t.category}  |  {s.units}  {rng}  |  0x{t.address:05X}, {t.type}')
-        self.update_status(m)
+        self.update_status(m); self.draw3d(m, view)
         if getattr(self, 'after_draw', None): self.after_draw()         # add-ons
 
     def update_status(self, m=None):
@@ -677,7 +625,9 @@ class EditorTab:
             r = min(self.shape[0] - 1, max(0, self.anchor[0] + moves[ev.keysym][0]))
             c = min(self.shape[1] - 1, max(0, self.anchor[1] + moves[ev.keysym][1]))
             self.anchor = (r, c); self.sel = {(r, c)}; self.draw(); return 'break'
-        if self.sel and (ev.char.isdigit() or ev.char in '-.'):
+        how = {'h': 'across', 'v': 'down', 'b': 'both'}.get(ev.char.lower()) if ev.char and not ev.state & 4 else None
+        if how and self.sel: self.interpolate(how); return 'break'
+        if self.sel and ev.char and (ev.char.isdigit() or ev.char in '-.'):
             self.start_edit(None, first=ev.char); return 'break'
 
     def start_edit(self, ev, first=None):
@@ -719,6 +669,36 @@ class EditorTab:
         f = {'set': lambda v: k, 'add': lambda v: v + k, 'sub': lambda v: v - k, 'mul': lambda v: v * k,
              'pct': lambda v: v * (1 + k / 100)}[op]
         self.write_cells({cell: f(rows[cell[0]][cell[1]]) for cell in self.sel}, f'{op} {k:g}')
+
+    def interpolate(self, how):
+        """a straight line between the outermost selected cells: across, down, or both (from the block's four corners)"""
+        self.cancel_edit()
+        m = self.model() if self.app.rom and self.table else None
+        if not m: messagebox.showinfo('NC Patcher', 'Open a table and select some cells first.'); return
+        new = defs.interpolate(m['rows'], m['xs'], m['ys'], self.sel, how)
+        if not new:
+            messagebox.showinfo('NC Patcher', 'Select a block with at least one cell between its ends: the cells at the ends keep their '
+                                              'values, the ones in between are filled in.'); return
+        self.write_cells(new, {'across': 'interpolated across', 'down': 'interpolated down', 'both': 'interpolated both ways'}[how])
+
+    def toggle3d(self):
+        s = core.settings(); s.setdefault('editor', {})['show3d'] = bool(self.show3d.get()); core.save_settings(s)
+        self.draw()
+
+    def draw3d(self, m, view):
+        """the surface under the grid, for tables with two axes"""
+        on = bool(m and self.show3d.get() and self.table and m['xs'] and m['ys'] and min(self.shape) >= 2)
+        if on != self.surf_on:
+            self.surf_on = on
+            if on: self.split.add(self.surf.cv, weight=2)
+            else: self.split.forget(self.surf.cv)
+        if not on: return
+        rows, cmp, t = m['rows'], m['cmp'], self.table
+        if cmp and view == 'Compare file': rows = cmp
+        elif cmp and view == 'Difference': rows = [[a - b for a, b in zip(p, q)] for p, q in zip(rows, cmp)]
+        xa, ya = m['xaxis'], m['yaxis']
+        self.surf.show(rows, [xa.scaling.show(v) for v in m['xs']], [ya.scaling.show(v) for v in m['ys']],
+                       xa.scaling.units or xa.name, ya.scaling.units or ya.name, self.sel)
 
     def write_cells(self, new, what):
         """{(row, col): value} into the open table. -> True if written"""

@@ -44,7 +44,7 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFGMEC
 | cruise_flag | `0xFFFF585E` | `0xFFFF522A` | site; 27/27 references agree |
 | fuel_cut_rpm | `0xC487C` | `0xC4C5C` | site; 1/1 references agree |
 | factory_short_dwell | `0xBB9FC` | `0xBB5D4` | site; 1/1 references agree |
-| ect | `0xFFFF6D44` | `0xFFFF6D9C` | vote; 3/3 references agree |
+| ect | `0xFFFF6CC8` | `0xFFFF6D20` | vote; 33/34 references agree |
 | dfco_mult | `0xFFFF7560` | `0xFFFF75CC` | site; 9/9 references agree |
 | spark2_term | `0xFFFF9F74` | `0xFFFF7C38` | site (a term of the spark-advance sum) |
 | dwell_site | `0x50D00` | `0x4F5BE` | code site |

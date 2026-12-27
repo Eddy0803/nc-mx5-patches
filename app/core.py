@@ -56,10 +56,18 @@ def backup(path):
     return b
 
 
+def right_coolant(rom, A):
+    """A with the coolant temperature's address as this file's own dash gauge code has it. Ports made up to 2.2.1 hold
+    another value there (0x7C above it), so nothing that waits for a warm engine ever ran."""
+    if not A.get('ect'): return A
+    real = AD.find_coolant(rom)
+    return A if real in (None, A['ect']) else dict(A, ect=real)
+
+
 def guess_cal(rom):
     """calibration ID: one the app knows, else the LFJ1EE-style pair (same ID at X and X+0x46), else any ID-like string"""
     for A in AD.known():
-        if AD.is_cal(rom, A): return A['cal'], A
+        if AD.is_cal(rom, A): return A['cal'], right_coolant(rom, A)
     ids = {}
     for m in re.finditer(rb'L[A-Z0-9]{5}', bytes(rom[0xA0000:0xE0000])):
         ids.setdefault(m.group(0), []).append(0xA0000 + m.start())

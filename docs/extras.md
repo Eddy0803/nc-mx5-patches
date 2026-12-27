@@ -170,7 +170,7 @@ Change three tables while the engine runs: **VCT Target**, **Spark Target (High 
 - Have a second person drive or use a dyno. Don't edit tables while driving.
 
 ## Injector learning
-For new injectors. While you drive in closed loop, the ECU learns how far the injector flow (IPW Base) and dead time (Injector Battery Offset) are off. It learns from how the fuel trims change with the pulse width. NC Patcher reads what it learned over OBD, with the engine running or not, and writes corrected values into your file. It learns only when warm (70 °C), between 800 and 5000 rpm, at 12-15.5 V. A fuelling error that is the same at every pulse width (MAF scaling after an intake change, too) lands in IPW Base.
+For new injectors. While you drive in closed loop, the ECU learns how far the injector flow (IPW Base) and dead time (Injector Battery Offset) are off. It learns from how the fuel trims change with the pulse width. NC Patcher reads what it learned over OBD, with the engine running or not, and writes corrected values into your file. It learns only when warm (70 °C), between 800 and 5000 rpm, at 12-15.5 V: ten samples a second, and it needs a minute or so in a pressure band before it offers a change (an hour of mixed driving is better). The ECU never makes a pulse shorter than the file's minimum (IPW Min), so nothing is learned from pulses held there: with big injectors, lower IPW Min if idle stays rich. In files saved with 2.2.1 or older it never learned anything: save and flash the file again. A fuelling error that is the same at every pulse width (MAF scaling after an intake change, too) lands in IPW Base.
 
 ## ECU torque in the datalog
 Three more OBD PIDs for the datalogger: E9 the engine torque the ECU calculates, EA the torque limit (DSC, traction control), EB the torque-demand pedal's target. It only adds answers. Tab 4 can put logged torque on an rpm × load map (**Torque map**), next to what the ECU calculates.
@@ -179,7 +179,7 @@ Three more OBD PIDs for the datalogger: E9 the engine torque the ECU calculates,
 For the first seconds after a launch-control launch, the slip traction control allows follows a curve against time, instead of the fixed slip settings. Early on the tyres can be allowed more slip, then it tapers back to the normal TC settings. TC's own limits are unchanged. A bad table makes it go back to the normal TC values, never to a lower slip target.
 
 ## Torque-demand pedal
-**A prototype, off by default.** The pedal asks for torque (a Nm table against pedal and rpm) instead of a throttle angle. It uses the factory torque model and torque limit, so DSC and traction control still work underneath. Log E9 and EA to check the units of the factory torque limit before using it.
+**A prototype, off by default.** The pedal asks for torque (a Nm table against pedal and rpm) instead of a throttle angle. It uses the factory torque model and torque limit, so DSC and traction control still work underneath. Log E9 and EA to see the engine torque and the torque limit in Nm.
 
 ## Also in NC Patcher
 - **Remove the patches I untick** (tab 2, next to Save): unticking a patch takes it out of the file. Switch the box off to leave unticked patches as they are. With **nothing ticked**, saving always takes every patch out (even with the box off): you get the factory code back, with romdrop and your table edits kept.
@@ -207,7 +207,7 @@ These are LFJ1EE's. The other calibrations use the same places, except where the
 | Radiator fan override | `E2800`–`E2BFF` | `FFFF3DE8`–`3DF7` | `7F` |
 | Temperature gauge scale | `E1000`–`E13FF`, or `F1000`–`F13FF` where the factory uses that | | |
 | Live tuning (its own file) | `FB400`–`FBFFF` | `FFFF1800`–`1FF3`, `FFFFAC40`–`AC6F` | `B7`–`BE` `CE` `D0`–`D7` `DA`–`DD` `DF` |
-| Injector learning | `FB000`–`FB3FF` | `FFFFAC9F`, `FFFF2BAA`–`2BFF` | `EC` `ED` |
+| Injector learning | `FB000`–`FB3FF` | `FFFFAC9F`, `FFFF3E40`–`3E97` | `EC` `ED` |
 | ECU torque in the datalog | `FD020`–`FD0EF` | | `E9`–`EB` |
 | TC launch profile | `FCC00`–`FCFFF` | `FFFFAC9A`–`AC9D`, `ACF4`–`ACFF` | |
 | Torque-demand pedal | `FCB00`–`FCBFF`, `FDE00`–`FDFFF` | `FFFFAC9E`, `ACE4`–`ACE7` | |

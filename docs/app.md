@@ -6,7 +6,7 @@ The tabs are **1. Check my car**, **2. Patch my ECU file**, **3. Edit tables**, 
 
 There is also an [Android app](#android-app).
 
-**Version 2.1 is a beta.** Patching gives exactly the same results as the scripts, and every file is run through emulator tests before it is saved.
+**Version 2.3 is a beta.** Patching gives exactly the same results as the scripts, and every file is run through emulator tests before it is saved.
 
 ## Download and run
 1. Go to the repo's **Releases** page and download `NCPatcher.exe` from the latest release.
@@ -130,6 +130,8 @@ Edit any table in the ECU file loaded in tab 2.
 - **Grid:** values are shown as a heat map (green to orange; untick **Heat map** for plain cells), with the axis names across the top and down the side. RPM always runs across the top, as in VersaTuner.
   - **Selecting:** click a cell, drag or Shift-click for a block, Ctrl-click to add cells.
   - **Changing:** type a number (or double-click) to set the selected cells, or type a number in the box and use **+ − × % =**.
+  - **Interpolate:** select a block, then **↔ Across**, **↕ Down** or **Both** (keys **H**, **V**, **B**). The cells at the ends (with **Both**, the four corners) keep their values and the ones in between are filled in on a straight line, following the axis values. Two Ctrl-clicked ends are enough.
+  - **3D view:** a table with two axes is also drawn as a surface under the grid, with the selected cells as white dots. Drag to turn it, use the wheel to zoom, double-click to reset. Drag the edge between the two to give one more room, or untick **3D view**.
   - **Copy and paste:** **Ctrl+C / Ctrl+V** or the **Copy** and **Paste** buttons, also to and from VersaTuner or Excel. A whole table goes over the whole table; a part goes to the selected cell; one number fills the selection. If the axes were copied too, they decide where the cells go, and a table with other axis values is refused.
   - **Revert table** puts the table back as it was loaded.
   - **Outside the range:** a value outside the table's range asks first.
@@ -186,6 +188,8 @@ The Flash tab is in the released `NCPatcher.exe`. Its code is not in this reposi
 ## Android app
 `NCPatcher-<version>.apk` in the same release. Android 8 or later, 64-bit. It reads, patches, flashes and datalogs from a phone, and has the table editor and the Live tab. It connects through an OBDX Pro (WiFi / Bluetooth) or a USB ELM327 cable. Live tuning is only in the Windows program.
 
+**Editing tables:** tap cells to select them, or hold one and drag for a block; the table scrolls along at its edges. **Copy table** copies the whole table and **Copy cells** the selected ones; **Paste** puts them into another table, or cells from another app into this one.
+
 **A datalog keeps running** with the app closed or the phone locked. A notification shows that it runs, and has a **Stop logging** button. It ends by itself when the car hasn't answered for 10 minutes. If your phone still ends it, set NC Patcher's battery use to *Unrestricted* in Android's settings.
 
 ## How it reads memory
@@ -207,7 +211,7 @@ The result is `dist\NCPatcher.exe`. Source:
 | `app/j2534.py` | the J2534 binding |
 | `app/dragdrop.py` | file drops |
 | `app/defs.py` | reads NC Flash / EcuFlash definitions and table values |
-| `app/editor.py` | tab 3, the table editor |
+| `app/editor.py`, `app/surface.py` | tab 3, the table editor, and its 3D view |
 | `app/logger.py` | tab 4, the datalog and the OpenPort `logcfg.txt` |
 | `app/obdx.py`, `app/obdxwin.py`, `app/elm327.py` | OBDX Pro over WiFi / Bluetooth, and ELM327 adapters |
 | `app/updater.py`, `app/updatebar.py` | the updater |

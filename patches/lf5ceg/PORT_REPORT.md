@@ -57,7 +57,7 @@ Available (shift controller, drive control, launch pops, flames, heat guard, per
 | cruise_flag | `0xFFFF585E` | `0xFFFF5862` | site; 28/28 references agree |
 | fuel_cut_rpm | `0xC487C` | `0xC487C` | site; 1/1 references agree |
 | factory_short_dwell | `0xBB9FC` | `0xBB9FC` | site; 1/1 references agree |
-| ect | `0xFFFF6D44` | `0xFFFF6D58` | vote; 3/3 references agree |
+| ect | `0xFFFF6CC8` | `0xFFFF6CDC` | vote; 37/37 references agree |
 | dfco_mult | `0xFFFF7560` | `0xFFFF7568` | site; 11/11 references agree |
 | spark2_term | `0xFFFF9F74` | `0xFFFFA0F4` | site (a term of the spark-advance sum) |
 | dwell_site | `0x50D00` | `0x51DF0` | code site |

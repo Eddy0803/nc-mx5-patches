@@ -8,13 +8,17 @@ What the stock LFJ1EE code does:
   FFFF7484  injector constant = IPW Base (0xCB62C) x Injector Scaling(pressure)       (0x446AA)
   FFFF7498  dead time, ms = Injector Battery Offset(pressure FFFF748C, battery FFFF6C5C) (0x446EA; to the timer in
             0.25 us ticks, added to every injection)
-  FFFF73A0  the commanded pulse width, ms, without the dead time (what Mazda's diagnostics report, DID 1410)
+  FFFF73A4  cylinder 1's commanded pulse width, ms, without the dead time (cylinders 1-4 are at FFFF73A0 + 4 x cylinder;
+            0x4394C writes them, Mazda's DID 1410 reports the one being served). Nothing writes FFFF73A0 itself: versions
+            up to 2.2.1 read that, so the pulse was always 0 and they never learned
   FFFF75E0 / 75F0  short / long term fuel trim, %;  FFFF75E8 = 1 in closed loop
-The routine at 0x4469C runs from a task table (entry 0x11EA8): the learner goes in that entry, runs the routine
-first, then learns.
+The dead time routine is called while the engine runs from the list of literals 0x137E8 / EC / F0 (every 5.5 ms, the
+same pass as rev-match). The learner takes the last one's place: it runs the routine first, then takes one sample every
+18 calls (10 a second). 0x4469C does the same work once, at start-up (entry 0x11EA8): versions up to 2.2.1 hooked that
+one, so they never learned. remove() and a new save clean those files up.
 
-The model. With the true flow constant K' and dead time DT', closed loop makes the trims c = (1+STFT)(1+LTFT) such
-that the delivered fuel matches the request:  (PW + DT - DT') / K' = PW / (c K)   ->
+The model. With the true flow constant K' and dead time DT', closed loop makes the trims c = 1 + STFT + LTFT (the ECU
+adds them, 0x45A1A) such that the delivered fuel matches the request:  (PW + DT - DT') / K' = PW / (c K)   ->
     y = 1/c = a + s * u,   u = 1/PW,   a = K/K',   s = a (DT - DT')
 so a straight line of 1/trim against 1/pulse width gives both: the flow error from where it crosses (a) and the dead
 time error from its slope. The ECU keeps, per pressure band (4 bands of the Battery Offset's pressure axis), the sums
@@ -24,12 +28,14 @@ Note: any fueling error that is the same at every pulse width (MAF scaling after
 IPW Base. That keeps closed loop centred, but it is not only the injectors.
 
 Learns only: closed loop, coolant >= 70 C, 800-5000 rpm, battery 12-15.5 V, short term trim within +-25 %, pulse
-width >= 0.5 ms. Halves a band's sums at 30000 samples, so old driving fades out.
+width >= 0.5 ms and 2 % clear of the file's minimum (IPW Min 0xCABA4; the one in use is at FFFF7470): the ECU holds
+shorter ones there, so the trims change nothing and would be read as a dead time error. Halves a band's sums at 30000
+samples (50 minutes in that band), so old driving fades out.
 
 Kept through key-off if the ECU keeps its keep-alive RAM (FFFF2000 holds its AA55 signature; LTFT lives there):
-the learner's own 86 bytes FFFF2BAA-2BFF (unused by factory code and zero in RAM dumps): 2BAA u16 signature,
-2BAC f32 the IPW Base it learned against, 2BB0 20 x f32 the sums. A different IPW Base in the file (after you
-flash new values), or a bad signature, clears it.
+the learner's own 88 bytes FFFF3E40-3E97: +0 u16 signature, +2 u8 calls since the last sample, +4 f32 the IPW Base it
+learned against, +8 20 x f32 the sums. A different IPW Base in the file (after you flash new values), or a bad signature,
+clears it. (Not FFFF2BAA-2BFF, as before: the factory's 21 fault records are at FFFF2BA0-33FD.)
 
 Read over OBD (mode $01, engine running is fine), through the public OBD live data patch's pass-on pointers (as the
 ECU torque PIDs do): EC = index 0-20, ED = the f32 at that index (0 = IPW Base learned against, 1-20 = the sums),
@@ -52,20 +58,23 @@ LY = _load('scripts/layout.py', 'layout')
 AREA, AREA_END = 0xFB000, 0xFB400
 PREV = AREA                                 # 3 x u32: task entry's routine, PID support / data pointers
 CODE = AREA + 0x10
-TASK_ENTRY, TASK_FN = 0x11EA8, 0x4469C       # the task table entry that runs the injector constant / dead time routine
+TASK_ENTRY, TASK_FN = 0x137F0, 0x446EA       # the dead time routine's call while the engine runs
+OLD_ENTRY = 0x11EA8                          # hooked by versions up to 2.2.1: the start-up list, run once
 IPW_BASE, BATT, BATT_PAX, BATT_VAX = 0xCB62C, 0xCB71C, 0xCB6B8, 0xCB6F8
 CRANK = 0xCAC2C
 NP, NV = 16, 9                              # Battery Offset: pressure x voltage, data[v * 16 + p]
-R = {'CL': 0xFFFF75E8, 'STFT': 0xFFFF75E0, 'LTFT': 0xFFFF75F0, 'PW': 0xFFFF73A0, 'PRESS': 0xFFFF748C,
-     'VBAT': 0xFFFF6C5C}
-KAM_SIG, KAM_BASE, KAM_SUMS, KAM_END = 0xFFFF2BAA, 0xFFFF2BAC, 0xFFFF2BB0, 0xFFFF2C00
+R = {'CL': 0xFFFF75E8, 'STFT': 0xFFFF75E0, 'LTFT': 0xFFFF75F0, 'PW': 0xFFFF73A4, 'PRESS': 0xFFFF748C,
+     'VBAT': 0xFFFF6C5C, 'PWLEAST': 0xFFFF7470}
+KAM_SIG, KAM_CNT, KAM_BASE, KAM_SUMS, KAM_END = 0xFFFF3E40, 0xFFFF3E42, 0xFFFF3E44, 0xFFFF3E48, 0xFFFF3E98
 SIG = 0x494A                                # 'IJ'
 RAM_IDX = 0xFFFFAC9F
+EVERY = 18                                  # calls per sample
 NB = 4
 BANDS = (20.0, 45.0, 65.0)                  # pressure band edges (the Battery Offset's pressure axis units)
 PIDS = (0xEC, 0xED)
 NIDX = 1 + 5 * NB
-COND = {'ECT': 70.0, 'RPMLO': 800.0, 'RPMHI': 5000.0, 'VLO': 12.0, 'VHI': 15.5, 'STFT': 25.0, 'PWMIN': 0.5, 'DECAY': 30000.0}
+COND = {'ECT': 70.0, 'RPMLO': 800.0, 'RPMHI': 5000.0, 'VLO': 12.0, 'VHI': 15.5, 'STFT': 25.0, 'PWMIN': 0.5, 'CLEAR': 1.02,
+        'DECAY': 30000.0}
 assert KAM_SUMS + 4 * 5 * NB == KAM_END
 assert not any(a < AREA_END and AREA < e for a, e in LY.FLASH.values())
 assert not any(lo <= p <= hi for p in PIDS for lo, hi in OB.RANGES)
@@ -89,7 +98,7 @@ def assemble(A):
     def fld(reg, sym): a.lit('movl', 1, sym); W(0xF018 | reg << 8)            # frN = @(address in pool)
     def fconst(reg, sym): a.lit('mova', 0, sym); W(0xF008 | reg << 8)         # frN = pool float
 
-    # ================= TASK: in the task table instead of 0x4469C. Caller-saved registers only.
+    # ================= TASK: called in the dead time routine's place. Caller-saved registers only.
     a.L('TASK')
     W(0x4F22)
     a.lit('movl', 1, 'P_PREVT'); W(0x6112); W(0x410B); W(0x0009)             # run the injector routine first
@@ -104,6 +113,10 @@ def assemble(A):
     a.lit('movl', 3, 'P_KBASE'); W(0xF31A)                                  # base copy = fr1
     a.lit('movl', 1, 'P_SIG'); a.lit('movl', 0, 'C_SIG'); W(0x2101)         # signature
     a.L('OKSIG')
+    # ---- one sample every EVERY calls
+    a.lit('movl', 3, 'P_CNT'); W(0x6030); W(0x600C); W(0x7001)              # r0 = calls + 1
+    W(0xE100 | EVERY); W(0x3012); a.br('bf', 'CNT'); W(0xE000)              # enough: back to 0
+    a.L('CNT'); W(0x2300); bf_far('END')                                    # (the moves leave T alone)
     # ---- when to learn
     a.lit('movl', 1, 'P_CL'); W(0x6010); W(0x8801); bf_far('END')          # closed loop
     fld(0, 'P_ECT'); fconst(1, 'C_ECT'); W(0xF015); bf_far('END')           # coolant > 70 (NaN: no)
@@ -113,11 +126,11 @@ def assemble(A):
     fconst(1, 'C_VHI'); W(0xF105); bf_far('END')                            # < 15.5 V
     fld(0, 'P_STFT'); W(0xF05D); fconst(1, 'C_STMAX'); W(0xF105); bf_far('END')   # |STFT| < 25 %
     fld(4, 'P_PW'); fconst(1, 'C_PWMIN'); W(0xF415); bf_far('END')          # PW > 0.5 ms (fr4 = PW)
-    # ---- y = 1 / ((1 + STFT/100)(1 + LTFT/100)), u = 1 / PW
+    fld(1, 'P_LEAST'); fconst(0, 'C_CLEAR'); W(0xF102); W(0xF415); bf_far('END')   # and not held at the file's minimum
+    # ---- y = 1 / (1 + (STFT + LTFT) / 100), u = 1 / PW
     fconst(1, 'C_001'); W(0xF29D)                                           # fr1 = 0.01, fr2 = 1
-    fld(0, 'P_STFT'); W(0xF012); W(0xF020)                                  # fr0 = 1 + STFT/100
-    fld(3, 'P_LTFT'); W(0xF312); W(0xF320)                                  # fr3 = 1 + LTFT/100
-    W(0xF032)                                                               # fr0 = c
+    fld(0, 'P_STFT'); fld(3, 'P_LTFT'); W(0xF030)                           # fr0 = STFT + LTFT
+    W(0xF012); W(0xF020)                                                    # fr0 = c
     fconst(1, 'C_CMIN'); W(0xF015); bf_far('END')                           # c > 0.5 (NaN: no)
     W(0xF52C); W(0xF503)                                                    # fr5 = y = 1 / c
     W(0xF62C); W(0xF643)                                                    # fr6 = u = 1 / PW
@@ -166,12 +179,12 @@ def assemble(A):
 
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([('P_PREVT', P(PREV)), ('P_PSUP', P(PREV + 4)), ('P_PDATA', P(PREV + 8)),
-            ('P_IPWB', P(IPW_BASE)), ('P_SIG', P(KAM_SIG)), ('C_SIG', P(SIG)), ('P_KBASE', P(KAM_BASE)), ('P_SUMS', P(KAM_SUMS)),
+            ('P_IPWB', P(IPW_BASE)), ('P_SIG', P(KAM_SIG)), ('P_CNT', P(KAM_CNT)), ('C_SIG', P(SIG)), ('P_KBASE', P(KAM_BASE)), ('P_SUMS', P(KAM_SUMS)),
             ('P_CL', P(R['CL'])), ('P_ECT', P(A['ect'])), ('P_RPM', P(A['rpm'])), ('P_VBAT', P(R['VBAT'])),
-            ('P_STFT', P(R['STFT'])), ('P_LTFT', P(R['LTFT'])), ('P_PW', P(R['PW'])), ('P_PRESS', P(R['PRESS'])),
+            ('P_STFT', P(R['STFT'])), ('P_LTFT', P(R['LTFT'])), ('P_PW', P(R['PW'])), ('P_LEAST', P(R['PWLEAST'])), ('P_PRESS', P(R['PRESS'])),
             ('P_IDX', P(RAM_IDX)),
             ('C_ECT', F(COND['ECT'])), ('C_RLO', F(COND['RPMLO'])), ('C_RHI', F(COND['RPMHI'])), ('C_VLO', F(COND['VLO'])),
-            ('C_VHI', F(COND['VHI'])), ('C_STMAX', F(COND['STFT'])), ('C_PWMIN', F(COND['PWMIN'])), ('C_001', F(0.01)),
+            ('C_VHI', F(COND['VHI'])), ('C_STMAX', F(COND['STFT'])), ('C_PWMIN', F(COND['PWMIN'])), ('C_CLEAR', F(COND['CLEAR'])), ('C_001', F(0.01)),
             ('C_CMIN', F(0.5)), ('C_B1', F(BANDS[0])), ('C_B2', F(BANDS[1])), ('C_B3', F(BANDS[2])),
             ('C_DECAY', F(COND['DECAY'])), ('C_HALF', F(0.5))])
     code = a.assemble()
@@ -179,14 +192,19 @@ def assemble(A):
     return code, a.labels
 
 
+def _entry(rom):
+    """where the learner is hooked in this file (OLD_ENTRY: a version that never learned), or None"""
+    return next((a for a in (TASK_ENTRY, OLD_ENTRY) if struct.unpack_from('>I', rom, a)[0] == CODE), None)
+
+
 def installed(rom, A=None):
-    L = assemble({'ect': 0, 'rpm': 0, **(A or {})})[1]
-    return struct.unpack_from('>I', rom, TASK_ENTRY)[0] == L['TASK']
+    return _entry(rom) is not None
 
 
 def remove(rom, A=None):
-    if not installed(rom, A): return False
-    rom[TASK_ENTRY:TASK_ENTRY + 4] = rom[PREV:PREV + 4]
+    at = _entry(rom)
+    if at is None: return False
+    rom[at:at + 4] = rom[PREV:PREV + 4]
     rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[PREV + 4:PREV + 12]
     rom[AREA:AREA_END] = b'\xFF' * (AREA_END - AREA)
     return True
@@ -196,7 +214,7 @@ def install(rom, A):
     assert supported(A), 'injector learning: LFJ1EE only'
     remove(rom, A)
     assert struct.unpack_from('>I', rom, TASK_ENTRY)[0] == TASK_FN, \
-        f'task entry 0x{TASK_ENTRY:05X} does not hold the injector routine 0x{TASK_FN:05X} - refusing'
+        f'0x{TASK_ENTRY:05X} does not hold the injector dead time routine 0x{TASK_FN:05X} - refusing'
     assert obd_installed(rom), 'injector learning is read through the OBD live data patch: tick it too'
     assert all(b == 0xFF for b in rom[AREA:AREA_END]), f'flash 0x{AREA:05X}-0x{AREA_END - 1:05X} is not empty'
     code, L = assemble(A)
@@ -315,7 +333,7 @@ def selftest(rom, A, quick=False):
     def check(name, cond, info=''):
         if not cond: fails.append(f'FAIL  {name} {info}')
     code, L = assemble(A)
-    check('hooks in place', installed(rom, A) and struct.unpack_from('>2I', rom, OB.ORIG_SUP) == (L['SUP'], L['DATA']))
+    check('hooks in place', _entry(rom) == TASK_ENTRY and L['TASK'] == CODE and struct.unpack_from('>2I', rom, OB.ORIG_SUP) == (L['SUP'], L['DATA']))
     if fails: return 'SOME FAILED', fails
     psup, pdata = struct.unpack_from('>2I', rom, PREV + 4)
 
@@ -323,10 +341,10 @@ def selftest(rom, A, quick=False):
         c = XCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(L['TASK']); assert c.r[15] == 0xFFFFE000, 'stack'
         return c
     def sample(pw, press, c_trim, stft=None, ect=85.0, rpm=2500.0, v=14.0, cl=1):
-        st = (c_trim / 1.03 - 1) * 100 if stft is None else stft      # LTFT +3 %, the rest in STFT
+        st = (c_trim - 1.03) * 100 if stft is None else stft          # LTFT +3 %, the rest in STFT
         S(R['CL'], bytes([cl])); S(A['ect'], f2b(ect)); S(A['rpm'], f2b(rpm)); S(R['VBAT'], f2b(v))
         S(R['STFT'], f2b(st)); S(R['LTFT'], f2b(3.0)); S(R['PW'], f2b(pw)); S(R['PRESS'], f2b(press))
-        task()
+        S(KAM_CNT, bytes([EVERY - 1])); task()
     def pid(p):
         BUF = 0xFFFFB000; S(BUF, b'\xAA' * 6)
         c = XCPU(rom, ram); c.r[15] = 0xFFFFE000; c.r[4] = p; c.r[5] = BUF; c.call(L['DATA'], stop_at=pdata)
@@ -365,6 +383,9 @@ def selftest(rom, A, quick=False):
         pw = 0.3 if cond == 'tiny pulse' else 3.0
         sample(pw, 50.0, 1.0, **kw)
         check(f'not learned: {cond}', sums() == s0)
+    for k in range(EVERY - 1): task()
+    check(f'one sample every {EVERY} calls', sums() == s0)
+    sample(3.0, 50.0, 1.0); check('  (and then it learns)', sums() != s0)
     # decay
     S(KAM_SUMS, f2b(30001.0)); sample(3.0, 10.0, 1.0)
     check('a band halves at 30000 samples', abs(b2f(RD(KAM_SUMS, 4)) - 15001.0) < 1.0, f'{b2f(RD(KAM_SUMS, 4))}')

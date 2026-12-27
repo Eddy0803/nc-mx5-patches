@@ -116,7 +116,7 @@ Rev-match runs only together with the shift controller. That needs a few more ad
 
 **Traction control** runs from the same task slots, on all 85. Its RAM (`AC40`–`AC4E`) is free on every one and `tc_emu.py` passes. Spark cuts shorten the shared coil charge time, like the ignition cut.
 
-**Idle creep in gear** (part of the shift controller) needs the neutral switch's address, which isn't found on L843EB, L843EC, LF9HED, LF9JED, LF9VEB, LF9WEB and LFABEB. They get the rest.
+**Idle creep in gear** (part of the shift controller) needs the neutral switch's address, which NC Patcher finds in the file on every calibration that has the shift controller (files saved with 2.2.1 or older lack it on L843EB, L843EC, LF9HED, LF9JED, LF9VEB, LF9WEB and LFABEB: save them again).
 
 **Engine care, the fan override, the temperature gauge scale and live tuning** need nothing from rev-match. L831ED, L831EE, L831EF, L831EG, LF5DEG, LFAAEB, LFDMEA, LFG3EN and LSYAEA don't have them, because there is no stock ROM of those to find the addresses in.
 

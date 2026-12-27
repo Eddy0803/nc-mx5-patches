@@ -70,7 +70,7 @@ a zero here, so its old controllers never act while its gear detection and decel
 back. Time comes from the free-running timer TCNT0 (FFFFF430, 4 MHz: 20 MHz peripheral clock / 5), not from a call count.
 
 PIDs 71-75 for the datalog: 71 state (0 idle, 1 hold, 2 blip, 3 anti-stall, 4 standing flames), 72 target RPM (u16), 73 pedal asked for (x2),
-74 cylinder load % (x2, FFFF6F44, what the spark tables use), 75 fuel multiplier (x100, FFFF7560: 0 = fuel cut).
+74 cylinder load % (x2, FFFF6F44, the load the ECU predicts), 75 fuel multiplier (x100, FFFF7560: 0 = fuel cut).
 
 Flash 0xE6A00-0xE77FF (and the anti-stall's pedal part in the flat-foot block, idle creep in 0xE3C80-0xE3FFF). RAM FFFF3C70-3CCF (behind the launch pops'; the shift part starts again at every clutch release; +5C qt, the quiet time) and FFFF3C4C (the anti-stall's asks so far).
 """
@@ -1782,7 +1782,7 @@ def find_neutral(rom, A=None):
     A = A or AD.LFJ1EE
     i = 0
     while True:
-        i = bytes(rom).find(b'\xa2\x11\x02\x00\xff\xf8\x00\x00', i + 1)
+        i = bytes(rom).find(b'\xa2\x11\x02\x00', i + 1)              # (then 4 bytes of flags that differ, and the handler)
         if i < 0: return 0
         if i % 2 or i + 12 > len(rom): continue
         h = u32(rom, i + 8)

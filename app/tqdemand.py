@@ -27,8 +27,7 @@ it lowers the pedal, so the demand drops with it.
 
 Flash: code 0xFCB00-0xFCBFF; tables 0xFDE00-0xFDFFF. RAM: FFFFAC9E u8 active, FFFFACE4 f32 demand (Nm).
 tests/addons.py checks no other patch uses them, none are referenced by LFJ1EE factory code.
-The units of FFFF7024 are taken to be the torque model's Nm (its tables run -30..217 Nm); to be checked:
-log FFFF7018 (actual torque) and FFFF7024 to check.
+FFFF7024 is in the torque model's Nm: the factory compares it with the actual torque FFFF7018 as it is (0x3D2E4).
 """
 import os, struct
 

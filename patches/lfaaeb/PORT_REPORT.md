@@ -30,7 +30,7 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFAAEB
 | cruise_flag | `0xFFFF585E` | `0xFFFF5866` | site; 27/27 references agree |
 | fuel_cut_rpm | `0xC487C` | `0xC4CD8` | site; 1/1 references agree |
 | factory_short_dwell | `0xBB9FC` | `0xBB8CC` | site; 1/1 references agree |
-| ect | `0xFFFF6D44` | `0xFFFF6D6C` | vote; 3/3 references agree |
+| ect | `0xFFFF6CC8` | `0xFFFF6CF0` | derived: 0x7C under the value it replaces, as in every calibration checked against its file |
 | dfco_mult | `0xFFFF7560` | `0xFFFF75B4` | site; 9/9 references agree |
 | spark2_term | `0xFFFF9F74` | `0xFFFF7C5C` | site (a term of the spark-advance sum) |
 | dwell_site | `0x50D00` | `0x528EC` | code site |

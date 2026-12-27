@@ -6,7 +6,8 @@ Knock control at high revs. The factory only listens for knock up to 5250 rpm (0
     in a table of our own, read through literal 0x4F860. The factory's table 0xBBD20 stays: it is also the fixed retard
     for a broken knock sensor (0x4FA9E).
   - the same rpm limit also gates the count that switches to the High Det maps for the rest of the drive (0x4FCE6). Its
-    threshold table 0xBBDF0 is put out of reach at 5500 rpm and up, so that stays as the factory has it.
+    threshold table 0xBBDF0 is put out of reach from the factory's limit up, so that stays as the factory has it. The
+    look-up (0x4FED4) takes the last point at or under the engine speed, so the table's 5500 rpm point moves to 5250.
 
 Full-throttle fuel trim. At full throttle the factory runs open loop: the front lambda sensor is not used. This trims the
   fuel to the ECU's own target there and remembers the trim at 6 engine speeds (2000-7000 rpm).
@@ -62,6 +63,7 @@ TITLES = {'KN': 'Knock control at high revs', 'FT': 'Full-throttle fuel trim', '
 OF = {'KN': ('KNMAX', 'KNCAP'), 'FT': ('FTUP', 'FTDN', 'FTPED'), 'AL': ('ALDROP', 'ALMIN', 'ALTMAX', 'ALPED')}
 
 HD_OFF = 9999.0
+HD_RPM = 5500.0                         # the factory's rpm point our High Det cells start at
 TCNT0 = 0xFFFFF430
 TC_CUT = LY.RAM_TC[0] + 9               # traction control's level: not 0 for as long as it steps in
 CELLS = 6
@@ -82,11 +84,13 @@ def _where(A):
     N.VER, N.PREV_FUEL, N.PREV_LOOK, N.PREV_SUP, N.PREV_DATA, N.PARTS = (a + 4 * i for i in range(6))    # PARTS: bit 0 knock, 1 fuel, 2 alternator
     N.TBL = {k: a + 0x20 + 4 * i for i, k in enumerate(KEYS)}
     N.SAVED = a + 0x60                  # factory values the knock part replaced: the rpm limit, 3 High Det threshold cells
+                                        # (and the first one's rpm, HD_RPM: the same on every calibration)
     N.STAMP, N.ONE = a + 0x70, a + 0x74     # the file's fuel data; a byte that is 1
     N.MY_CAP, N.MY_CAPY = a + 0x78, a + 0x84    # our cap table: its descriptor, its 13 values
     N.CODE = a + 0xC0
     N.KN_HDX, N.KN_HDY = N.KN_HD - 0x34, N.KN_HD    # High Det threshold table; its cells at 5500, 6000, 6500 rpm:
     N.KN_HD = tuple(N.KN_HDY + 4 * i for i in (10, 11, 12))
+    N.KN_HDX10 = N.KN_HDX + 40
     return N
 
 
@@ -628,6 +632,11 @@ def read_state(rom, A=None):
     return out
 
 
+def hd_from(rom, N):
+    """the engine speed our High Det cells start at: the factory's knock limit, between that table's neighbouring points"""
+    return max(5000.0, min(HD_RPM, f32(rom, N.SAVED)))
+
+
 def stamp(rom, A=None):
     """a word that changes with the fuel data the trims were learned on"""
     v = zlib.crc32(b''.join(bytes(rom[a:e]) for a, e in where(A or AD.bundled(rom)).FUEL_DATA))
@@ -643,7 +652,7 @@ def install(rom, A, vals=None):
     if not any(v[k] for k in FLAGS): rom[:] = r; return []
     assert all(b == 0xFF for b in r[N.AREA:N.AREA_END]), f'flash 0x{N.AREA:05X}-0x{N.AREA_END - 1:05X} is not empty'
     fuel_lit = N.FUEL_LIT
-    need = ([(N.KN_LIT, N.KN_DESC)] if v['KN'] else []) + ([(N.LOOK_LIT, N.LOOK_FN), (N.CAP_LIT, N.CAP_FAC), (N.CAPF_LIT, N.CAPF)] if v['AL'] else [])
+    need = ([(N.KN_LIT, N.KN_DESC), (N.KN_HDX10, u32(struct.pack('>f', HD_RPM), 0))] if v['KN'] else []) + ([(N.LOOK_LIT, N.LOOK_FN), (N.CAP_LIT, N.CAP_FAC), (N.CAPF_LIT, N.CAPF)] if v['AL'] else [])
     for at, want in need: assert u32(r, at) == want, f'engine care: 0x{at:X} holds 0x{u32(r, at):X}, not 0x{want:X}'
     code, L = assemble(A)
     sites = OB.find_sites(r); obd = bool(sites) and u32(r, sites[0]) == OB.CODE
@@ -662,6 +671,7 @@ def install(rom, A, vals=None):
         r[N.MY_CAPY + 40:N.MY_CAPY + 52] = bytes(r[N.TBL['KNCAP']:N.TBL['KNCAP'] + 4]) * 3
         r[N.KN_RPM:N.KN_RPM + 4] = r[N.TBL['KNMAX']:N.TBL['KNMAX'] + 4]
         for a in N.KN_HD: r[a:a + 4] = struct.pack('>f', HD_OFF)
+        r[N.KN_HDX10:N.KN_HDX10 + 4] = struct.pack('>f', hd_from(r, N))
         r[N.KN_LIT:N.KN_LIT + 4] = struct.pack('>I', N.MY_CAP)
         notes.append(f'knock control up to {t["KNMAX"]:g} rpm (factory {f32(r, N.SAVED):g}), at most {t["KNCAP"]:g} deg from 5500 rpm up')
     if v['FT']:
@@ -693,6 +703,7 @@ def remove(rom, A=None):
     if p & 1:
         rom[N.KN_LIT:N.KN_LIT + 4] = struct.pack('>I', N.KN_DESC)
         for i, a in enumerate((N.KN_RPM,) + N.KN_HD): rom[a:a + 4] = rom[N.SAVED + 4 * i:N.SAVED + 4 + 4 * i]
+        rom[N.KN_HDX10:N.KN_HDX10 + 4] = struct.pack('>f', HD_RPM)
     rom[N.AREA:N.AREA_END] = b'\xFF' * (N.AREA_END - N.AREA)
     return True
 
@@ -823,8 +834,8 @@ def selftest(rom, A=None, full=False):
         d = u32(rom, N.KN_LIT); n, ty, px, py = struct.unpack_from('>2H2I', rom, d); cap = [f32(rom, py + 4 * i) for i in range(13)]
         check('knock: our cap table', d == N.MY_CAP and (n, ty, px) == (13, 0, N.KN_CAPX) and cap[:10] == [f32(rom, N.KN_CAP + 4 * i) for i in range(10)]
               and cap[10:] == [f32(rom, N.TBL['KNCAP'])] * 3, cap)
-        check('  the limit, and High Det left as the factory has it from 5500 rpm', 5250 <= f32(rom, N.KN_RPM) <= 7500 and
-              [f32(rom, N.KN_HDX + 4 * i) for i in (10, 11, 12)] == [5500, 6000, 6500] and [f32(rom, N.KN_HDY + 4 * i) for i in (10, 11, 12)] == [9999] * 3
+        check('  the limit, and High Det left as the factory has it from its limit up', 5250 <= f32(rom, N.KN_RPM) <= 7500 and
+              [f32(rom, N.KN_HDX + 4 * i) for i in (9, 10, 11, 12)] == [5000, hd_from(rom, N), 6000, 6500] and [f32(rom, N.KN_HDY + 4 * i) for i in (10, 11, 12)] == [9999] * 3
               and f32(rom, N.KN_HDY + 36) < 100)
     # the tests run on the default settings, all parts on: the file's own only have to be inside their limits
     base = bytearray(rom)
@@ -932,7 +943,7 @@ def selftest(rom, A=None, full=False):
     check('other PIDs go on to the OBD live data patch', all(E().ask(p) is None for p in (0x0C, 0x61, 0x62, 0x65, 0x7F)))
     c = bytearray(rom); gone = remove(c, A)
     check('removal puts every pointer and value back', gone and not installed(c, A) and not N.AREA <= u32(c, fuel_lit) < N.AREA_END and
-          [u32(c, a) for a in (N.LOOK_LIT, N.CAP_LIT, N.CAPF_LIT, N.KN_LIT)] == [N.LOOK_FN, N.CAP_FAC, N.CAPF, N.KN_DESC] and max(f32(c, a) for a in N.KN_HD) < 100)
+          [u32(c, a) for a in (N.LOOK_LIT, N.CAP_LIT, N.CAPF_LIT, N.KN_LIT)] == [N.LOOK_FN, N.CAP_FAC, N.CAPF, N.KN_DESC] and f32(c, N.KN_HDX10) == HD_RPM and max(f32(c, a) for a in N.KN_HD) < 100)
     return out
 
 
