@@ -24,7 +24,8 @@ a patch that isn't installed answers 0):
   E5  overrun sport mode on (1)
   E6  ignition cut mode: 0 off, 1 rev limiter, 2 launch, 3 flat shift   E7  ignition cut cutting now (1)
   E8  ignition cut RPM now (u16, after the overheat cap; 0 = off)
-      E6-E8 follow the ignition cut's own decision (CUTCHK) read-only, from its tables and the same RAM inputs - the
+      E6-E8 follow the ignition cut's own decision (CUTCHK), from its tables and the same RAM inputs (the Flat Shift RPM
+      through the ignition cut's own pointer, which the smart flat shift moves to its target) - the
       ignition-cut code itself is untouched; tests/obdpid_emu.py checks E7 against it. Its overheat cap (OHLIM, 0xFE200)
       is called only if that code is there (its first instruction is checked at run time).
 
@@ -123,6 +124,12 @@ def available(rom, A):
 JT_FIRST, JT_LAST = 0xE1, 0xFF           # DATA's jump table covers E1..FF (E9..F0 -> the factory routine)
 
 
+def _flat_shift_lit(A):
+    """the ignition cut's own pointer to its Flat Shift RPM: the table, or the smart flat shift's target in RAM"""
+    code = IG.assemble(A)[0]
+    return IG.CODE + next(i for i in range(0, len(code) - 3, 4) if code[i:i + 4] == struct.pack('>I', IG.TBL['FS']))
+
+
 def _build(A, jt, ws):
     a = Asm(CODE); W = a.w
     n = [0]
@@ -211,7 +218,7 @@ def _build(A, jt, ws):
     a.lit('movl', 1, 'P_VSS'); W(0xF018); a.lit('movl', 1, 'P_VSPLIT'); W(0xF118); W(0xF105); a.br('bf', 'IMOV')   # split > speed
     a.lit('movl', 1, 'P_LAUNCH'); W(0xF018); W(0xF18D); W(0xF015); a.br('bf', 'ICAP')   # Launch RPM > 0
     W(0xF30C); a.br('bra', 'ICAP'); W(0xE302)                            # cut point = Launch RPM ; (slot) mode 2
-    a.L('IMOV'); a.lit('movl', 1, 'P_FS'); W(0xF018); W(0xF18D); W(0xF015); a.br('bf', 'ICAP')   # Flat Shift RPM > 0
+    a.L('IMOV'); a.lit('movl', 1, 'P_FS'); W(0x6112); W(0xF018); W(0xF18D); W(0xF015); a.br('bf', 'ICAP')   # Flat Shift RPM > 0
     a.lit('movl', 1, 'P_IGAPP'); W(0xF118); a.lit('movl', 1, 'P_FSAPP'); W(0xF218); W(0xF215); a.br('bt', 'ICAP')   # pedal below min
     W(0xF30C); W(0xE303)                                                 # cut point = Flat Shift RPM ; mode 3
     a.L('ICAP')                                                          # overheat cap, only if its code is there
@@ -234,7 +241,7 @@ def _build(A, jt, ws):
             ('P_RVSW', P(RV_SW)), ('P_SWON', P(RV_SWON)), ('P_TCCUT', P(TC_CUT)), ('P_TCREST', P(TC_REST)),
             ('P_OVTIME', P(OV_TIME)), ('C_10', F(10.0)), ('P_OVRET', P(OV_RET)), ('C_4', F(4.0)), ('P_OVSPORT', P(OV_SPORT)),
             ('P_FCUT', P(A['fuel_cut_rpm'])), ('P_IGOFS', P(IG.TBL['OFS'])), ('P_VSS', P(A['speed'])),
-            ('P_VSPLIT', P(IG.TBL['VSPLIT'])), ('P_LAUNCH', P(IG.TBL['LAUNCH'])), ('P_FS', P(IG.TBL['FS'])),
+            ('P_VSPLIT', P(IG.TBL['VSPLIT'])), ('P_LAUNCH', P(IG.TBL['LAUNCH'])), ('P_FS', P(_flat_shift_lit(A))),
             ('P_IGAPP', P(A.get('igncut_pedal') or A['pedal_in'])), ('P_FSAPP', P(IG.TBL['FSAPP'])),
             ('P_OHCODE', P(IG.OH_CODE)), ('C_OHW', P(int.from_bytes(IG.assemble_overheat(A)[:2], 'big'))),
             ('P_RPM', P(A['rpm']))] + ([] if A.get('wheel_speeds') else [('C_NOWS', b'\xFF\xFE' * 4)]) + [('JT', jt)])

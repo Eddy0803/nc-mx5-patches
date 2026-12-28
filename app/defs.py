@@ -33,6 +33,17 @@ class Scaling:
         self.min = float(g('min')) if g('min') not in (None, '') else None
         self.max = float(g('max')) if g('max') not in (None, '') else None
 
+    @property
+    def limits(self):
+        """the range values should be in, (-inf, inf) if there is none: many definitions hold min = max, which is no range"""
+        lo, hi = -math.inf if self.min is None else self.min, math.inf if self.max is None else self.max
+        return (lo, hi) if lo < hi else (-math.inf, math.inf)
+
+    def fits(self, v):
+        """a number the file can hold"""
+        try: return math.isfinite(v) and math.isfinite(struct.unpack(self.fmt, struct.pack(self.fmt, self.from_real(v)))[0])
+        except (ArithmeticError, ValueError, struct.error): return False
+
     def to_real(self, raw):
         return eval(self._to, _SAFE, {'x': raw})
 
@@ -236,7 +247,11 @@ class Definition:
         roms = [r for r in root.iter('rom')]
         rom = next((r for r in roms if (r.findtext('romid/xmlid') or '').strip().upper() == cal.upper()
                     or (r.findtext('romid/internalidstring') or '').strip().upper() == cal.upper()), None)
-        if rom is None and len(roms) == 1: rom = roms[0]
+        if rom is None and len(roms) == 1:                              # a file for one ECU: its ID may be a name of the user's own
+            its = (roms[0].findtext('romid/xmlid') or roms[0].findtext('romid/internalidstring') or '').strip()
+            if cal and re.fullmatch('L[A-Z0-9]{5}', its.upper()):
+                raise ValueError(f'it is for {its.upper()} and this file is {cal}: the tables are at other addresses')
+            rom = roms[0]
         if rom is None: raise ValueError(f'no definition for {cal} in {path}')
         self.scalings, self.bad = {}, []
         for s in rom.iter('scaling'):
@@ -259,8 +274,10 @@ class Definition:
 
     def drop_empty(self, rom):
         """take out the tables whose flash is erased (all FF): the tables of patches this file doesn't have, and old patch
-        tables left in the definition by earlier versions. No factory table is ever erased. -> number taken out"""
-        keep = [t for t in self.tables if not all(x == 0xFF for x in rom[slice(*t.span())])]
+        tables left in the definition by earlier versions. No factory table is ever erased (one of 1 or 2 bytes can hold FF:
+        then the bytes around it are not all FF). -> number taken out"""
+        def erased(a, b): return all(x == 0xFF for x in (rom[a:b] if b - a > 3 else rom[a & ~15:(b + 15) & ~15]))
+        keep = [t for t in self.tables if not erased(*t.span())]
         n = len(self.tables) - len(keep)
         if n: self.tables = keep; self._index()
         return n
@@ -273,10 +290,11 @@ class Definition:
         txt = re.sub(r'<\?xml[^>]*>', '', open(path, encoding='utf-8-sig').read())
         frag = ET.fromstring('<rom>' + txt + '</rom>')
         for s in frag.iter('scaling'):
-            if s.get('name') in self.scalings: continue
             try: self.scalings[s.get('name')] = Scaling(s)
             except ValueError as e: self.bad.append(str(e))
-        have, n = {t.address for t in self.tables}, 0
+        was, n = {t.address for t in self.tables}, 0
+        self.tables = [t for t in self.tables if '(custom patch)' not in t.name]     # from an earlier version: today's take their place
+        have = {t.address for t in self.tables}
         for t in frag.findall('table'):
             if t.get('address') is None: continue
             try:
@@ -287,6 +305,6 @@ class Definition:
             if rom is not None:
                 a, b = tb.span()
                 if all(x == 0xFF for x in rom[a:b]): continue
-            self.tables.append(tb); have.add(tb.address); n += 1
+            self.tables.append(tb); have.add(tb.address); n += tb.address not in was
         self._index()
         return n

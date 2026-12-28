@@ -120,6 +120,7 @@ class Elm327:
         self.mode = None; self.st = None; self.resp = None; self.at = None
         self.rx = []                         # frames heard and not taken yet: (id, data)
         self.held = None                     # the raw frame held back until we know whether to wait after it
+        self.owed = False                    # the last command's '>' has not come: its answer is still on the way
         self.stats = {'tx': 0, 'rx': 0, 'cmds': 0}
         self.lock = threading.RLock()        # one command at a time (the datalog and the screen share the adapter)
 
@@ -128,27 +129,36 @@ class Elm327:
         out, end = b'', time.monotonic() + timeout
         while True:
             left = end - time.monotonic()
-            if left <= 0: return None
+            if left <= 0: self.owed = True; return None
             d = self.t.read(min(0.2, max(0.001, left)))
             if d is None: raise ElmError('the adapter link closed')
             out += d
-            if b'>' in out: return out.split(b'>')[0].decode(errors='replace')
+            if b'>' in out: self.owed = False; return out.split(b'>')[0].decode(errors='replace')
+
+    def _settle(self, timeout):
+        """the answer still owed comes first, else every one from now on is one behind. Waited for once: when nothing comes in
+        this time either, its '>' was lost on the way"""
+        r = self._read_to_prompt(timeout) if self.owed else None
+        self.owed = False
+        return r
 
     def _cmd(self, text, timeout=1.0):
         """send one line, return the reply text up to the '>' prompt (None: no prompt in time)"""
         if self.t is None: raise ElmError('the adapter link is closed')
+        self._settle(timeout)
         if hasattr(self.t, 'purge'): self.t.purge()
         self.t.write(text.encode() + b'\r'); self.stats['cmds'] += 1
         return self._read_to_prompt(timeout)
 
     def _ok(self, c, timeout=1.0):
         r = self._cmd(c, timeout)
+        if r is None: r = self._cmd(c, timeout)                     # a setting: sending it twice changes nothing
         if r is None or '?' in r: raise ElmError(f'the adapter did not accept {c} ({(r or "no answer").strip()})')
         return r
 
     def open(self):
         if self.t is not None:                                   # a link from the phone: no baud rates to try
-            self._cmd('', 0.3)
+            self.owed = False; self._cmd('', 0.3); self.owed = False
             r = self._cmd('ATI', 1.5)
             if not r or '?' in r and 'ELM' not in r.upper(): raise ElmError('no ELM327 adapter answered')
             self.ident = r.strip().splitlines()[-1].strip() if r.strip() else 'ELM327'
@@ -161,7 +171,7 @@ class Elm327:
                 continue
             self.t = SerialPipe(s, self.port)
             try:
-                self._cmd('', 0.3)                                   # flush anything half-typed
+                self.owed = False; self._cmd('', 0.3); self.owed = False     # flush anything half-typed
                 r = self._cmd('ATI', 0.6)
             except Exception:
                 self.t.close(); self.t = None; raise                 # unplugged meanwhile: don't keep the port
@@ -264,13 +274,13 @@ class Elm327:
         """one CAN frame on tx_id; wait_ms None: don't listen after it, else listen that long (one=True: until the
         first answer)"""
         self._set_mode('raw')
-        h = bytes(data).hex().upper()
+        h, quiet = bytes(data).hex().upper(), self.owed
         if wait_ms is None:
             self._set_resp(False); r = self._cmd(h, 1.0)
         else:
             self._set_resp(True); self._set_st(min(wait_ms, 1020))
             r = self._cmd(h + ('1' if one else ''), min(wait_ms, 1020) / 1000 + 1.5)
-        if r is None: raise ElmError('the adapter stopped answering')
+        if r is None and quiet: raise ElmError('the adapter stopped answering')     # twice in a row; once: no answer heard
         self.stats['tx'] += 1
         if self.trace: self.trace('TX', self.tx_id, bytes(data))
         bad = self._trouble(r)
@@ -286,16 +296,19 @@ class Elm327:
     def _monitor(self, timeout):
         """listen without sending (ATMA) until a frame comes or the time is up"""
         self._set_mode('raw')
+        if self._raw_frames(self._settle(1.0)): return
         self.t.write(b'ATMA\r'); self.stats['cmds'] += 1
         out, end = b'', time.monotonic() + timeout
         while time.monotonic() < end:
             d = self.t.read(min(0.05, max(0.001, end - time.monotonic())))
             if d is None: raise ElmError('the adapter link closed')
             out += d
-            if any(HEX.match(l) and len(l) % 2 == 1 for l in self._lines(out.decode(errors='replace').rsplit('\r', 1)[0])): break
+            if b'>' in out: self._raw_frames(out.split(b'>')[0].decode(errors='replace')); return       # stopped by itself: buffer full
+            whole = out[:out.rfind(b'\r') + 1].decode(errors='replace')      # a line may come in pieces
+            if any(HEX.match(l) and len(l) % 2 == 1 for l in self._lines(whole)): break
         self.t.write(b'\r')                                           # any character stops the monitor
         rest = self._read_to_prompt(1.0)
-        self._raw_frames(out.decode(errors='replace') + '\r' + (rest or ''))
+        self._raw_frames(out.decode(errors='replace') + (rest or ''))
 
     def send_frame(self, can_id, data, pad=True):
         data = bytes(data)

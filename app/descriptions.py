@@ -6,7 +6,7 @@ PATCH = {
     # ignition cut, launch control, flat-foot shift
     'RPM Ignition Cut - Enable (custom patch)': 'Turns the ignition-cut rev limiter on (1) or off (0). Launch control and flat shift use the same cut.',
     'RPM Ignition Cut - Offset from RPM Fuel Cut (custom patch)': 'Where the spark cut starts, relative to the factory RPM Fuel Cut table (negative = below it). Change the rev limit itself in RPM Fuel Cut.',
-    'RPM Ignition Cut - Coil Dwell While Cutting (custom patch)': 'Legacy only: shared dwell while cutting on calibrations without COP coil addresses. With the shared coil hook (most manuals), hard cuts skip per-cylinder COP charges instead — this table is ignored.',
+    'RPM Ignition Cut - Coil Dwell While Cutting (custom patch)': 'Coil charge time (ms) while a spark is cut. Too short to fire the plug, long enough that the coil driver sees no fault. Leave it near 0.3 ms; a higher value lets sparks through.',
     'RPM Ignition Cut - Timing Retard While Cutting (custom patch)': 'Degrees of timing taken away while the cut is active (still on the ignition-cut retard path). More retard = more heat into the exhaust.',
     'RPM Ignition Cut - Launch Control RPM, clutch in and stopped (custom patch)': 'Revs held by the ignition cut with the clutch down and the car stopped (below the split speed). 0 = launch control off.',
     'RPM Ignition Cut - Flat Shift RPM, clutch in and moving at full pedal (custom patch)': 'Revs held with the clutch down while moving and the pedal above the flat-shift minimum, for flat-foot shifts. 0 = off.',
@@ -86,7 +86,7 @@ def auto(t):
     """a description built from the definition, for tables without one"""
     s = t.scaling
     rng = f', range {s.min:g} to {s.max:g}' if s.min is not None and s.max is not None else ''
-    return f'Factory value ({t.category or "no category"}): {s.units or "no units given"}{rng}. Double-click to add your own description.'
+    return f'{"Patch" if "(custom patch" in t.name else "Factory"} value ({t.category or "no category"}): {s.units or "no units given"}{rng}. Double-click to add your own description.'
 
 
 def for_table(t, notes):

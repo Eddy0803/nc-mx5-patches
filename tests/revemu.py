@@ -1,9 +1,9 @@
 """Emulate the rev-match routine (0xFE400): logic checks + closed-loop downshift simulation. usage: revemu.py rom.bin"""
 import sys, struct, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from sh2emu import f2b, b2f, CPU, load
+from sh2emu import f2b, b2f, CPU, Rom, load
 
-rom = bytearray(open(sys.argv[1], 'rb').read())
+with open(sys.argv[1], 'rb') as f: rom = Rom(f.read())
 AD = load('addrs')
 A = AD.for_rom(rom)
 ram = bytearray(0x10000)

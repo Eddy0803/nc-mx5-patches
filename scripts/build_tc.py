@@ -7,10 +7,9 @@ Wheel speeds: the ABS unit sends all four wheel speeds to the ECU on CAN 0x4B0 (
 the rear two; TC reads all four there. The front wheels aren't driven, so they give the road speed.
 
 The ignition cut (build_igncut.py) is needed for the timing hook: TC's SPARK (0xFEA00) sits in front of its spark-advance
-RETARD and pulls timing. Spark *drops* are per-cylinder: overflow of the cut accumulator queues a pending cut at
-FFFFAC4E; the COP coil-charge hook (build_rotidle, 0xFF400) skips the next firing's coil and walks the firing order.
-AC4B is set for the task in which a cut is queued (OBD live data). On calibrations without coil addresses there is no coil
-hook: the ignition cut cuts every spark while AC4B is set (shared dwell), as every calibration did up to 0.9.65.
+RETARD and pulls timing. Spark *drops* are counted per spark: TC writes the share to drop to FFFFAC4E (0..128 of 256); the
+COP coil-charge hook (build_rotidle, 0xFF400) adds it up at every firing and skips the one where it overflows. With the
+shared-dwell cut the ignition cut's dwell does the same. AC4B is on for that share of TC's own calls (OBD live data).
 
 Every call (task slot, ~5.5 ms; TC first runs what the slot ran before - rev-match or the pedal copy - via NEXT 0xFE3BC):
   stale:   the 8 wheel-speed bytes haven't changed for 100 calls (~0.55 s: CAN lost)        -> off
@@ -28,12 +27,12 @@ Every call (task slot, ~5.5 ms; TC first runs what the slot ran before - rev-mat
               (capped at 10); full from Throttle Start up
   2 throttle: Throttle Start .. Cut Start %   engine-side pedal *= 1 - Throttle% * share (capped at 50%), share ramping
               0 -> 1 between them; full from Cut Start up. After the factory pedal copy / rev-match
-  3 sparks:   Cut Start .. 100 %   share = (level - start) / (1 - start); q = share * 128 into an 8-bit counter, overflow =
-              drop this call's spark. q <= 128, so at most 1 call in 2 and never two in a row: never a full cut
+  3 sparks:   Cut Start .. 100 %   share = (level - start) / (1 - start); q = share * 128, added up in a byte at every
+              spark, overflow = drop it. q <= 128, so at most 1 spark in 2 and never two in a row: never a full cut
   (Throttle Start is kept at or below Cut Start; defaults 30 % / 65 %)
   off: level, counters, cut flag = 0 (no timing pulled, throttle untouched)
 
-  Prototype (LFJ1EE only, off by default): Throttle via ECU torque limit (TQEN 0xFD0F0 = 1). Instead of scaling the
+  Prototype (off by default): Throttle via ECU torque limit (TQEN 0xFD0F0 = 1). Instead of scaling the
   engine-side pedal, stage 2 asks the factory torque arbitration for less torque, the way the DSC module does over CAN,
   and the factory throttle control closes the throttle. When the stage starts, actual torque (FFFF7018) is latched as
   the base; while it lasts the factory reads its torque limit (FFFF7024) as min(its own value, base * factor) through
@@ -43,9 +42,9 @@ Every call (task slot, ~5.5 ms; TC first runs what the slot ran before - rev-mat
 Rev-match chains underneath it (build_revmatch.install handles both install orders).
 RAM (zero and unused by stock and romdrop code; port.py checks every calibration): FFFFAC40 u32 wheel-bytes signature,
 AC44 u16 unchanged-calls counter, AC46 u8 intervention calls, AC47 u8 rest, AC48 u8 spark-cut counter, AC49 u8 level,
-AC4A u8 lockout, AC4B u8 cut-queued this task (OBD), AC4C u8 level (read by SPARK), AC4D u8 torque-limit
-armed (prototype), AC4E u8 pending COP cylinder cuts (consumed by the rotational-idle coil hook), AC70 f32 latched
-base torque, AC74 f32 throttle factor (prototype, LFJ1EE: unused there by stock and romdrop code).
+AC4A u8 lockout, AC4B u8 dropping sparks (OBD), AC4C u8 level (read by SPARK), AC4D u8 torque-limit
+armed (prototype), AC4E u8 share of the sparks to drop, AC4F u8 where the cut adds it up, AC70 f32 latched
+base torque, AC74 f32 throttle factor (prototype).
 Code 0xFE800-0xFE9FF and 0xFEA00-0xFEBFF, tables 0xFE380-0xFE3BF (FE39E = layout version 5).
 v2 (0.9.31-0.9.41) cut every spark while slipping: installing v3 over it keeps Enable, the slip, condition and lockout
 settings; its Hold (FE39C) is erased and the new settings start at their defaults.
@@ -98,11 +97,8 @@ V1_DEFAULTS = {'PMIN': 40.0, 'RPMMIN': 2000.0}     # a v1 value different from t
 RAM_STATE = LY.RAM_TC[0]
 RAM_ITERM, RAM_EPREV = RAM_STATE + 0x10, RAM_STATE + 0x14   # PID state: integral term (0..1), previous error (both f32)
 RAM = LY.RAM_TC
-# prototype: stage 2 through the factory torque limit (LFJ1EE only; see the docstring)
+# prototype: stage 2 through the factory torque limit (see the docstring)
 (TQ_TBL, TQ_END), TQ_CODE = LY.TC_TORQUE, 0xFD100   # TQEN (f32, 0 / 1), then the code
-TQ_SITES = {'LFJ1EE': (0x3CF38, 0x97370)}             # literals holding the factory float-read helper, used by the torque code
-TQ_HELPER = 0x1B984                                   # rts ; fmov.s @r4,fr0
-TQ_LIMIT, TQ_ACTUAL = 0xFFFF7024, 0xFFFF7018           # factory torque limit (65537 = none) and actual torque, same units
 RAM_TQARM, RAM_TQBASE, RAM_TQFAC = RAM_STATE + 0xD, LY.RAM_TC_TORQUE[0], LY.RAM_TC_TORQUE[0] + 4
 TQ_DEFAULT, TQ_LIMITS = 0.0, (0.0, 1.0)
 
@@ -160,14 +156,14 @@ def assemble_spark(A=None):
     # ---- exits of SCALE (placed before it so its short branches reach them)
     a.L('SEND'); W(0x4F26); W(0x000B); W(0x0009)      # lds.l @r15+,pr ; rts (returns from TC's task call)
     a.L('SIDLE'); W(0xE000); W(0x8026); W(0x8028); W(0x802B); W(0x802D)   # level 0: no cut, counters 0, limit disarmed
-    a.lit('movl', 1, 'P_TCPEND'); W(0x2100)           # mov.b r0,@r1  pending = 0
+    a.lit('movl', 1, 'P_TCPEND'); W(0x2100)           # mov.b r0,@r1  share = 0
     a.br('bra', 'SEND'); W(0x0009)
     a.L('SREST'); a.lit('movl', 1, 'P_REST'); W(0x6010)
     a.br('bra', 'SOFFNR'); W(0x8027)                  # (slot) rest = Rest calls
     a.L('SOFF'); W(0x8427); W(0x600C); W(0x2008); a.br('bt', 'SOFFNR')
     W(0x70FF); W(0x8027)                              # rest--
     a.L('SOFFNR'); W(0xE000); W(0x8026); W(0x8028); W(0x8029); W(0x802B); W(0x802C); W(0x802D)  # counters / level / flag / armed 0
-    a.lit('movl', 1, 'P_TCPEND'); W(0x2100)           # mov.b r0,@r1  pending = 0
+    a.lit('movl', 1, 'P_TCPEND'); W(0x2100)           # mov.b r0,@r1  share = 0
     W(0xF58D); a.lit('movl', 1, 'P_ITERM'); W(0xF15A); a.lit('movl', 1, 'P_EPREV'); W(0xF15A)  # PID state 0: no windup carry
     a.br('bra', 'SEND'); W(0x0009)
     # ---- SCALE (bra from TC's main code; r2 = &state, fr6 = slip*100, fr0 = allowed*100, PR on the stack)
@@ -201,8 +197,8 @@ def assemble_spark(A=None):
     W(0x8426); W(0x600C); W(0x7001)
     a.lit('movl', 1, 'P_MAXACT'); W(0x6110); W(0x611C); W(0x3016); a.br('bt', 'SREST')
     W(0x8026)
-    # cuts: above Cut Start, a share q of 0..128 per call into an 8-bit accumulator; overflow = cut this call.
-    # q <= 128, so never two cuts in a row (at most 1 in 2: never a full cut)
+    # cuts: above Cut Start, a share q of 0..128 out of 256. The cut adds it up once per spark (the coil hook, or the ignition
+    # cut's dwell) and drops the spark when that overflows: q <= 128, so never two in a row (at most 1 in 2: never a full cut)
     W(0x8429); W(0x600C); W(0x405A); W(0xF22D)        # fr2 = level
     a.lit('mova', 0, 'C_INV255'); W(0xF308); W(0xF232)                # fr2 = level 0..1
     a.lit('movl', 1, 'P_CUTST'); W(0xF118)
@@ -211,17 +207,13 @@ def assemble_spark(A=None):
     W(0xF39D); W(0xF311); W(0xF48D); W(0xF345)       # fr3 = 1 - start ; > 0 ?
     a.br('bf', 'NOCUT'); W(0xF233)                    # fr2 = share 0..1
     a.lit('mova', 0, 'C_128'); W(0xF308); W(0xF232); W(0xF23D); W(0x015A)   # r1 = q 0..128
+    W(0x6013); W(0x802E)                              # AC4E = q: the share of the sparks to drop (counted per spark, by the cut)
     W(0x8428); W(0x600C); W(0x301C)                   # r0 = acc + q
     W(0x630C); W(0x3300); W(0x6033); W(0x8028)        # acc = low byte ; T = no overflow
     W(0x0029); W(0xCA01); W(0x6303)                   # r3 = 1 if overflow else 0
-    W(0x6033); W(0x802B)                              # AC4B = queued (OBD); COP hook uses pending
-    W(0x2008); a.br('bf', 'PEND')                     # overflow (r0 != 0) -> queue a COP cut
+    W(0x6033); W(0x802B)                              # AC4B: on for that share of the calls (OBD live data)
     a.br('bra', 'THROT'); W(0x0009)
-    a.L('PEND')
-    a.lit('movl', 1, 'P_TCPEND'); W(0x6010); W(0x7001)
-    W(0xE002); W(0x3012); a.br('bf', 'P1'); W(0x0009); W(0xE002)   # pending = min(pending+1, 2)
-    a.L('P1'); W(0x2100); a.br('bra', 'THROT'); W(0x0009)  # mov.b r0,@r1 store pending
-    a.L('NOCUT'); W(0xE000); W(0x8028); W(0x802B)     # acc = 0 ; AC4B = 0
+    a.L('NOCUT'); W(0xE000); W(0x8028); W(0x802B); W(0x802E)     # acc = 0 ; AC4B = 0 ; share = 0
     a.labels['THROT'] = THR_CODE; a.br('bra', 'THROT'); W(0x0009)     # then the throttle stage (it ends TC's task call)
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([('P_IGRET', P(IG.assemble(A)[2])), ('P_LVL', P(RAM_STATE + 12)), ('C_INV255', F(1 / 255)), ('P_TRET', P(TBL['TRET'])),
@@ -235,15 +227,22 @@ def assemble_spark(A=None):
     return code, dict(a.labels)
 
 
+def tq_info(A):
+    """for the prototype, or None: actual torque and torque limit (65537 = none), same units; the factory's float-read helper
+    (rts ; fmov.s @r4,fr0); the literals holding it that the torque code and the throttle module read the limit through"""
+    return AD.extra(A, 'torque')
+
+
 def tq_sites(A):
     """the factory literal sites the prototype hooks, for this calibration (empty: not supported)"""
-    return TQ_SITES.get(A['cal'], ())
+    return tuple((tq_info(A) or {}).get('sites', ()))
 
 
 def tq_supported(rom, A):
-    """the prototype can be used: a known calibration, and both sites hold the factory helper (or are already hooked)"""
-    sites = tq_sites(A)
-    return bool(sites) and all(struct.unpack_from('>I', rom, s)[0] in (TQ_HELPER, TQ_CODE + TQ_WRAP_OFS) for s in sites)
+    """the prototype can be used: a known calibration, and both sites hold the factory helper with the flash free (or are
+    already hooked)"""
+    held = {struct.unpack_from('>I', rom, s)[0] for s in tq_sites(A)}
+    return held == {TQ_CODE + TQ_WRAP_OFS} or bool(held) and held == {tq_info(A)['helper']} and all(b == 0xFF for b in rom[TQ_TBL:TQ_END])
 
 
 def assemble_throttle(A, tq=False):
@@ -289,7 +288,7 @@ def _assemble_tq(A):
     TQCLR  disarm, end TC's task call
     TQWRAP replaces the factory float-read helper: fr0 = @r4; if r4 is the torque limit and the stage is armed,
            fr0 = min(fr0, base * factor) (NaN never lowers it). Changes only fr0, like the helper it replaces."""
-    a = Asm(TQ_CODE); W = a.w
+    a = Asm(TQ_CODE); W = a.w; x = tq_info(A)
     a.L('TQSET')
     a.lit('movl', 1, 'P_TQEN'); W(0xF018); W(0xF18D); W(0xF015); a.br('bf', 'PEDAL')   # TQEN > 0 (erased = NaN -> pedal)
     W(0x842D); W(0x8801); a.br('bt', 'ARMED')                                         # armed already?
@@ -310,8 +309,8 @@ def _assemble_tq(A):
     a.L('WP'); W(0xF2F9); W(0xF1F9)                                                   # pop fr2, fr1
     a.L('WX'); W(0x60F6); W(0x8801); W(0x61F6); W(0x000B); W(0x60F6)                  # pop T, r1 ; rts ; (slot) pop r0
     P = lambda v: struct.pack('>I', v)
-    a.pool([('P_TQEN', P(TQ_TBL)), ('P_ACT', P(TQ_ACTUAL)), ('P_BASE', P(RAM_TQBASE)), ('P_FAC', P(RAM_TQFAC)),
-            ('P_POUT', P(A['pedal_out'])), ('P_LIM', P(TQ_LIMIT)), ('P_ARM', P(RAM_TQARM))])
+    a.pool([('P_TQEN', P(TQ_TBL)), ('P_ACT', P(x['actual'])), ('P_BASE', P(RAM_TQBASE)), ('P_FAC', P(RAM_TQFAC)),
+            ('P_POUT', P(A['pedal_out'])), ('P_LIM', P(x['limit'])), ('P_ARM', P(RAM_TQARM))])
     code = a.assemble()
     assert TQ_CODE + len(code) <= TQ_END, hex(TQ_CODE + len(code))
     return code, a.labels
@@ -436,7 +435,7 @@ def install(rom, table_values=None, keep_tables=True, A=None):
         'traction control needs the ignition cut installed (timing pull chains through it)'
     if IG.coil_available(A):
         notes_coil = RI.ensure_coil_hook(rom, A)
-    else:                                              # no coil addresses: the ignition cut cuts every spark while AC4B is set
+    else:                                              # no coil addresses: the ignition cut drops TC's share of the sparks
         notes_coil = ['no coil addresses: TC spark cuts shorten the shared dwell (as up to 0.9.65)']
     hooks, pc = A['task_literals'], A['pedal_copy']
     # rotational idle's air task may already own the slot (TC chains in front of it)
@@ -514,11 +513,8 @@ def install(rom, table_values=None, keep_tables=True, A=None):
         under_name = ('rev-match' if nxt == REVMATCH else
                       'rotational idle' if nxt == ri_entry else 'the pedal copy')
         notes = [f'traction control installed (runs before {under_name})']
-    tq = tq_supported(rom, A)                          # prototype: factory torque limit (LFJ1EE, sites as expected)
+    tq = tq_supported(rom, A)                          # prototype: factory torque limit (sites as expected)
     if tq:
-        tq_here = struct.unpack_from('>I', rom, tq_sites(A)[0])[0] == TQ_CODE + TQ_WRAP_OFS
-        assert tq_here or all(b == 0xFF for b in rom[TQ_TBL:TQ_END]), \
-            f'flash 0x{TQ_TBL:05X}-0x{TQ_END - 1:05X} is not empty - another patch is using it'
         cur_tq = struct.unpack_from('>f', rom, TQ_TBL)[0]
         tqen = cur_tq if (had and keep_tables and cur_tq == cur_tq and TQ_LIMITS[0] <= cur_tq <= TQ_LIMITS[1]) else TQ_DEFAULT
         tqen = float((table_values or {}).get('TQEN', tqen)); tqen = max(TQ_LIMITS[0], min(TQ_LIMITS[1], tqen))
@@ -544,7 +540,7 @@ def install(rom, table_values=None, keep_tables=True, A=None):
         for lit in hooks2:
             rom[lit:lit + 4] = struct.pack('>I', ENTRY2)
     notes += notes_coil
-    if IG.coil_available(A): notes.append('spark cuts rotate across COP cylinders (pending FFFFAC4E)')
+    if IG.coil_available(A): notes.append('spark cuts are counted per firing (share at FFFFAC4E)')
     return notes
 
 
@@ -562,12 +558,14 @@ def remove(rom, A=None):
     sp_lit = AD.spark_info(A)['term_lit']
     if struct.unpack_from('>I', rom, sp_lit)[0] == SPK:                    # timing hook back to the ignition cut
         rom[sp_lit:sp_lit + 4] = struct.pack('>I', IG.assemble(A)[2])
+    for i in range(0xE0000, len(rom), 4):                                  # an add-on in front of it keeps the address it goes on to
+        if struct.unpack_from('>I', rom, i)[0] == SPK: rom[i:i + 4] = struct.pack('>I', IG.assemble(A)[2])
     rom[SPK:SPK_END] = b'\xFF' * (SPK_END - SPK)
     rom[TBL_START:TBL_END] = b'\xFF' * (TBL_END - TBL_START)
     rom[CODE:CODE_END] = b'\xFF' * (CODE_END - CODE)
     for site in tq_sites(A):                                              # prototype hooks back to the factory helper
         if struct.unpack_from('>I', rom, site)[0] == TQ_CODE + TQ_WRAP_OFS:
-            rom[site:site + 4] = struct.pack('>I', TQ_HELPER)
+            rom[site:site + 4] = struct.pack('>I', tq_info(A)['helper'])
             rom[TQ_TBL:TQ_END] = b'\xFF' * (TQ_END - TQ_TBL)
     return True
 

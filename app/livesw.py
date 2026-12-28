@@ -99,13 +99,8 @@ def _where(A):
 
 
 where = AD.by_extra('switches', _where)         # this calibration's flash (scripts/addrs.py)
-ROMDROP_CODE, ROMDROP_AREA = (0xFC000, 0xFC844), 0xF3000
-
-
-def romdrop_in(rom):
-    """romdrop's own code is in the file (every calibration's romdrop patch has code there; no stock ROM has anything)"""
-    a, e = ROMDROP_CODE
-    return bytes(rom[a:e]) != b'\xFF' * (e - a)
+ROMDROP_AREA = 0xF3000
+romdrop_in = _core.PL.romdrop_in
 
 
 def placed(rom, A):
@@ -1024,6 +1019,9 @@ def g_ok(rpm, limit):
     return limit == limit and rpm < limit
 
 
+def _limit(rom, A): return _f(rom, A['fuel_cut_rpm']) + _f(rom, IG.TBL['OFS'])
+
+
 def file_id(rom, A):
     """one byte that changes with the file (everything outside our own area and the checksum table): KAM made for
     another file is not used"""
@@ -1033,26 +1031,60 @@ def file_id(rom, A):
     return (zlib.crc32(b) & 0xFF) or 1
 
 
+def launch_rpm(la, limit):
+    """the launch RPM the ECU starts with: the table's, or the highest one on the slider the rev limit allows"""
+    if LC_RPMS[0] <= la < limit: return int(la)
+    return max([g for g in LC_RPMS if g < limit] or LC_RPMS[:1]) if not la < LC_RPMS[0] or la <= 0 else LC_RPMS[0]
+
+
+def launch_note(la, limit):
+    if 0 < la < LC_RPMS[0]: return [f'live switches: launch control starts off, its RPM must be {LC_RPMS[0]} or more ({la:g} in the file)']
+    if la >= limit: return [f'live switches: launch RPM {la:g} is not under the rev limit ({limit:g}): {launch_rpm(la, limit)} is used']
+    return []
+
+
 def defaults(rom, A):
     """the KAM block made from the flashed settings (what a cleared KAM falls back to)"""
     def snap(v, grid, dflt):
         if v != v or v <= 0: return dflt
         return min(grid, key=lambda g: abs(g - v))
-    limit = _f(rom, A['fuel_cut_rpm']) + _f(rom, IG.TBL['OFS'])
+    limit = _limit(rom, A)
     flags = 0
     if _f(rom, RV.TBL['TDEF']) > 0: flags |= 1
-    if _f(rom, TBL_FS) > 0 and smart_ffs_in(rom): flags |= 4
+    if _f(rom, TBL_FS) > 0: flags |= 4
     if _f(rom, TBL_LA) > 0: flags |= 8
     if overrun_in(rom) and _f(rom, OV.TBL['EN']) > 0: flags |= 16
-    la = _f(rom, TBL_LA)
-    ok = [g for g in LC_RPMS if g < limit and (la != la or la <= 0 or g <= la)]
-    lc = max(ok) if ok else LC_RPMS[0]
-    if not ok or not g_ok(lc, limit): flags &= ~8
+    lc = launch_rpm(_f(rom, TBL_LA), limit)
+    if not g_ok(lc, limit) or _f(rom, TBL_LA) < LC_RPMS[0]: flags &= ~8
     dec = _f(rom, TBL_DEC); dec = RV.DEFAULTS['MINDEC'] if dec != dec else max(0.0, min(40.0, dec))
     b = bytearray(struct.pack('>HBBHHBB', KAM_SIG, VERSION, flags, lc, round(dec * DECEL_X), DECEL_MARK, file_id(rom, A)))
     d, t = _f(rom, OV.TBL['DUR']), _f(rom, OV.TBL['STR'])
     dur = round(snap(d, OV_DURS, 2.0) * 10); stp = snap(t, OV_STRS, 0) if t == t and t > 0 else 0
-    return bytes(b) + struct.pack('>H', (~(sum(b) + dur + stp)) & 0xFFFF) + bytes([dur, stp])
+    return _seal(b, bytes([dur, stp]))
+
+
+def _seal(b, tail): return bytes(b) + struct.pack('>H', (~(sum(b) + sum(tail))) & 0xFFFF) + tail
+
+
+def _inst(rom):
+    """which switches the file has (the INST byte)"""
+    return (1 if _f(rom, RV.TBL['EN']) > 0 else 0) | (2 if rotidle_in(rom) else 0) | \
+           (4 if smart_ffs_in(rom) and _f(rom, TBL_FS) > 0 else 0) | (8 if _f(rom, IG.TBL['EN']) > 0 else 0) | \
+           (16 if overrun_in(rom) else 0)
+
+
+def after_edit(rom, A):
+    """tables changed by hand: the start-up settings follow. Changed ones get a new file id, so the ECU takes them over
+    what it has in keep-alive RAM; unchanged ones keep it, and with it what was switched live"""
+    if not supported(A): return
+    A = placed(rom, A); N = where(A); at = N.DEF_KAM
+    code = assemble(A)[0]
+    if rom[N.CODE:N.CODE + len(code)] != code: return           # (other add-ons sit in front of our PIDs: installed() can't tell)
+    old, new = bytes(rom[at:at + 14]), defaults(rom, A)
+    rom[N.INST] = _inst(rom)
+    if old[:9] + old[12:] == new[:9] + new[12:]: return
+    if new[9] == old[9]: new = _seal(new[:9] + bytes([new[9] % 255 + 1]), new[12:])
+    rom[at:at + 14] = new
 
 
 def install(rom, A, vals=None):
@@ -1075,9 +1107,7 @@ def install(rom, A, vals=None):
             elif v in tcs and (a0, a1) == LY.ROTIDLE_AIR: redir.append((at, v, tcs[v]))
     redir += [(at, TBL_DEC, m[TBL_DEC]) for a0, a1 in DEC_AREAS for at in range(a0, a1, 4) if struct.unpack_from('>I', rom, at)[0] == TBL_DEC]
     assert len(redir) <= REDIR_MAX, 'too many literals to redirect'
-    inst = (1 if _f(rom, RV.TBL['EN']) > 0 else 0) | (2 if rotidle_in(rom) else 0) | \
-           (4 if smart_ffs_in(rom) and _f(rom, TBL_FS) > 0 else 0) | (8 if _f(rom, IG.TBL['EN']) > 0 else 0) | \
-           (16 if overrun_in(rom) else 0)
+    inst = _inst(rom)
     rom[N.PREV_SUP:N.PREV_SUP + 8] = rom[OB.ORIG_SUP:OB.ORIG_SUP + 8]
     rom[N.PREV_TASK:N.PREV_TASK + 4] = struct.pack('>I', LY.REVMATCH_CODE)
     rom[N.DEF_KAM:N.DEF_KAM + 14] = defaults(rom, A)
@@ -1090,107 +1120,19 @@ def install(rom, A, vals=None):
     rom[N.CODE:N.CODE + len(code)] = code
     rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = struct.pack('>2I', L['SUP3'], L['DATA3'])
     on = [n for i, n in enumerate(NAMES) if inst >> i & 1] + (['overrun'] if inst & 16 else [])
-    return [f'live switches: {", ".join(on)} switchable from the apps; {len(redir)} literals redirected']
-
-
-_CPU = []
+    return [f'live switches: {", ".join(on)} switchable from the apps; {len(redir)} literals redirected'] + launch_note(_f(rom, TBL_LA), _limit(rom, A))
 
 
 def _cpu():
-    """the SH-2E emulator with the instructions the live switches code uses (one class, made once)"""
-    if _CPU: return _CPU[0]
-    E = _load('tests/sh2emu.py', 'sh2emu')
-    CPU, f2b, b2f = E.CPU, E.f2b, E.b2f
-
-    class X(CPU):
-        FPUL = 0
-        def decode(self, op):
-            n, m, d, x = (op >> 8) & 15, (op >> 4) & 15, op & 0xFF, op & 15
-            if op & 0xF0FF == 0x4022:
-                def h(c, pc, slot): c.setr(n, c.r[n] - 4); c.wmem(c.r[n], struct.pack('>I', c.PR)); return pc + 2
-            elif op & 0xF0FF == 0x4026:
-                def h(c, pc, slot): c.PR = struct.unpack('>I', c.mem(c.r[n], 4))[0]; c.setr(n, c.r[n] + 4); return pc + 2
-            elif op & 0xF0FF == 0x400B:
-                def h(c, pc, slot): t = c.r[n]; c.PR = pc + 4; c.step(pc + 2, True); return t
-            elif op >> 12 == 0xB:
-                dd = op & 0xFFF; dd = (dd - 4096 if dd & 0x800 else dd) * 2 + 4
-                def h(c, pc, slot): c.PR = pc + 4; c.step(pc + 2, True); return pc + dd
-            elif op >> 8 == 0xC8:
-                def h(c, pc, slot): c.T = int((c.r[0] & d) == 0); return pc + 2
-            elif op >> 8 == 0xC9:
-                def h(c, pc, slot): c.setr(0, c.r[0] & d); return pc + 2
-            elif op >> 8 == 0xCB:
-                def h(c, pc, slot): c.setr(0, c.r[0] | d); return pc + 2
-            elif op & 0xF00F == 0xF004:
-                def h(c, pc, slot): c.T = int(c.fr[n] == c.fr[m]); return pc + 2
-            elif op & 0xF00F == 0xF006:
-                def h(c, pc, slot): c.setf(n, b2f(c.mem(c.r[0] + c.r[m], 4))); return pc + 2
-            elif op & 0xF00F == 0xF007:
-                def h(c, pc, slot): c.wmem(c.r[0] + c.r[n], f2b(c.fr[m])); return pc + 2
-            elif op in (0x0018, 0x0008):
-                t = int(op == 0x0018)
-                def h(c, pc, slot): c.T = t; return pc + 2
-            elif op & 0xF0FF == 0x0029:
-                def h(c, pc, slot): c.setr(n, c.T); return pc + 2
-            elif op & 0xF0FF == 0x4000:
-                def h(c, pc, slot): c.setr(n, c.r[n] << 1); return pc + 2
-            elif op & 0xF0FF == 0x4001:
-                def h(c, pc, slot): c.T = c.r[n] & 1; c.setr(n, c.r[n] >> 1); return pc + 2
-            elif op & 0xF0FF == 0x4009:                                                      # shlr2
-                def h(c, pc, slot): c.setr(n, c.r[n] >> 2); return pc + 2
-            elif op & 0xF00F == 0xF003:                                                      # fdiv FRm,FRn
-                def h(c, pc, slot): c.setf(n, c.fr[n] / c.fr[m] if c.fr[m] else float("inf")); return pc + 2
-            elif op & 0xF0FF == 0x4008:
-                def h(c, pc, slot): c.setr(n, c.r[n] << 2); return pc + 2
-            elif op & 0xF0FF == 0x4018:
-                def h(c, pc, slot): c.setr(n, c.r[n] << 8); return pc + 2
-            elif op & 0xF0FF == 0x4010:
-                def h(c, pc, slot): c.setr(n, c.r[n] - 1); c.T = int(c.r[n] == 0); return pc + 2
-            elif op & 0xF00F == 0x6007:
-                def h(c, pc, slot): c.setr(n, ~c.r[m]); return pc + 2
-            elif op & 0xF00F == 0x3008:
-                def h(c, pc, slot): c.setr(n, c.r[n] - c.r[m]); return pc + 2
-            elif op & 0xF00F == 0x2009:
-                def h(c, pc, slot): c.setr(n, c.r[n] & c.r[m]); return pc + 2
-            elif op & 0xF00F == 0x200B:
-                def h(c, pc, slot): c.setr(n, c.r[n] | c.r[m]); return pc + 2
-            elif op & 0xF00F == 0x2006:
-                def h(c, pc, slot): v = c.r[m]; c.setr(n, c.r[n] - 4); c.wmem(c.r[n], struct.pack('>I', v)); return pc + 2
-            elif op & 0xF00F == 0x6006:
-                def h(c, pc, slot):
-                    v = struct.unpack('>I', c.mem(c.r[m], 4))[0]
-                    if n != m: c.setr(m, c.r[m] + 4)
-                    c.setr(n, v); return pc + 2
-            elif op & 0xF0FF == 0x0002:
-                def h(c, pc, slot): c.setr(n, getattr(c, 'SR', 0)); return pc + 2
-            elif op & 0xF0FF == 0x400E:
-                def h(c, pc, slot): c.SR = c.r[n] & 0x3F3; return pc + 2
-            elif op & 0xF00F == 0x2002:
-                def h(c, pc, slot): c.wmem(c.r[n], struct.pack('>I', c.r[m])); return pc + 2
-            elif op >> 12 == 0x1:
-                def h(c, pc, slot): c.wmem(c.r[n] + x * 4, struct.pack('>I', c.r[m])); return pc + 2
-            elif op >> 12 == 0x5:
-                def h(c, pc, slot): c.setr(n, struct.unpack('>I', c.mem(c.r[m] + x * 4, 4))[0]); return pc + 2
-            elif op & 0xF00F == 0x6004:
-                def h(c, pc, slot):
-                    c.setr(n, c.sx8(c.mem(c.r[m], 1)[0]))
-                    if n != m: c.setr(m, c.r[m] + 1)
-                    return pc + 2
-            elif op & 0xF0FF == 0x405A:
-                def h(c, pc, slot): c.FPUL = c.r[n]; return pc + 2
-            elif op & 0xF0FF == 0xF02D:
-                def h(c, pc, slot): c.setf(n, float(c.s32(c.FPUL))); return pc + 2
-            else:
-                return super().decode(op)
-            return h
-    _CPU.append(X); return X
+    """the SH-2E emulator every add-on's self-test uses"""
+    return _load('tests/sh2emu.py', 'sh2emu').CPU
 
 
 def selftest(rom, A):
     E = _load('tests/sh2emu.py', 'sh2emu'); f2b, b2f = E.f2b, E.b2f
     A = placed(rom, A); X, N = _cpu(), where(A)
 
-    rom = bytearray(rom); ram = bytearray(0x10000)
+    rom = X.Rom(rom); ram = bytearray(0x10000)
     S = lambda a, d: ram.__setitem__(slice(a - 0xFFFF0000, a - 0xFFFF0000 + len(d)), d)
     R = lambda a, n: bytes(ram[a - 0xFFFF0000:a - 0xFFFF0000 + n])
     fails = []
@@ -1376,6 +1318,26 @@ def selftest(rom, A):
     de = [at for a0, a1 in DEC_AREAS for at in range(a0, a1, 4) if struct.unpack_from('>I', rom, at)[0] == TBL_DEC]
     n = sum(struct.unpack_from('>I', rom, at)[0] == K + 0x1C for a0, a1 in DEC_AREAS for at in range(a0, a1, 4))
     check('MinDecel is read from the copy, nowhere from the file', not de and n >= 1, f'{[hex(x) for x in de]} {n}')
+    # ---- tables changed by hand in the table editor (core.after_edit)
+    def car(r, kept=None):
+        e = EmuEcu(r, A)
+        if kept is not None: e.ram[:] = bytearray(0x10000); e.ram[K - 0xFFFF0000:K - 0xFFFF0000 + KL] = kept; e.task()
+        return e
+    copies = lambda e: tuple(round(b2f(bytes(e.ram[K + o - 0xFFFF0000:K + o - 0xFFFF0000 + 4])), 3) for o in (0x14, 0x18, 0x1C))   # launch, flat shift, MinDecel
+    def edited(**kw):
+        r = bytearray(rom)
+        for a, v in kw.items(): r[int(a[1:], 16):int(a[1:], 16) + 4] = f2b(v)
+        after_edit(r, A); return r
+    def one_same(r):
+        q = bytearray(r); q[0xF0000] ^= 1; w = bytes(q); after_edit(q, A); return q == w
+    LA_, FS_, DEC_ = (f'a{a:X}' for a in (TBL_LA, TBL_FS, TBL_DEC))
+    r = edited(**{LA_: 4300.0, FS_: 5300.0, DEC_: 3.0}); b0 = car(edited(**{LA_: 4000.0, DEC_: 12.0}))
+    kept = bytes(b0.ram[K - 0xFFFF0000:K - 0xFFFF0000 + KL])
+    check('launch RPM, flat shift RPM and MinDecel changed in the tables: the car takes them', copies(car(r)) == (4300.0, 5300.0, 3.0), str(copies(car(r))))
+    check('  also over the memory of the file before', copies(car(r, kept)) == (4300.0, 5300.0, 3.0), str(copies(car(r, kept))))
+    check('  launch RPM 0: off', copies(car(edited(**{LA_: 0.0})))[0] == 0.0)
+    check('  nothing changed: the ECU keeps what was switched live', one_same(edited(**{LA_: 4000.0})))
+    r = edited(**{FS_: 6000.0, 'aFD40C': 0.0}); check('flat shift RPM without the smart one: used as it is', copies(car(r))[1] == 6000.0, str(copies(car(r))))
     return ('ALL PASS' if not fails else 'SOME FAILED'), fails
 
 
@@ -1426,6 +1388,7 @@ def attach_core():
         return res
 
     core.patch, core.state, core.emulate = patch, state, emulate
+    core.AFTER_EDIT.append(after_edit)
     return st
 
 
@@ -1434,8 +1397,7 @@ class EmuEcu:
     """answers mode $01 requests by running the installed live-switches code (and one task call per request) in the
     emulator. request(payload) -> reply bytes, like the J2534 / OBDX links. For tests only."""
     def __init__(self, rom, A):
-        A = placed(rom, A); self.rom, self.A = bytearray(rom), A
-        self.X = _cpu(); self.ram = bytearray(0x10000)
+        A = placed(rom, A); self.X = _cpu(); self.rom, self.A, self.ram = self.X.Rom(rom), A, bytearray(0x10000)
         N, self.L = where(A), assemble(A)[1]
         self.psup, self.pdata = struct.unpack_from('>2I', self.rom, N.PREV_SUP)
         self.prev_task = struct.unpack_from('>I', self.rom, N.PREV_TASK)[0]
@@ -1489,7 +1451,7 @@ class _Slider:
         if abs(self.var.get() - v) > 1e-9: self.var.set(v)
         self.val.config(text=self.fmt.format(v) + ' ' + self.unit)
 
-    def set(self, v): self.var.set(v); self._snap()
+    def set(self, v): self.var.set(v); self._snap(); self.say(self.fmt.format(v) + ' ' + self.unit)     # (a file's value between two steps)
     def say(self, text): self.val.config(text=text)               # until it is moved
     def get(self): return self.var.get()
     def bind(self, *a): self.scale.bind(*a)
@@ -1719,10 +1681,9 @@ def attach(app):
     if not hasattr(app, 'make_section'): return
     # ---- Patch tab: install / keep it in the file
     app.lsw_on = tk.BooleanVar(value=False)
-    fr = app.make_section('livesw', 'Live switches from the apps - needs OBD live data, rev-match, the ignition '
-                          'cut and smart flat shift', app.lsw_on).content
-    ttk.Label(fr, text='Switch autoblip (and how hard you must brake for it), smart flat-foot shift, launch '
-                       'control (with its RPM) and overrun crackle (with its time and strength) from the Live switches tab while the car runs. The '
+    fr = app.make_section('livesw', 'Live switches from the apps - needs OBD live data, rev-match and the ignition cut', app.lsw_on).content
+    ttk.Label(fr, text='Switch autoblip (and how hard you must brake for it), smart flat-foot shift and '
+                       'launch control (with its RPM, 2000 or more) from the Live switches tab while the car runs. The '
                        'ECU remembers them in keep-alive RAM; a battery disconnect or a flash goes back to this file\'s '
                        'settings.', style='Hint.TLabel', wraplength=760).grid(
         row=0, column=0, sticky='w', padx=4, pady=(2, 4))
@@ -1750,3 +1711,6 @@ def attach(app):
         app.btn_save.config(command=app.save_patched)
     except Exception:
         pass
+
+
+_core.PL.wrap(globals())

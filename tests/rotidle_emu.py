@@ -228,28 +228,15 @@ inputs(tcs_off=False)
 run_task()
 check('DSC on again: disengages', R(RI.RAM_STATE + 2, 1)[0] != RI.ENGAGED)
 
-# TC pending path (no rotidle engage needed)
-reset_state()
-inputs(tcs_off=False)
-S(RI.RAM_TC_PEND, bytes([2]))
-cut_cyls = []
-for i in range(4):
-    cut, last, _ = fire(FO[i % 4])
-    if cut:
-        cut_cyls.append(last)
-check('TC pending consumes 2 rotating cuts', len(cut_cyls) == 2 and R(RI.RAM_TC_PEND, 1)[0] == 0, str(cut_cyls))
-check('TC pending cut different cylinders', len(set(cut_cyls)) == 2, str(cut_cyls))
+# TC's share of the sparks (no rotidle engage needed)
+def tc_share(q, n=2560):
+    reset_state(); inputs(tcs_off=False); S(RI.RAM_TC_PEND, bytes([q, 0]))
+    return [fire(FO[i % 4])[0] for i in range(n)]
+for q in (0, 1, 18, 64, 128):
+    f = tc_share(q)
+    check(f'TC share {q} of 256: that many sparks dropped, evenly, never two in a row', sum(f) == 10 * q and not any(x and y for x, y in zip(f, f[1:])),
+          f'{sum(f)} of {len(f)}')
 check('TC skip does not set rotidle cutting flag', ri_cutting() == 0)
-
-# same-cylinder deferral: pending stays until a different cyl fires
-reset_state()
-inputs(tcs_off=False)
-S(RI.RAM_TC_PEND, bytes([1]))
-S(RI.RAM_STATE + 8, bytes([1]))   # last cut was cyl 0 (encoded +1)
-cut_same, _, _ = fire(0)
-check('TC defers same cylinder as last cut', not cut_same and R(RI.RAM_TC_PEND, 1)[0] == 1)
-cut_next, last_next, _ = fire(2)
-check('TC consumes on next different cylinder', cut_next and last_next == 2 and R(RI.RAM_TC_PEND, 1)[0] == 0)
 
 # igncut hard cut via Enable + hysteresis latch (shared coil hook)
 reset_state()
@@ -266,15 +253,7 @@ S(RI.RAM_IG_LATCH, bytes([1]))
 rom[RI.IG_EN:RI.IG_EN + 4] = f2b(0.0)
 ig_off = [fire(FO[i % 4])[0] for i in range(4)]
 check('igncut Enable 0: ignores latch', not any(ig_off), str(ig_off))
-rom[RI.IG_EN:RI.IG_EN + 4] = f2b(1.0)
-
-# igncut drains TC pending (no post-limiter burst)
-reset_state()
-S(RI.RAM_IG_LATCH, bytes([1]))
-S(RI.RAM_TC_PEND, bytes([2]))
-fire(0); fire(2)
-check('igncut drains TC pending', R(RI.RAM_TC_PEND, 1)[0] == 0, str(R(RI.RAM_TC_PEND, 1)[0]))
-S(RI.RAM_IG_LATCH, bytes([0]))
+rom[RI.IG_EN:RI.IG_EN + 4] = f2b(1.0); S(RI.RAM_IG_LATCH, bytes([0]))
 
 # stacked: rotidle cutting flag survives an igncut skip
 reset_state()

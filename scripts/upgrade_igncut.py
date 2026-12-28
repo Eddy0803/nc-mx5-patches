@@ -12,7 +12,7 @@ import os, sys, struct
 
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, '..', 'app'))
-import core                                                    # noqa: E402  (NC Patcher's own install steps)
+import core, cutchain                                          # noqa: E402  (NC Patcher's own install steps)
 B = core.IG
 
 
@@ -28,7 +28,9 @@ def main():
             sys.exit(f'unknown table {k}; known: {" ".join(list(B.TBL) + list(B.OH_TBL))}')
         vals[k] = float(v)
     try:
-        notes = core.patch(rom, B.AD.for_rom(rom), vals, cut='dwell')
+        A = B.AD.for_rom(rom)
+        assert not cutchain.installed(rom, A), 'this file has the per-firing dwell cut - change it in NC Patcher'
+        notes = core.patch(rom, A, vals, cut='dwell')
     except (AssertionError, ValueError) as e:
         sys.exit(f'refusing: {e}')
     out = os.path.splitext(src)[0] + ' - igncut.bin'

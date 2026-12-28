@@ -46,6 +46,7 @@
 <scaling name="ov_rate" units="calls per second" toexpr="x" frexpr="x" format="%0.0f" min="10" max="1000" inc="1" storagetype="float" endian="big"/>
 <scaling name="ov_spwin" units="s (0.3-5): TCS off then on within this toggles sport mode" toexpr="x" frexpr="x" format="%0.1f" min="0.3" max="5" inc="0.1" storagetype="float" endian="big"/>
 <scaling name="ov_hex8" units="hex byte (mask, value when TCS is off)" toexpr="x" frexpr="x" format="%02x" min="0" max="255" inc="1" storagetype="uint8" endian="big"/>
+<scaling name="tc_tqen" units="0 = pedal value, 1 = ECU torque limit (prototype)" toexpr="x" frexpr="x" format="%0.0f" min="0" max="1" inc="1" storagetype="float" endian="big"/>
 <scaling name="tc_kmh" units="km/h" toexpr="x" frexpr="x" format="%0.1f" min="0" max="30" inc="0.5" storagetype="float" endian="big"/>
 <scaling name="tc_slippct" units="% of road speed" toexpr="x" frexpr="x" format="%0.0f" min="5" max="20" inc="1" storagetype="float" endian="big"/>
 <scaling name="tc_vmin" units="km/h (front wheels, min 2)" toexpr="x" frexpr="x" format="%0.0f" min="2" max="100" inc="1" storagetype="float" endian="big"/>
@@ -95,6 +96,7 @@
 
 <!-- Traction Control - Spark Cut (scripts/build_tc.py / NC Patcher; wheel slip, PID, staged intervention v5: timing, then throttle, then spark cuts; needs the ignition cut) -->
 <table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Enable (custom patch)" address="fe380" elements="1" scaling="blip_enable"/>
+<table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Throttle Stage via ECU Torque Limit, prototype (custom patch)" address="fd0f0" elements="1" scaling="tc_tqen"/>
 <table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Slip Allowed, km/h (rear faster than front, per side) (custom patch)" address="fe384" elements="1" scaling="tc_kmh"/>
 <table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Slip Allowed, plus % of road speed (custom patch)" address="fe388" elements="1" scaling="tc_slippct"/>
 <table level="4" type="1D" category="Traction Control - Spark Cut" swapxy="true" name="TC - Min Speed, front wheels km/h (custom patch)" address="fe390" elements="1" scaling="tc_vmin"/>

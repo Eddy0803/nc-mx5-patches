@@ -6,119 +6,117 @@ Every calibration other than LFJ1EE is a port: it passes all its emulator tests,
 
 | Patches | Calibrations |
 |---|---|
-| Ignition cut + traction control | 85 (29 of them two-path, see below) |
-| Shift controller with rev-match, drive control and the other Ford-derived extras, live switches, 95 / 99 octane maps, ghost cam | 44 (LFJ1EE and 43 others) |
-| Engine care, radiator fan override, temperature gauge scale, live tuning | 76 (every one with a stock ROM to work from) |
-| The LFJ1EE-only extras | 1, see [extras.md](extras.md) |
+| Every patch and extra | 76 (every one with a stock ROM to work from) |
+| Ignition cut and traction control | those and 9 others |
 | None: automatic gearbox | 28 |
 
 The `coil_sched` / `coil_lit` addresses (known for 76 of the 85) are only used by the old *Coil hook* cut method. The default *Dwell* method works without them.
 
 ## Manual calibrations
 
-| Calibration | Gearbox | Ignition cut | Traction control | Shift controller, rev-match, live switches, 95 / 99 maps, ghost cam | Engine care, fan override, gauge scale, live tuning |
-|---|---|---|---|---|---|
-| L831ED | 5-speed manual | yes | yes | no | no |
-| L831EE | 5-speed manual | yes | yes | no | no |
-| L831EF | 5-speed manual | yes | yes | no | no |
-| L831EG | 5-speed manual | yes | yes | no | no |
-| L843EB | 5-speed manual | yes | yes | yes | yes |
-| L843EC | 5-speed manual | yes | yes | yes | yes |
-| L862ED | 5-speed manual | yes | yes (two-path) | no | yes |
-| LF4XED | 6-speed manual | yes | yes | yes | yes |
-| LF4XEE | 6-speed manual | yes | yes | yes | yes |
-| LF4XEG | 6-speed manual | yes | yes | yes | yes |
-| LF5AEE | 5-speed manual | yes | yes | yes | yes |
-| LF5AEG | 5-speed manual | yes | yes | yes | yes |
-| LF5CEG | 6-speed manual | yes | yes | yes | yes |
-| LF5DEG | 5-speed manual | yes | yes | no | no |
-| LF6JE0 | 6-speed manual | yes | yes | yes | yes |
-| LF8HED | 6-speed manual | yes | yes | yes | yes |
-| LF9HED | 6-speed manual | yes | yes | yes | yes |
-| LF9HEE | 6-speed manual | yes | yes (two-path) | no | yes |
-| LF9JED | 5-speed manual | yes | yes | yes | yes |
-| LF9RED | 6-speed manual | yes | yes (two-path) | no | yes |
-| LF9SED | 5-speed manual | yes | yes (two-path) | no | yes |
-| LF9VEB | 6-speed manual | yes | yes | yes | yes |
-| LF9WEB | 5-speed manual | yes | yes | yes | yes |
-| LFAAEB | 6-speed manual | yes | yes | no | no |
-| LFABEB | 5-speed manual | yes | yes | yes | yes |
-| LFDJEA | 6-speed manual | yes | yes | no | yes |
-| LFDKEB | 5-speed manual | yes | yes | no | yes |
-| LFDMEA | 6-speed manual | yes | yes | no | no |
-| LFDNEB | 5-speed manual | yes | yes | no | yes |
-| LFFCED | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFFDED | 5-speed manual | yes | yes (two-path) | no | yes |
-| LFG2EE | 6-speed manual | yes | yes | yes | yes |
-| LFG2EF | 6-speed manual | yes | yes | yes | yes |
-| LFG2EG | 6-speed manual | yes | yes | yes | yes |
-| LFG2EJ | 6-speed manual | yes | yes | yes | yes |
-| LFG2EL | 6-speed manual | yes | yes | yes | yes |
-| LFG2EM | 6-speed manual | yes | yes | yes | yes |
-| LFG2EP | 6-speed manual | yes | yes | yes | yes |
-| LFG3EE | 5-speed manual | yes | yes | yes | yes |
-| LFG3EF | 5-speed manual | yes | yes | yes | yes |
-| LFG3EG | 5-speed manual | yes | yes | yes | yes |
-| LFG3EK | 5-speed manual | yes | yes | yes | yes |
-| LFG3EN | 5-speed manual | yes | yes | no | no |
-| LFG7ED | 6-speed manual | yes | yes | yes | yes |
-| LFG7EG | 6-speed manual | yes | yes | yes | yes |
-| LFG8EF | 5-speed manual | yes | yes | yes | yes |
-| LFG8EG | 5-speed manual | yes | yes | yes | yes |
-| LFGJED | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFGKEC | 5-speed manual | yes | yes (two-path) | no | yes |
-| LFGKED | 5-speed manual | yes | yes (two-path) | no | yes |
-| LFGMEC | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFGMED | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFGMEE | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFGNEC | 5-speed manual | yes | yes (two-path) | no | yes |
-| LFGNEE | 5-speed manual | yes | yes (two-path) | no | yes |
-| LFH9EC | 6-speed manual | yes | yes | yes | yes |
-| LFH9ED | 6-speed manual | yes | yes | yes | yes |
-| LFH9EE | 6-speed manual | yes | yes | yes | yes |
-| LFH9EF | 6-speed manual | yes | yes | yes | yes |
-| LFJ1EC | 5-speed manual | yes | yes | yes | yes |
-| LFJ1ED | 5-speed manual | yes | yes | yes | yes |
-| LFJ1EE | 5-speed manual | yes | yes | yes | yes |
-| LFJ1EF | 5-speed manual | yes | yes | yes | yes |
-| LFLEEC | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFLGEC | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFLME0 | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFLMEA | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFLMEC | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFLMED | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFLNEC | 5-speed manual | yes | yes (two-path) | no | yes |
-| LFLPE0 | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFLPEA | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFLPEB | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFLPEC | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFLPED | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFLREA | 5-speed manual | yes | yes (two-path) | no | yes |
-| LFLVEB | 6-speed manual | yes | yes (two-path) | no | yes |
-| LFLWEB | 5-speed manual | yes | yes (two-path) | no | yes |
-| LFN4EE | 6-speed manual | yes | yes | yes | yes |
-| LFN4EK | 6-speed manual | yes | yes | yes | yes |
-| LFN4EP | 6-speed manual | yes | yes | yes | yes |
-| LFN5EN | 5-speed manual | yes | yes | yes | yes |
-| LFZZE0 | 6-speed manual | yes | yes | yes | yes |
-| LFZZEA | 6-speed manual | yes | yes | yes | yes |
-| LSYAEA | 6-speed manual | yes | yes | no | no |
+| Calibration | Gearbox | Ignition cut, traction control | Everything else |
+|---|---|---|---|
+| L831ED | 5-speed manual | yes | no |
+| L831EE | 5-speed manual | yes | no |
+| L831EF | 5-speed manual | yes | no |
+| L831EG | 5-speed manual | yes | no |
+| L843EB | 5-speed manual | yes | yes |
+| L843EC | 5-speed manual | yes | yes |
+| L862ED | 5-speed manual | yes (two-path) | yes |
+| LF4XED | 6-speed manual | yes | yes |
+| LF4XEE | 6-speed manual | yes | yes |
+| LF4XEG | 6-speed manual | yes | yes |
+| LF5AEE | 5-speed manual | yes | yes |
+| LF5AEG | 5-speed manual | yes | yes |
+| LF5CEG | 6-speed manual | yes | yes |
+| LF5DEG | 5-speed manual | yes | no |
+| LF6JE0 | 6-speed manual | yes | yes |
+| LF8HED | 6-speed manual | yes | yes |
+| LF9HED | 6-speed manual | yes | yes |
+| LF9HEE | 6-speed manual | yes (two-path) | yes |
+| LF9JED | 5-speed manual | yes | yes |
+| LF9RED | 6-speed manual | yes (two-path) | yes |
+| LF9SED | 5-speed manual | yes (two-path) | yes |
+| LF9VEB | 6-speed manual | yes | yes |
+| LF9WEB | 5-speed manual | yes | yes |
+| LFAAEB | 6-speed manual | yes | no |
+| LFABEB | 5-speed manual | yes | yes |
+| LFDJEA | 6-speed manual | yes | yes |
+| LFDKEB | 5-speed manual | yes | yes |
+| LFDMEA | 6-speed manual | yes | no |
+| LFDNEB | 5-speed manual | yes | yes |
+| LFFCED | 6-speed manual | yes (two-path) | yes |
+| LFFDED | 5-speed manual | yes (two-path) | yes |
+| LFG2EE | 6-speed manual | yes | yes |
+| LFG2EF | 6-speed manual | yes | yes |
+| LFG2EG | 6-speed manual | yes | yes |
+| LFG2EJ | 6-speed manual | yes | yes |
+| LFG2EL | 6-speed manual | yes | yes |
+| LFG2EM | 6-speed manual | yes | yes |
+| LFG2EP | 6-speed manual | yes | yes |
+| LFG3EE | 5-speed manual | yes | yes |
+| LFG3EF | 5-speed manual | yes | yes |
+| LFG3EG | 5-speed manual | yes | yes |
+| LFG3EK | 5-speed manual | yes | yes |
+| LFG3EN | 5-speed manual | yes | no |
+| LFG7ED | 6-speed manual | yes | yes |
+| LFG7EG | 6-speed manual | yes | yes |
+| LFG8EF | 5-speed manual | yes | yes |
+| LFG8EG | 5-speed manual | yes | yes |
+| LFGJED | 6-speed manual | yes (two-path) | yes |
+| LFGKEC | 5-speed manual | yes (two-path) | yes |
+| LFGKED | 5-speed manual | yes (two-path) | yes |
+| LFGMEC | 6-speed manual | yes (two-path) | yes |
+| LFGMED | 6-speed manual | yes (two-path) | yes |
+| LFGMEE | 6-speed manual | yes (two-path) | yes |
+| LFGNEC | 5-speed manual | yes (two-path) | yes |
+| LFGNEE | 5-speed manual | yes (two-path) | yes |
+| LFH9EC | 6-speed manual | yes | yes |
+| LFH9ED | 6-speed manual | yes | yes |
+| LFH9EE | 6-speed manual | yes | yes |
+| LFH9EF | 6-speed manual | yes | yes |
+| LFJ1EC | 5-speed manual | yes | yes |
+| LFJ1ED | 5-speed manual | yes | yes |
+| LFJ1EE | 5-speed manual | yes | yes |
+| LFJ1EF | 5-speed manual | yes | yes |
+| LFLEEC | 6-speed manual | yes (two-path) | yes |
+| LFLGEC | 6-speed manual | yes (two-path) | yes |
+| LFLME0 | 6-speed manual | yes (two-path) | yes |
+| LFLMEA | 6-speed manual | yes (two-path) | yes |
+| LFLMEC | 6-speed manual | yes (two-path) | yes |
+| LFLMED | 6-speed manual | yes (two-path) | yes |
+| LFLNEC | 5-speed manual | yes (two-path) | yes |
+| LFLPE0 | 6-speed manual | yes (two-path) | yes |
+| LFLPEA | 6-speed manual | yes (two-path) | yes |
+| LFLPEB | 6-speed manual | yes (two-path) | yes |
+| LFLPEC | 6-speed manual | yes (two-path) | yes |
+| LFLPED | 6-speed manual | yes (two-path) | yes |
+| LFLREA | 5-speed manual | yes (two-path) | yes |
+| LFLVEB | 6-speed manual | yes (two-path) | yes |
+| LFLWEB | 5-speed manual | yes (two-path) | yes |
+| LFN4EE | 6-speed manual | yes | yes |
+| LFN4EK | 6-speed manual | yes | yes |
+| LFN4EP | 6-speed manual | yes | yes |
+| LFN5EN | 5-speed manual | yes | yes |
+| LFZZE0 | 6-speed manual | yes | yes |
+| LFZZEA | 6-speed manual | yes | yes |
+| LSYAEA | 6-speed manual | yes | no |
 
-## Why rev-match isn't included on some
+## What differs between them
 
-Rev-match runs only together with the shift controller. That needs a few more addresses, and one routine that copies the accelerator pedal to the throttle. A calibration without them gets no rev-match, and saving takes it out of a file that has it.
+**9 calibrations get only the ignition cut and traction control** (L831ED, L831EE, L831EF, L831EG, LF5DEG, LFAAEB, LFDMEA, LFG3EN and LSYAEA). There is no stock ROM of those to find the other addresses in. If you have a stock read of one, [open an issue](https://github.com/Eddy0803/nc-mx5-patches/issues).
 
-**The other 12 single-path calibrations** (L831ED, L831EE, L831EF, L831EG, LF5DEG, LFAAEB, LFDJEA, LFDKEB, LFDMEA, LFDNEB, LFG3EN, LSYAEA) don't have all of the addresses.
+**Two-path software (29 calibrations, marked "two-path"):** the engine-side pedal is written by two copy routines. One runs while the engine starts, the other once it runs. The shift controller and traction control take over both (see [rev-match.md](rev-match.md#how-its-built)).
 
-**Two-path software (29 calibrations, marked "two-path"):** the engine-side pedal is written by two copy routines, one per task list. One copies the pedal stage; the other copies a processed version of it made by extra routines in this newer software. The shift controller doesn't support that. Traction control does: it takes over both, with a second entry point (see [rev-match.md](rev-match.md#how-its-built)).
+**Moved code and memory (28 of the newer calibrations):** their factory software uses the flash and RAM most extras sit in, so the extras are put in other places that are free there. NC Patcher does this by itself.
+
+**Pedal smoothing** (in drive control) is Mazda's own from the later cars. 15 calibrations (LFLEEC, LFLGEC, LFLNEC, LFLREA, LFLVEB, LFLWEB and all LFLM* and LFLP*) already have it in the factory software, so it isn't offered there.
 
 **Factory pedal override, alt shape (4: L843EB, L843EC, LF9HED, LF9JED):** these write the engine-side pedal from a factory override routine whose instruction order differs from the LF9WEB shape. `port.py` recognises both, so they get everything the other single-path manuals do.
 
 **Traction control** runs from the same task slots, on all 85. Its RAM (`AC40`–`AC4E`) is free on every one and `tc_emu.py` passes. Spark cuts shorten the shared coil charge time, like the ignition cut.
 
-**Idle creep in gear** (part of the shift controller) needs the neutral switch's address, which NC Patcher finds in the file on every calibration that has the shift controller (files saved with 2.2.1 or older lack it on L843EB, L843EC, LF9HED, LF9JED, LF9VEB, LF9WEB and LFABEB: save them again).
-
-**Engine care, the fan override, the temperature gauge scale and live tuning** need nothing from rev-match. L831ED, L831EE, L831EF, L831EG, LF5DEG, LFAAEB, LFDMEA, LFG3EN and LSYAEA don't have them, because there is no stock ROM of those to find the addresses in.
+**Idle creep in gear** (part of the shift controller) needs the neutral switch's address, which NC Patcher finds in the file on each of the 76 (files saved with 2.2.1 or older lack it on L843EB, L843EC, LF9HED, LF9JED, LF9VEB, LF9WEB and LFABEB: save them again).
 
 ## Automatic gearboxes (not supported)
 

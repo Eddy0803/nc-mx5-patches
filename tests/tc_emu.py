@@ -5,84 +5,23 @@ import sys, struct, os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from sh2emu import f2b, b2f, CPU, load
+from sh2emu import f2b, b2f, CPU, Rom, load
 AD, TC, RV, IG = load('addrs'), load('build_tc'), load('build_revmatch'), load('build_igncut')
 
-rom = bytearray(open(sys.argv[1], 'rb').read())
+with open(sys.argv[1], 'rb') as f: rom = Rom(f.read())
 TQEN_FILE = bytes(rom[TC.TQ_TBL:TC.TQ_TBL + 4])      # the prototype switch as saved; the pedal-method tests run with it off
 if TQEN_FILE != bytes([0xFF]) * 4: rom[TC.TQ_TBL:TC.TQ_TBL + 4] = bytes(4)
 A = AD.for_rom(rom)
+if TC.installed(rom, A) and not load('build_rotidle').coil_hook_present(rom): A = AD.dwell(A)       # the shared-dwell cut
 OVR = A.get('pedal_override')
 DUAL = TC.dual(A)                 # two-path software: TC has a second entry (0xFE9C0) for the second task list
 
 class TCPU(CPU):
-    FPUL = 0
-    def step(self, pc, slot=False):
-        if OVR and pc == A['pedal_copy'] and not slot:          # factory routine with an override: emulate the plain copy
-            self.wmem(A['pedal_out'], self.mem(A['pedal_in'], 4)); return self.PR
-        if OVR and DUAL and pc == A['pedal_copy2'] and not slot:
-            self.wmem(A['pedal_out'], self.mem(A['pedal_in2'], 4)); return self.PR
-        if pc == IG.OH_CODE and not slot:                  # ignition cut's overheat cap on its cut point: not tested here
-            return self.PR                                 # (spark() runs at 3000 rpm, far below any cut point)
-        op = struct.unpack_from('>H', self.rom, pc)[0]; n, m = (op >> 8) & 15, (op >> 4) & 15
-        if op & 0xF0FF == 0x4022:   # sts.l pr,@-rn
-            self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', self.PR)); return pc + 2
-        if op & 0xF0FF == 0x4026:   # lds.l @rn+,pr
-            self.PR = struct.unpack('>I', self.mem(self.r[n], 4))[0]; self.setr(n, self.r[n] + 4); return pc + 2
-        if op & 0xF0FF == 0x400B:   # jsr @rn
-            assert not slot; t = self.r[n]; self.PR = pc + 4; self.step(pc + 2, True); return t
-        if op >> 8 == 0xCA:         # xor #imm,r0
-            self.setr(0, self.r[0] ^ (op & 0xFF)); return pc + 2
-        if op >> 8 == 0xC9:         # and #imm,r0
-            self.setr(0, self.r[0] & (op & 0xFF)); return pc + 2
-        if op & 0xF00F == 0xF004:   # fcmp/eq
-            self.T = int(self.fr[n] == self.fr[m]); return pc + 2
-        if op & 0xF0FF == 0x4011:   # cmp/pz
-            self.T = int(self.s32(self.r[n]) >= 0); return pc + 2
-        if op & 0xF0FF == 0x4015:   # cmp/pl
-            self.T = int(self.s32(self.r[n]) > 0); return pc + 2
-        if op >> 12 == 0x5:         # mov.l @(disp,rm),rn
-            self.setr(n, struct.unpack('>I', self.mem(self.r[m] + (op & 15) * 4, 4))[0]); return pc + 2
-        if op & 0xF00F == 0x2002:   # mov.l rm,@rn
-            self.wmem(self.r[n], struct.pack('>I', self.r[m])); return pc + 2
-        if op & 0xF00F == 0x2006:   # mov.l rm,@-rn (push)
-            v = self.r[m]; self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', v)); return pc + 2
-        if op & 0xF00F == 0x6006:   # mov.l @rm+,rn (pop)
-            v = struct.unpack('>I', self.mem(self.r[m], 4))[0]
-            if n != m: self.setr(m, self.r[m] + 4)
-            self.setr(n, v); return pc + 2
-        if op >> 8 in (0x8D, 0x8F):  # bt/s, bf/s (delayed branch: the slot runs either way)
-            dd = op & 0xFF; dd = dd - 256 if dd & 0x80 else dd
-            take = self.T == (1 if op >> 8 == 0x8D else 0)
-            self.step(pc + 2, True); return pc + 4 + dd * 2 if take else pc + 4
-        if op & 0xF0FF == 0x0029:   # movt rn
-            self.setr(n, self.T); return pc + 2
-        if op & 0xF00F == 0xF00B:   # fmov.s frm,@-rn (push)
-            self.setr(n, self.r[n] - 4); self.wmem(self.r[n], f2b(self.fr[m])); return pc + 2
-        if op & 0xF00F == 0xF009:   # fmov.s @rm+,frn (pop)
-            self.setf(n, b2f(self.mem(self.r[m], 4))); self.setr(m, self.r[m] + 4); return pc + 2
-        if op & 0xF0FF == 0x405A:   # lds rm,fpul  (rm in the n field)
-            self.FPUL = self.r[n]; return pc + 2
-        if op & 0xF0FF == 0xF02D:   # float fpul,frn
-            self.setf(n, float(self.s32(self.FPUL))); return pc + 2
-        if op in (0x0018, 0x0008):  # sett / clrt
-            self.T = int(op == 0x0018); return pc + 2
-        if op & 0xF0FF == 0xF03D:   # ftrc frn,fpul
-            self.FPUL = int(self.fr[n]) & 0xFFFFFFFF; return pc + 2
-        if op & 0xF0FF == 0x005A:   # sts fpul,rn
-            self.setr(n, self.FPUL); return pc + 2
-        if op & 0xF0FF == 0xF09D:   # fldi1
-            self.setf(n, 1.0); return pc + 2
-        if op & 0xF00F == 0x3008:   # sub rm,rn
-            self.setr(n, self.r[n] - self.r[m]); return pc + 2
-        if op == 0x4F52:            # sts.l fpul,@-r15
-            self.setr(15, self.r[15] - 4); self.wmem(self.r[15], struct.pack('>I', self.FPUL & 0xFFFFFFFF)); return pc + 2
-        if op == 0x4F56:            # lds.l @r15+,fpul
-            self.FPUL = struct.unpack('>I', self.mem(self.r[15], 4))[0]; self.setr(15, self.r[15] + 4); return pc + 2
-        if op >> 12 == 0xB:         # bsr
-            assert not slot; dd = op & 0xFFF; dd = dd - 4096 if dd & 0x800 else dd
-            self.PR = pc + 4; self.step(pc + 2, True); return pc + 4 + dd * 2
-        return super().step(pc, slot)
+    # the factory pedal copy where it has an override: the plain copy. The ignition cut's overheat cap: not tested here
+    # (spark() runs at 3000 rpm, far below any cut point)
+    stubs = {IG.OH_CODE: lambda c: c.PR}
+    if OVR: stubs[A['pedal_copy']] = lambda c: c.wmem(A['pedal_out'], c.mem(A['pedal_in'], 4)) or c.PR
+    if OVR and DUAL: stubs[A['pedal_copy2']] = lambda c: c.wmem(A['pedal_out'], c.mem(A['pedal_in2'], 4)) or c.PR
 
 ok = True
 def check(name, cond, info=''):
@@ -350,10 +289,13 @@ print(f'low-grip sim (1 s wet patch, full throttle): TC off -> peak slip {s0[0]:
 allowed40 = 3.0 + 0.10 * 40.0                            # allowed slip at the sim's road speed, defaults
 check('TC cuts the wheelspin by more than 70% and holds it within ~2x the allowed slip (full intervention point)',
       s1[0] < 0.3 * s0[0] and s1[0] < 2.2 * allowed40, f'{s1[0]:.1f} vs {s0[0]:.1f} km/h (allowed {allowed40:.1f})')
-# ---------- prototype: throttle stage through the factory torque limit (LFJ1EE) ----------
+# ---------- prototype: throttle stage through the factory torque limit ----------
 WRAP = TC.TQ_CODE + TC.TQ_WRAP_OFS
 if TC.tq_sites(A) and all(struct.unpack_from('>I', rom, s)[0] == WRAP for s in TC.tq_sites(A)):
-    ARM, BASE, FAC = TC.RAM_TQARM, TC.RAM_TQBASE, TC.RAM_TQFAC
+    ARM, BASE, FAC = TC.RAM_TQARM, TC.RAM_TQBASE, TC.RAM_TQFAC; ACTUAL, LIMIT = (TC.tq_info(A)[k] for k in ('actual', 'limit'))
+    # the factory's torque code (LFJ1EE 0x3CCF4, the same instructions on every calibration): what else it reads and writes
+    site = TC.tq_sites(A)[0]; TASK = site - 0x244
+    RATIO, RESULT, OPEN, FLOOR, MODE, PLUS = (struct.unpack_from('>I', rom, site + o)[0] for o in (4, 0x10, 0x14, 0x1C, 0x24, 0x2C))
     def wrap(addr, keep_t=1):
         """the factory reading a float through the hooked helper: returns (fr0, registers kept)"""
         c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; c.r[4] = addr; c.r[0], c.r[1] = 0x1111, 0x2222; c.T = keep_t
@@ -367,76 +309,75 @@ if TC.tq_sites(A) and all(struct.unpack_from('>I', rom, s)[0] == WRAP for s in T
           abs(ped - exp(p)[1]) < 0.02 and R(ARM, 1)[0] == 0, f'{p:.0f}%: pedal {ped:.2f}')
     rom[TC.TQ_TBL:TC.TQ_TBL + 4] = f2b(1.0)
     def steady_tq(slip, actual=150.0, calls=80):
-        reset(); S(TC.TQ_ACTUAL, f2b(actual)); o = run(calls, 50, 50, 50 + slip, 50 + slip); L = o[-1][1]
+        reset(); S(ACTUAL, f2b(actual)); o = run(calls, 50, 50, 50 + slip, 50 + slip); L = o[-1][1]
         return L * 100 / 255, spark() - 10.0, o[-1][2], R(ARM, 1)[0], b2f(R(BASE, 4)), b2f(R(FAC, 4))
     p, pull, ped, arm, base, fac = steady_tq(11.6)
     want = 1 - 0.25 * max(0.0, min(1.0, (p - 30.0) / 35.0))
     check('  prototype on, ~45 %: full timing pull, pedal untouched, limit armed with base 150 and the throttle factor',
           abs(pull - 6.0) < 0.02 and ped == 80.0 and arm == 1 and base == 150.0 and abs(fac - want) < 1e-4,
           f'{p:.0f}%: pull {pull:.2f} pedal {ped:.2f} arm {arm} base {base} factor {fac:.4f} (want {want:.4f})')
-    S(TC.TQ_ACTUAL, f2b(120.0)); inputs(50, 50, 61.6, 61.6); tick()
+    S(ACTUAL, f2b(120.0)); inputs(50, 50, 61.6, 61.6); tick()
     check('  base stays latched while the stage lasts (our timing pull lowering actual torque does not feed back)', b2f(R(BASE, 4)) == 150.0)
-    S(TC.TQ_LIMIT, f2b(65537.0)); v, kept = wrap(TC.TQ_LIMIT)
+    S(LIMIT, f2b(65537.0)); v, kept = wrap(LIMIT)
     check('  factory reads its torque limit (none: 65537) -> base x factor, every register it relies on kept',
           abs(v - 150.0 * fac) < 1e-3 and kept, f'{v:.2f}')
-    S(TC.TQ_LIMIT, f2b(90.0)); v, kept = wrap(TC.TQ_LIMIT, 0)
+    S(LIMIT, f2b(90.0)); v, kept = wrap(LIMIT, 0)
     check('  a lower factory limit (DSC asking for more) wins', v == 90.0 and kept)
-    S(0xFFFF702C, f2b(1.25)); v, kept = wrap(0xFFFF702C)
+    S(RATIO, f2b(1.25)); v, kept = wrap(RATIO)
     check('  any other variable read through the helper is untouched', v == 1.25 and kept)
-    S(TC.TQ_LIMIT, f2b(65537.0)); S(BASE, f2b(float('nan'))); v, _ = wrap(TC.TQ_LIMIT); S(BASE, f2b(150.0))
+    S(LIMIT, f2b(65537.0)); S(BASE, f2b(float('nan'))); v, _ = wrap(LIMIT); S(BASE, f2b(150.0))
     check('  NaN base never lowers the limit', v == 65537.0)
     o = run(30, 50, 50, 50, 50)
     check('  grip returns: level 0, limit disarmed, factory limit read unchanged', o[-1][1] == 0 and R(ARM, 1)[0] == 0
-          and wrap(TC.TQ_LIMIT)[0] == 65537.0)
-    p, pull, ped, arm, base, fac = steady_tq(9.2); S(TC.TQ_LIMIT, f2b(65537.0))
-    check('  ~15 % (timing only, below Throttle Start): not armed, limit untouched', arm == 0 and wrap(TC.TQ_LIMIT)[0] == 65537.0,
+          and wrap(LIMIT)[0] == 65537.0)
+    p, pull, ped, arm, base, fac = steady_tq(9.2); S(LIMIT, f2b(65537.0))
+    check('  ~15 % (timing only, below Throttle Start): not armed, limit untouched', arm == 0 and wrap(LIMIT)[0] == 65537.0,
           f'{p:.0f}%')
-    # the factory task that turns the limit into its working value (0x3CCF4: max(limit, floor 7020), / ratio unless
-    # 6B78 = 1, + 709C -> 7034), run from the ROM with our hook in place
+    # that task turns the limit into its working value (max(limit, floor), / ratio unless the mode is 1, + another -> result), run from the ROM with our hook in place
     steady_tq(11.6); fac = b2f(R(FAC, 4))
-    S(TC.TQ_LIMIT, f2b(65537.0)); S(0xFFFF7020, f2b(20.0)); S(0xFFFF6B78, bytes([1])); S(0xFFFF709C, f2b(0.0))
-    S(0xFFFF702C, f2b(1.0)); S(0xFFFF6FF4, f2b(0.0)); S(0xFFFF7034, f2b(-1.0))
+    S(LIMIT, f2b(65537.0)); S(FLOOR, f2b(20.0)); S(MODE, bytes([1])); S(PLUS, f2b(0.0))
+    S(RATIO, f2b(1.0)); S(OPEN, f2b(0.0)); S(RESULT, f2b(-1.0))
     try:
-        c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(0x3CCF4); w = b2f(R(0xFFFF7034, 4))
-        check('  factory torque task (0x3CCF4) now works from base x factor (stage 2 limit)', abs(w - 150.0 * fac) < 1e-2,
-              f'7034 = {w:.2f} (base x factor {150.0 * fac:.2f})')
-        S(0xFFFF7020, f2b(140.0)); c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(0x3CCF4); w = b2f(R(0xFFFF7034, 4))
-        check('  ... but never below the factory torque floor (7020)', abs(w - 140.0) < 1e-2, f'7034 = {w:.2f}')
-        o = run(30, 50, 50, 50, 50); S(0xFFFF7020, f2b(20.0)); c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(0x3CCF4)
-        w = b2f(R(0xFFFF7034, 4)); check('  ... and back to the factory value once TC lets go', abs(w - 65537.0) < 1, f'7034 = {w:.2f}')
+        c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(TASK); w = b2f(R(RESULT, 4))
+        check('  factory torque task now works from base x factor (stage 2 limit)', abs(w - 150.0 * fac) < 1e-2,
+              f'result {w:.2f} (base x factor {150.0 * fac:.2f})')
+        S(FLOOR, f2b(140.0)); c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(TASK); w = b2f(R(RESULT, 4))
+        check('  ... but never below the factory torque floor', abs(w - 140.0) < 1e-2, f'result {w:.2f}')
+        o = run(30, 50, 50, 50, 50); S(FLOOR, f2b(20.0)); c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(TASK)
+        w = b2f(R(RESULT, 4)); check('  ... and back to the factory value once TC lets go', abs(w - 65537.0) < 1, f'result {w:.2f}')
     except Exception as e:
-        check('  factory torque task (0x3CCF4) runs in the emulator', False, repr(e))
+        check('  factory torque task runs in the emulator', False, repr(e))
     rom[TC.TQ_TBL:TC.TQ_TBL + 4] = f2b(0.0); tables()
 
-# ---------- spark cuts: COP rotating cuts (pending AC4E + coil hook at FF400), or without coil addresses the
-# ignition cut's shared-dwell cut while AC4B is set ----------
+# ---------- spark cuts, counted per spark: TC runs every 5 ms, the sparks come at the engine's own pace ----------
 RI = load('build_rotidle')
-if IG.coil_available(A):
-    PEND = RI.RAM_TC_PEND
-    FO = RI.FIRING_ORDER
-    FACT = struct.unpack_from('>I', rom, RI.COIL_NEXT)[0]
-    check('COP coil hook installed for TC', RI.coil_hook_present(rom) and
-          struct.unpack_from('>I', rom, A['coil_lit'])[0] == RI.COIL)
-    tables(); reset(); run(40, 50, 50, 80, 80)   # wind PID up so cuts queue
-    pend_before = R(PEND, 1)[0]
-    check('big slip queues COP pending cuts (AC4E)', pend_before >= 1, f'pending {pend_before}')
-    # consume pending through the coil trampoline (r4 = cylinder)
-    cut_cyls = []
-    for i in range(8):
-        c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; c.r[4] = FO[i % 4]; c.PR = 0xDEAD0
-        pc = RI.COIL; k = 0
-        while pc not in (0xDEAD0, FACT) and k < 400:
-            pc = c.step(pc); k += 1
-        if pc == 0xDEAD0:   # early rts = cut this cylinder
-            cut_cyls.append(FO[i % 4])
-    check('pending COP cuts rotate across cylinders',
-          len(cut_cyls) >= 2 and len(set(cut_cyls)) >= 2 and R(PEND, 1)[0] == 0,
-          f'cut {cut_cyls} pending {R(PEND, 1)[0]}')
-else:
-    check('no coil addresses: no coil hook installed', not RI.coil_hook_present(rom))
-    tables(); reset(); flags = 0
-    for _ in range(20):
-        run(40, 50, 50, 80, 80); flags += R(IG.TC_RAM_ACT, 1)[0] == 1
-    check('big slip sets the cut flag AC4B (the ignition cut then cuts every spark)', flags >= 1, f'{flags} of 20 tasks')
+COP = IG.coil_available(A)
+if COP: check('COP coil hook installed for TC', RI.coil_hook_present(rom) and struct.unpack_from('>I', rom, A['coil_lit'])[0] == RI.COIL)
+else: check('no coil addresses: no coil hook installed', not RI.coil_hook_present(rom))
+FACT = struct.unpack_from('>I', rom, RI.COIL_NEXT)[0]
+
+def fired(k):
+    """one spark: does the coil hook (or, without coil addresses, the ignition cut's dwell) drop it"""
+    c = TCPU(rom, ram); c.r[15] = 0xFFFFE000; c.PR = 0xDEAD0
+    if COP: c.r[4] = RI.FIRING_ORDER[k % 4]; return c.run(RI.COIL, (0xDEAD0, FACT)) == 0xDEAD0
+    c.run(IG.CODE, (0xDEAD0,)); return c.T == 1
+
+def share(level, rpm, secs=1.5):
+    """-> (share of the sparks dropped, the most in a row) at a steady intervention level (Kp 1: slip = allowed x (1 + level))"""
+    tables(ki=0.0, kd=0.0, maxact=255); reset(); t, f, k, got = 0.0, 0.0007, 0, []
+    while f < secs:
+        if t <= f: S(TC.RAM_STATE + 6, b'\0'); run(1, 50, 50, 50 + 8 * (1 + level), 50 + 8 * (1 + level), rpm=rpm); t += 0.005
+        else: got.append(fired(k)); k += 1; f += 30.0 / rpm
+    got = got[len(got) // 6:]; row = most = 0
+    for x in got: row = row + 1 if x else 0; most = max(most, row)
+    return sum(got) / len(got), most
+rom[IG.TBL['EN']:IG.TBL['EN'] + 4] = f2b(1.0)
+SPEEDS = (2100, 2500, 3000, 3500, 4000, 5000, 6000, 6500)
+for level in (0.5, 0.7, 0.8, 1.0):
+    want = max(0.0, level - 0.65) / 0.35 / 2; got = [share(level, n) for n in SPEEDS]
+    check(f'intervention {level * 100:.0f} %: {want * 100:.0f} % of the sparks dropped at every engine speed, never two in a row',
+          all(abs(s - want) < 0.03 and m <= 1 for s, m in got), ' '.join(f'{n}: {s * 100:.0f} %/{m}' for n, (s, m) in zip(SPEEDS, got)))
+tables(); reset(); run(40, 50, 50, 80, 80); run(5, 50, 50, 50, 50)
+check('grip is back: every spark fires', not any(fired(k) for k in range(12)))
 
 print('ALL PASS' if ok else 'SOME FAILED')

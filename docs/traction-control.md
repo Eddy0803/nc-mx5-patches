@@ -72,9 +72,9 @@ In NC Patcher (tab 2): **Install / keep**, **Traction control on**, **Slip allow
 | `FE3B0` | Throttle Reduction at full intervention, % (limit 50 in code) | 25 | 0–50 |
 | `FE3A0` | Max Intervention Time, calls ~5.5 ms | 180 (≈1 s) | 20–255 |
 | `FE3A1` | Rest after Max Intervention Time, calls | 30 (≈165 ms) | 5–120 |
-| `FD0F0` | Throttle Stage via ECU Torque Limit (LFJ1EE only, prototype): 0 = scale the pedal, 1 = factory torque limit | 0 | 0–1 |
+| `FD0F0` | Throttle Stage via ECU Torque Limit (prototype; 76 calibrations): 0 = scale the pedal, 1 = factory torque limit | 0 | 0–1 |
 
-### Throttle through the ECU torque limit (prototype, LFJ1EE only)
+### Throttle through the ECU torque limit (prototype)
 By default the throttle stage scales the engine-side pedal value. With **Throttle via the ECU torque limit** ticked in NC Patcher (or `FD0F0` = 1), it instead asks the factory torque control to close the throttle, the same way the DSC module's torque request does: when the throttle stage starts it takes the engine's current torque, and limits it to that times (1 − the throttle reduction). The factory then closes the throttle (and stays inside its own limits). It releases the moment TC does. The timing and spark stages are unchanged, so timing is still pulled first. Log **Throttle plate deg** against **Pedal %** and **TC level %** to see it work. Untick it to go back to the pedal method.
 
 **Hard limits in the code, whatever the tables say:** never two cut calls in a row, at most 10° pulled, at most 50% less throttle, at most 255 calls (1.4 s) of intervention without a rest. A missing or nonsense table value (erased flash) makes TC do less, never more.
@@ -90,7 +90,7 @@ By default the throttle stage scales the engine-side pedal value. With **Throttl
 - **The dropped sparks** skip the next COP coil charge(s) via pending `FFFFAC4E` (rotating across cylinders). Timing retard still uses the ignition cut's retard path.
 
 ## Testing it on the car
-1. **Check the wheel speeds first:** NC Patcher tab 1, Live values. Driving straight, all four should match the speedo, and rear slip should sit near 0%.
+1. **Check the wheel speeds first:** with OBD live data in the car, tick the four wheel speeds and **Rear slip km/h** in NC Patcher's tab 4. Driving straight, all four should match the speedo, and rear slip should sit near 0%.
 2. Install TC with **Traction control on** and the defaults, and datalog RPM, speed and pedal.
 3. **Normal driving:** full-throttle pulls on a dry road, and hard corners. It must not cut. If it does, raise Slip Allowed before anything else.
 4. **Then a controlled spin** in a safe, closed place, for example a wet surface in 2nd. It should cut, and the rears should come back towards the fronts.

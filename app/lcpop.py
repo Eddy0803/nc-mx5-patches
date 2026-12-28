@@ -234,6 +234,13 @@ p_clin:
 {_k('C_HOT', 'fr0')}
     fcmp/gt fr3,fr0             ; 110 > coolant
 {off(0)}
+{_k('T_OHEN', 'fr0')}
+    fcmp/gt fr1,fr0
+    bf p_cool
+{_k('T_OHT1', 'fr0')}
+    fcmp/gt fr0,fr3             ; overheat protection is lowering the limit: the plain cut knows it
+{off(1)}
+p_cool:
 {_k('RPM', 'fr1')}
 {_k('T_WIN', 'fr0')}
     fmov fr2,fr3
@@ -260,12 +267,16 @@ p_go:
     mov.l r0,@(8,r7)
     mov.b r0,@(7,r7)
     mov.l r0,@(0x18,r7)
-    mov.l r0,@(0x1C,r7)
     mov #1,r0
     mov.b r0,@(5,r7)
+    fcmp/gt fr3,fr0             ; held before in this clutch press (time so far > this firing): keep the share and the error sum
+    bt p_kept
+    mov #0,r0
+    mov.l r0,@(0x1C,r7)
 {_k('T_FF0', 'fr0')}
     mov #0x10,r0
     fmov.s fr0,@(r0,r7)
+p_kept:
     mov #0x14,r0
     fmov.s fr1,@(r0,r7)
 p_run:
@@ -646,7 +657,7 @@ def assemble(A=None):
     A = A or AD.LFJ1EE
     sym = dict(S=S, SLOT_LA=SLOT_LA, SLOT_EN=SLOT_EN, PREV_CHAIN=PREV_CHAIN, PREV_SPARK=PREV_SPARK, PREV_SUP=PREV_SUP,
                PREV_DATA=PREV_DATA, CLUTCH=A['clutch'], SPEED=A['speed'], PEDAL=A.get('igncut_pedal') or A['pedal_in'],
-               ECT=A['ect'], RPM=A['rpm'], T_SPLIT=IG.TBL['VSPLIT'], T_DW=IG.TBL['DW'], DWELL_RAM=dwell_ram(A),
+               ECT=A['ect'], RPM=A['rpm'], T_SPLIT=IG.TBL['VSPLIT'], T_OHEN=IG.OH_TBL['OHEN'], T_OHT1=IG.OH_TBL['OHT1'], T_DW=IG.TBL['DW'], DWELL_RAM=dwell_ram(A),
                PASS_LIT=PASS_LIT, LATCH=IG.RAM_LATCH, PREV_FUEL=PREV_FUEL, GMUL=gmul(A),
                **{'T_' + k: a for k, a in TBL.items()})
     key = tuple(sorted(sym.items()))                # (the addresses differ per calibration)
@@ -738,21 +749,7 @@ class Emu:
 
     def __init__(self, rom, A):
         import livesw
-        X0 = livesw._cpu()
-
-        class X(X0):
-            def decode(self, op):
-                n, m = (op >> 8) & 15, (op >> 4) & 15
-                if op & 0xF0FF == 0x400B:                                   # jsr: the target is read before the slot
-                    def h(c, pc, slot): t = c.r[n]; c.PR = pc + 4; c.step(pc + 2, True); return t
-                elif op & 0xF00F == 0x600E:                                 # exts.b Rm,Rn
-                    def h(c, pc, slot): c.setr(n, c.sx8(c.r[m] & 0xFF)); return pc + 2
-                elif op & 0xF00F == 0xF00B:                                 # fmov.s FRm,@-Rn
-                    def h(c, pc, slot): c.setr(n, c.r[n] - 4); c.wmem(c.r[n], struct.pack('>f', c.fr[m])); return pc + 2
-                else:
-                    return super().decode(op)
-                return h
-        self.X, self.rom, self.A, self.ram = X, bytearray(rom), A, bytearray(0x10000)
+        self.X = livesw._cpu(); self.rom, self.A, self.ram = self.X.Rom(rom), A, bytearray(0x10000)
         self.L = assemble(A)[1]
         self.passes = {u32(self.rom, PASS_LIT)}
         self.la_at = u32(self.rom, u32(self.rom, SLOT_LA))
@@ -770,6 +767,7 @@ class Emu:
     def launch(self, rpm): self.w(self.la_at, rpm)
 
     def table(self, k, v): self.w(TBL[k], v)
+    def r(self, a): return f32(self.ram, a - 0xFFFF0000)
 
     def b(self, off): return self.ram[S + off - 0xFFFF0000]
 
@@ -784,11 +782,7 @@ class Emu:
     def run(self, pc, stop=(), **regs):
         c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET
         for k, v in regs.items(): (c.fr if k[0] == 'f' else c.r)[int(k[1:])] = v
-        c.n = 0
-        while pc != self.RET and pc not in stop:
-            pc = c.step(pc); c.n += 1
-            assert c.n < 3000, 'no end'
-        c.pc = pc
+        c.pc = c.run(pc, (self.RET, *stop))
         assert c.r[15] == self.SP, 'stack'
         return c
 
@@ -864,6 +858,12 @@ def selftest(rom, A, full=False):
             e.launch(v); check(f'Launch RPM {v:g}: the plain cut decides', hold(rpm=7390 if v > 7000 else 2980) == 'prev')
         e.launch(3000.0); en = f32(e.ram if e.en_at >= 0xFFFF0000 else e.rom, e.en_at & 0xFFFF if e.en_at >= 0xFFFF0000 else e.en_at)
         e.w(e.en_at, 0.0); check('ignition cut off: the plain path', hold() == 'prev'); e.w(e.en_at, 1.0)
+        up(); [hold(rpm=2900) for _ in range(40)]; share = e.r(S + 0x10); hold(rpm=2600); hold(rpm=2900)
+        check('out of the window and back in the same clutch press: the share it had found', share - 0.01 < e.r(S + 0x10) < share + 0.06 and share > f32(e.rom, TBL['FF0']) + 0.02, f'{share:.3f} {e.r(S + 0x10):.3f}')
+        up(); hold(); check('  the next clutch press starts afresh', abs(e.r(S + 0x10) - f32(e.rom, TBL['FF0'])) < 0.03)
+        for k, v in (('OHEN', 1.0), ('OHT1', 95.0)): e.w(IG.OH_TBL[k], v)
+        check('overheat protection lowering the limit: the plain cut decides', hold(ect=96) == 'prev' and e.b(5) == 0)
+        check('  not below its start temperature', hold(ect=94) != 'prev'); e.w(IG.OH_TBL['OHEN'], 0.0); check('  nor switched off', hold(ect=96) != 'prev')
         up(); hold(); check('over the ceiling: always skipped', all(hold(rpm=3160) == 'cut' for _ in range(40)))
         # ---- coil charge time
         n0 = 800; e.ram[DWELL_RAM - 0xFFFF0000:DWELL_RAM - 0xFFFF0000 + 2] = struct.pack('>H', n0); up()
@@ -1142,3 +1142,6 @@ def check_form(d):
         if not lo <= v <= hi: raise ValueError(f'Launch pops: {NAMES[k]} must be {lo:g}-{hi:g}')
         out[k] = v
     return out
+
+
+_core.PL.wrap(globals())

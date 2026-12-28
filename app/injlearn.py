@@ -1,10 +1,10 @@
-"""Injector learning (LFJ1EE).
+"""Injector learning. The addresses below are LFJ1EE's; where(A) has each calibration's.
 
 The ECU learns, while you drive in closed loop, how far IPW Base (the injector flow constant) and the Injector
 Battery Offset (dead time) are off; NC Patcher reads what it learned over OBD (engine running or not) and writes
 corrected values into your file.
 
-What the stock LFJ1EE code does:
+What the stock code does:
   FFFF7484  injector constant = IPW Base (0xCB62C) x Injector Scaling(pressure)       (0x446AA)
   FFFF7498  dead time, ms = Injector Battery Offset(pressure FFFF748C, battery FFFF6C5C) (0x446EA; to the timer in
             0.25 us ticks, added to every injection)
@@ -19,31 +19,34 @@ one, so they never learned. remove() and a new save clean those files up.
 
 The model. With the true flow constant K' and dead time DT', closed loop makes the trims c = 1 + STFT + LTFT (the ECU
 adds them, 0x45A1A) such that the delivered fuel matches the request:  (PW + DT - DT') / K' = PW / (c K)   ->
-    y = 1/c = a + s * u,   u = 1/PW,   a = K/K',   s = a (DT - DT')
-so a straight line of 1/trim against 1/pulse width gives both: the flow error from where it crosses (a) and the dead
-time error from its slope. The ECU keeps, per pressure band (4 bands of the Battery Offset's pressure axis), the sums
-of w, u, y, uu, uy; the app solves one flow factor for all bands and a dead time error per band.
-  new IPW Base = IPW Base / a         new Battery Offset (that band, every voltage) = old - s/a   (limited per step)
+    y = c = 1/a + s * u,   u = c/PW,   a = K/K',   s = DT' - DT
+so a straight line of the trim against c/PW gives both: the flow error from where it crosses (1/a) and the dead time
+error from its slope. The ECU keeps, per pressure band (4 bands of the Battery Offset's pressure axis), the sums of
+w, u, y, uu, uy; the app solves one flow factor for all bands and a dead time error per band.
+  new IPW Base = IPW Base / a         new Battery Offset (that band, every voltage) = old + s   (limited per step)
+u has to be c/PW, the pulse before the trims: they are never still, and with 1/PW (2.3 beta) every movement shifted both
+ends of the line, so right injectors were read as 5 to 15 % too small.
 Note: any fueling error that is the same at every pulse width (MAF scaling after an intake change, too) lands in
 IPW Base. That keeps closed loop centred, but it is not only the injectors.
 
 Learns only: closed loop, coolant >= 70 C, 800-5000 rpm, battery 12-15.5 V, short term trim within +-25 %, pulse
-width >= 0.5 ms and 2 % clear of the file's minimum (IPW Min 0xCABA4; the one in use is at FFFF7470): the ECU holds
-shorter ones there, so the trims change nothing and would be read as a dead time error. Halves a band's sums at 30000
+width >= 0.5 ms, and before the trims 15 % clear of the file's minimum (IPW Min 0xCABA4; the one in use is at FFFF7470):
+the ECU holds shorter ones there, so the trims change nothing and would be read as a dead time error. Halves a band's sums at 30000
 samples (50 minutes in that band), so old driving fades out.
 
 Kept through key-off if the ECU keeps its keep-alive RAM (FFFF2000 holds its AA55 signature; LTFT lives there):
-the learner's own 88 bytes FFFF3E40-3E97: +0 u16 signature, +2 u8 calls since the last sample, +4 f32 the IPW Base it
-learned against, +8 20 x f32 the sums. A different IPW Base in the file (after you flash new values), or a bad signature,
-clears it. (Not FFFF2BAA-2BFF, as before: the factory's 21 fault records are at FFFF2BA0-33FD.)
+the learner's own 92 bytes FFFF3E40-3E9B: +0 u16 signature, +2 u8 calls since the last sample, +4 f32 the IPW Base it
+learned against, +8 20 x f32 the sums, +88 f32 the Battery Offset cells added up. A different IPW Base or Battery Offset
+in the file (after you flash new values), or a bad signature, clears it. (Not FFFF2BAA-2BFF, as before: the factory's 21 fault records are at FFFF2BA0-33FD.)
 
 Read over OBD (mode $01, engine running is fine), through the public OBD live data patch's pass-on pointers (as the
-ECU torque PIDs do): EC = index 0-20, ED = the f32 at that index (0 = IPW Base learned against, 1-20 = the sums),
-then the index moves on. Ask "01 EC ED" 21 times.
+ECU torque PIDs do): EC = index 0-21, ED = the f32 at that index (0 = IPW Base learned against, 1-20 = the sums, 21 = the
+Battery Offset cells added up), then the index moves on. Ask "01 EC ED" 22 times. (2.3 beta had 21 and other sums.)
 
-Flash 0xFB000-0xFB3FF (free in the stock file and in romdrop's; no code points into it). RAM FFFFAC9F (read index).
+Flash 0xFB000-0xFB3FF (free in the stock file and in romdrop's; no code points into it; elsewhere on some calibrations). RAM FFFFAC9F (read index).
 """
 import struct
+from types import SimpleNamespace
 
 import core as _core
 
@@ -52,36 +55,49 @@ _load = _core._load          # scripts/, tools/ and tests/ modules by file: one 
 
 
 SA = _load('scripts/sh_asm.py', 'sh_asm')
+AD = _load('scripts/addrs.py', 'addrs')
 OB = _load('scripts/build_obdpid.py', 'build_obdpid')
 LY = _load('scripts/layout.py', 'layout')
 
-AREA, AREA_END = 0xFB000, 0xFB400
-PREV = AREA                                 # 3 x u32: task entry's routine, PID support / data pointers
-CODE = AREA + 0x10
-TASK_ENTRY, TASK_FN = 0x137F0, 0x446EA       # the dead time routine's call while the engine runs
-OLD_ENTRY = 0x11EA8                          # hooked by versions up to 2.2.1: the start-up list, run once
-IPW_BASE, BATT, BATT_PAX, BATT_VAX = 0xCB62C, 0xCB71C, 0xCB6B8, 0xCB6F8
-CRANK = 0xCAC2C
+AREA, SIZE = 0xFB000, 0x400
+OLD_ENTRY = 0x11EA8                          # LFJ1EE: hooked by versions up to 2.2.1: the start-up list, run once
 NP, NV = 16, 9                              # Battery Offset: pressure x voltage, data[v * 16 + p]
-R = {'CL': 0xFFFF75E8, 'STFT': 0xFFFF75E0, 'LTFT': 0xFFFF75F0, 'PW': 0xFFFF73A4, 'PRESS': 0xFFFF748C,
-     'VBAT': 0xFFFF6C5C, 'PWLEAST': 0xFFFF7470}
-KAM_SIG, KAM_CNT, KAM_BASE, KAM_SUMS, KAM_END = 0xFFFF3E40, 0xFFFF3E42, 0xFFFF3E44, 0xFFFF3E48, 0xFFFF3E98
-SIG = 0x494A                                # 'IJ'
+KAM_SIG, KAM_CNT, KAM_BASE, KAM_SUMS, KAM_END = 0xFFFF3E40, 0xFFFF3E42, 0xFFFF3E44, 0xFFFF3E48, 0xFFFF3E9C
+KAM_DT = 0xFFFF3E98
+SIG = 0x494B                                # 'IK' (sums made by an older version are cleared)
 RAM_IDX = 0xFFFFAC9F
 EVERY = 18                                  # calls per sample
 NB = 4
 BANDS = (20.0, 45.0, 65.0)                  # pressure band edges (the Battery Offset's pressure axis units)
 PIDS = (0xEC, 0xED)
-NIDX = 1 + 5 * NB
-COND = {'ECT': 70.0, 'RPMLO': 800.0, 'RPMHI': 5000.0, 'VLO': 12.0, 'VHI': 15.5, 'STFT': 25.0, 'PWMIN': 0.5, 'CLEAR': 1.02,
+NIDX = 2 + 5 * NB
+MIN_KNOWN = 150.0                           # samples' worth of spread in the pulses before flow and dead time can be told apart
+COND = {'ECT': 70.0, 'RPMLO': 800.0, 'RPMHI': 5000.0, 'VLO': 12.0, 'VHI': 15.5, 'STFT': 25.0, 'PWMIN': 0.5, 'CLEAR': 1.15,
         'DECAY': 30000.0}
-assert KAM_SUMS + 4 * 5 * NB == KAM_END
-assert not any(a < AREA_END and AREA < e for a, e in LY.FLASH.values())
+assert KAM_SUMS + 4 * 5 * NB == KAM_DT == KAM_END - 4
+assert not any(a < AREA + SIZE and AREA < e for a, e in LY.FLASH.values())
 assert not any(lo <= p <= hi for p in PIDS for lo, hi in OB.RANGES)
 
 
 def supported(A):
-    return bool(A) and A.get('cal') == 'LFJ1EE' and bool(A.get('ect'))
+    return AD.extra(A, 'inject') is not None and bool(A.get('ect'))
+
+
+def _where(A):
+    x = AD.extra(A, 'inject'); a = x['area']
+    return SimpleNamespace(
+        AREA=a, AREA_END=a + SIZE, PREV=a, CODE=a + 0x10,               # PREV: 3 x u32: task entry's routine, PID support / data pointers
+        TASK_ENTRY=x['lit'], TASK_FN=x['fn'], ENTRIES=(x['lit'],) + ((OLD_ENTRY,) if A['cal'] == 'LFJ1EE' else ()),     # its call while the engine runs
+        IPW_BASE=x['ipw'], BATT=x['batt'], BATT_PAX=x['batt_pax'], BATT_VAX=x['batt_vax'], CRANK=x['crank'],
+        R={'CL': x['closed'], 'STFT': x['stft'], 'LTFT': x['ltft'], 'PW': x['pw'], 'PRESS': x['press'], 'VBAT': x['volts'], 'PWLEAST': x['least']})
+
+
+where = AD.by_extra('inject', _where)
+
+
+def ipw_base(rom):
+    """IPW Base in this file"""
+    return struct.unpack_from('>f', rom, where(AD.bundled(rom)).IPW_BASE)[0]
 
 
 def obd_installed(rom):
@@ -90,7 +106,7 @@ def obd_installed(rom):
 
 
 def assemble(A):
-    a = SA.Asm(CODE); W = a.w
+    N = where(A); a = SA.Asm(N.CODE); W = a.w
     n = [0]
     def lbl(): n[0] += 1; return f'_L{n[0]}'
     def bf_far(t): L = lbl(); a.br('bt', L); a.br('bra', t); W(0x0009); a.L(L)
@@ -117,6 +133,12 @@ def assemble(A):
     a.lit('movl', 3, 'P_CNT'); W(0x6030); W(0x600C); W(0x7001)              # r0 = calls + 1
     W(0xE100 | EVERY); W(0x3012); a.br('bf', 'CNT'); W(0xE000)              # enough: back to 0
     a.L('CNT'); W(0x2300); bf_far('END')                                    # (the moves leave T alone)
+    # ---- the Battery Offset it learned against: another one -> keep its sum, start again
+    a.lit('movl', 1, 'P_BATT'); W(0xE000 | NP * NV // 2); W(0xF28D)
+    a.L('DL'); W(0xF019); W(0xF200); W(0xF019); W(0xF200); W(0x4010); a.br('bf', 'DL')       # fr2 = all cells, two a turn
+    a.lit('movl', 3, 'P_KDT'); W(0xF038); W(0xF024); a.br('bt', 'DTOK')
+    a.br('bra', 'RESET'); W(0xF32A)
+    a.L('DTOK')
     # ---- when to learn
     a.lit('movl', 1, 'P_CL'); W(0x6010); W(0x8801); bf_far('END')          # closed loop
     fld(0, 'P_ECT'); fconst(1, 'C_ECT'); W(0xF015); bf_far('END')           # coolant > 70 (NaN: no)
@@ -126,15 +148,14 @@ def assemble(A):
     fconst(1, 'C_VHI'); W(0xF105); bf_far('END')                            # < 15.5 V
     fld(0, 'P_STFT'); W(0xF05D); fconst(1, 'C_STMAX'); W(0xF105); bf_far('END')   # |STFT| < 25 %
     fld(4, 'P_PW'); fconst(1, 'C_PWMIN'); W(0xF415); bf_far('END')          # PW > 0.5 ms (fr4 = PW)
-    fld(1, 'P_LEAST'); fconst(0, 'C_CLEAR'); W(0xF102); W(0xF415); bf_far('END')   # and not held at the file's minimum
-    # ---- y = 1 / (1 + (STFT + LTFT) / 100), u = 1 / PW
+    fld(7, 'P_LEAST'); W(0xF475); bf_far('END')                             # and not held at the file's minimum (fr7)
+    # ---- y = c = 1 + (STFT + LTFT) / 100, u = c / PW
     fconst(1, 'C_001'); W(0xF29D)                                           # fr1 = 0.01, fr2 = 1
     fld(0, 'P_STFT'); fld(3, 'P_LTFT'); W(0xF030)                           # fr0 = STFT + LTFT
     W(0xF012); W(0xF020)                                                    # fr0 = c
     fconst(1, 'C_CMIN'); W(0xF015); bf_far('END')                           # c > 0.5 (NaN: no)
-    W(0xF52C); W(0xF503)                                                    # fr5 = y = 1 / c
-    W(0xF62C); W(0xF643)                                                    # fr6 = u = 1 / PW
-    W(0xF664); bf_far('END')                                                # NaN u -> no
+    W(0xF50C); W(0xF60C); W(0xF643)                                         # fr5 = y = c, fr6 = u = c / PW
+    fconst(1, 'C_CLEAR'); W(0xF172); W(0xF162); W(0xF215); bf_far('END')    # 1 > 1.15 x minimum x u (NaN: no)
     # ---- pressure band: 0..3
     fld(0, 'P_PRESS'); W(0xE200)                                            # r2 = band (r0 is used by mova)
     for i, sym in enumerate(('C_B1', 'C_B2', 'C_B3')):
@@ -164,7 +185,7 @@ def assemble(A):
     W(0x6043); W(0x600E); W(0x7014); W(0xE102); W(0x3012); a.br('bt', 'DO')
     W(0x6303)                                                               # r3 = 0 (EC) / 1 (ED)
     a.lit('movl', 1, 'P_IDX'); W(0x6010); W(0x600C)                         # r0 = index
-    W(0xE200 | NIDX); W(0x3022); a.br('bf', 'IOK'); W(0xE000)               # >= 21 (garbage at power-up) -> 0
+    W(0xE200 | NIDX); W(0x3022); a.br('bf', 'IOK'); W(0xE000)               # past the end (garbage at power-up) -> 0
     a.L('IOK')
     W(0x2338); a.br('bf', 'VAL')                                            # ED?
     W(0x8050); W(0x000B); W(0xE001)                                         # EC: buf[0] = index ; 1 byte
@@ -178,64 +199,75 @@ def assemble(A):
     a.L('DO'); a.lit('movl', 1, 'P_PDATA'); W(0x6112); W(0x412B); W(0x0009)
 
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
-    a.pool([('P_PREVT', P(PREV)), ('P_PSUP', P(PREV + 4)), ('P_PDATA', P(PREV + 8)),
-            ('P_IPWB', P(IPW_BASE)), ('P_SIG', P(KAM_SIG)), ('P_CNT', P(KAM_CNT)), ('C_SIG', P(SIG)), ('P_KBASE', P(KAM_BASE)), ('P_SUMS', P(KAM_SUMS)),
-            ('P_CL', P(R['CL'])), ('P_ECT', P(A['ect'])), ('P_RPM', P(A['rpm'])), ('P_VBAT', P(R['VBAT'])),
-            ('P_STFT', P(R['STFT'])), ('P_LTFT', P(R['LTFT'])), ('P_PW', P(R['PW'])), ('P_LEAST', P(R['PWLEAST'])), ('P_PRESS', P(R['PRESS'])),
+    a.pool([('P_PREVT', P(N.PREV)), ('P_PSUP', P(N.PREV + 4)), ('P_PDATA', P(N.PREV + 8)),
+            ('P_IPWB', P(N.IPW_BASE)), ('P_SIG', P(KAM_SIG)), ('P_CNT', P(KAM_CNT)), ('C_SIG', P(SIG)), ('P_KBASE', P(KAM_BASE)), ('P_SUMS', P(KAM_SUMS)),
+            ('P_KDT', P(KAM_DT)), ('P_BATT', P(N.BATT)),
+            ('P_CL', P(N.R['CL'])), ('P_ECT', P(A['ect'])), ('P_RPM', P(A['rpm'])), ('P_VBAT', P(N.R['VBAT'])),
+            ('P_STFT', P(N.R['STFT'])), ('P_LTFT', P(N.R['LTFT'])), ('P_PW', P(N.R['PW'])), ('P_LEAST', P(N.R['PWLEAST'])), ('P_PRESS', P(N.R['PRESS'])),
             ('P_IDX', P(RAM_IDX)),
             ('C_ECT', F(COND['ECT'])), ('C_RLO', F(COND['RPMLO'])), ('C_RHI', F(COND['RPMHI'])), ('C_VLO', F(COND['VLO'])),
             ('C_VHI', F(COND['VHI'])), ('C_STMAX', F(COND['STFT'])), ('C_PWMIN', F(COND['PWMIN'])), ('C_CLEAR', F(COND['CLEAR'])), ('C_001', F(0.01)),
             ('C_CMIN', F(0.5)), ('C_B1', F(BANDS[0])), ('C_B2', F(BANDS[1])), ('C_B3', F(BANDS[2])),
             ('C_DECAY', F(COND['DECAY'])), ('C_HALF', F(0.5))])
     code = a.assemble()
-    assert CODE + len(code) <= AREA_END, f'injector learning code too long (ends 0x{CODE + len(code):05X})'
+    assert N.CODE + len(code) <= N.AREA_END, f'injector learning code too long (ends 0x{N.CODE + len(code):05X})'
     return code, a.labels
 
 
-def _entry(rom):
+def _entry(rom, N):
     """where the learner is hooked in this file (OLD_ENTRY: a version that never learned), or None"""
-    return next((a for a in (TASK_ENTRY, OLD_ENTRY) if struct.unpack_from('>I', rom, a)[0] == CODE), None)
+    return next((a for a in N.ENTRIES if struct.unpack_from('>I', rom, a)[0] == N.CODE), None)
 
 
 def installed(rom, A=None):
-    return _entry(rom) is not None
+    A = A or AD.bundled(rom)
+    return supported(A) and _entry(rom, where(A)) is not None
 
 
 def remove(rom, A=None):
-    at = _entry(rom)
-    if at is None: return False
-    rom[at:at + 4] = rom[PREV:PREV + 4]
-    rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[PREV + 4:PREV + 12]
-    rom[AREA:AREA_END] = b'\xFF' * (AREA_END - AREA)
+    A = A or AD.bundled(rom)
+    if not installed(rom, A): return False
+    N = where(A); at = _entry(rom, N)
+    rom[at:at + 4] = rom[N.PREV:N.PREV + 4]
+    rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[N.PREV + 4:N.PREV + 12]
+    rom[N.AREA:N.AREA_END] = b'\xFF' * (N.AREA_END - N.AREA)
     return True
 
 
 def install(rom, A):
-    assert supported(A), 'injector learning: LFJ1EE only'
-    remove(rom, A)
-    assert struct.unpack_from('>I', rom, TASK_ENTRY)[0] == TASK_FN, \
-        f'0x{TASK_ENTRY:05X} does not hold the injector dead time routine 0x{TASK_FN:05X} - refusing'
+    assert supported(A), 'injector learning: not ported to this calibration'
+    remove(rom, A); N = where(A)
+    assert struct.unpack_from('>I', rom, N.TASK_ENTRY)[0] == N.TASK_FN, \
+        f'0x{N.TASK_ENTRY:05X} does not hold the injector dead time routine 0x{N.TASK_FN:05X} - refusing'
     assert obd_installed(rom), 'injector learning is read through the OBD live data patch: tick it too'
-    assert all(b == 0xFF for b in rom[AREA:AREA_END]), f'flash 0x{AREA:05X}-0x{AREA_END - 1:05X} is not empty'
+    assert all(b == 0xFF for b in rom[N.AREA:N.AREA_END]), f'flash 0x{N.AREA:05X}-0x{N.AREA_END - 1:05X} is not empty'
     code, L = assemble(A)
-    rom[PREV:PREV + 4] = struct.pack('>I', TASK_FN)
-    rom[PREV + 4:PREV + 12] = rom[OB.ORIG_SUP:OB.ORIG_SUP + 8]
-    rom[CODE:CODE + len(code)] = code
-    rom[TASK_ENTRY:TASK_ENTRY + 4] = struct.pack('>I', L['TASK'])
+    rom[N.PREV:N.PREV + 4] = struct.pack('>I', N.TASK_FN)
+    rom[N.PREV + 4:N.PREV + 12] = rom[OB.ORIG_SUP:OB.ORIG_SUP + 8]
+    rom[N.CODE:N.CODE + len(code)] = code
+    rom[N.TASK_ENTRY:N.TASK_ENTRY + 4] = struct.pack('>I', L['TASK'])
     rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = struct.pack('>2I', L['SUP'], L['DATA'])
     return ['injector learning: learns IPW Base and dead time in closed loop; read it with NC Patcher']
 
 
 # ---------------------------------------------------------------- the app side: solve, show, apply
 def parse(values):
-    """values {index: f32} (21 of them) -> {'base': IPW Base learned against, 'bands': [(w, u, y, uu, uy) x 4]}"""
+    """values {index: f32} -> {'base': IPW Base learned against, 'batt': its Battery Offset cells added up, 'bands': [(w, u, y, uu, uy) x 4]}"""
     if any(i not in values for i in range(NIDX)): raise ValueError('incomplete read')
-    return {'base': values[0], 'bands': [tuple(values[1 + 5 * b + k] for k in range(5)) for b in range(NB)]}
+    return {'base': values[0], 'batt': values[NIDX - 1], 'bands': [tuple(values[1 + 5 * b + k] for k in range(5)) for b in range(NB)]}
 
 
-def solve(learned, min_w=500.0, min_spread=0.02):
+def why_not(rom, learned):
+    """what the car learned belongs to other injector data than this file's -> the reason, or None"""
+    f = lambda a, n=1: struct.unpack_from(f'>{n}f', rom, a); N = where(AD.bundled(rom))
+    if abs(learned['base'] - f(N.IPW_BASE)[0]) >= 1e-4: return 'a different IPW Base'
+    if abs(learned['batt'] - sum(f(N.BATT, NP * NV))) >= 0.01: return 'a different Injector Battery Offset'
+
+
+def solve(learned, min_w=500.0, min_spread=0.02, min_known=MIN_KNOWN):
     """-> {'a': flow factor K/K' (1 = right), 'dt': [dead time error ms per band or None], 'w': [...], 'ok': bool}.
-    One a for all bands; a band's dead time is solved only if its pulse widths spread enough."""
+    One a for all bands, from those with enough samples and enough spread in their pulse widths; the rest say nothing: a
+    few minutes at one speed fit any flow with some dead time."""
     num = den = 0.0; slopes = []
     for w, u, y, uu, uy in learned['bands']:
         if not (w == w) or w < min_w:
@@ -244,17 +276,11 @@ def solve(learned, min_w=500.0, min_spread=0.02):
         mu = u / w
         if var > (min_spread * mu) ** 2 and uu > 0:                  # slope known: this band's line
             num += y - u * uy / uu; den += w - u * u / uu; slopes.append((u, uu, uy))
-        else:                                                       # one pulse width only: just the level
-            num += y; den += w; slopes.append(('level', w, y))
-    if den <= 0: return {'a': None, 'dt': [None] * NB, 'w': [b[0] for b in learned['bands']], 'ok': False}
-    a = num / den
-    dts = []
-    for sl in slopes:
-        if sl is None or sl[0] == 'level': dts.append(None); continue
-        u, uu, uy = sl
-        s = (uy - a * u) / uu
-        dts.append(s / a)                                           # DT_applied - DT_true, ms
-    return {'a': a, 'dt': dts, 'w': [b[0] for b in learned['bands']], 'ok': True}
+        else: slopes.append(None)                                   # one pulse width only
+    if den < min_known: return {'a': None, 'dt': [None] * NB, 'w': [b[0] for b in learned['bands']], 'ok': False}
+    b = num / den
+    dts = [None if sl is None else (b * sl[0] - sl[2]) / sl[1] for sl in slopes]                # DT_applied - DT_true, ms
+    return {'a': 1 / b, 'dt': dts, 'w': [b[0] for b in learned['bands']], 'ok': True}
 
 
 def band_of(p):
@@ -264,39 +290,53 @@ def band_of(p):
 def proposal(rom, res, max_flow=0.08, max_dt=0.3, crank=True):
     """the new values for this file (limited per step) -> dict with old/new for review"""
     f = lambda a: struct.unpack_from('>f', rom, a)[0]
-    base = f(IPW_BASE)
+    N = where(AD.bundled(rom)); base = f(N.IPW_BASE)
     a = res['a']; out = {'base_old': base, 'base_new': base, 'flow_pct': 0.0, 'dt_ms': [0.0] * NB, 'crank': crank}
     if a:
         fac = max(1 - max_flow, min(1 + max_flow, 1 / a))
         out['base_new'] = base * fac; out['flow_pct'] = (fac - 1) * 100
     for b, d in enumerate(res['dt']):
         if d is not None: out['dt_ms'][b] = -max(-max_dt, min(max_dt, d))     # add to the table: DT_true - DT_applied
-    pax = struct.unpack_from(f'>{NP}f', rom, BATT_PAX)
-    out['batt_old'] = list(struct.unpack_from(f'>{NP * NV}f', rom, BATT))
+    pax = struct.unpack_from(f'>{NP}f', rom, N.BATT_PAX)
+    out['batt_old'] = list(struct.unpack_from(f'>{NP * NV}f', rom, N.BATT))
+    out['was'] = _was(rom)
     out['batt_new'] = [max(0.0, v + out['dt_ms'][band_of(pax[i % NP])]) for i, v in enumerate(out['batt_old'])]
     return out
 
 
+def _was(rom):
+    N = where(AD.bundled(rom)); return bytes(rom[N.IPW_BASE:N.IPW_BASE + 4] + rom[N.BATT:N.BATT + 4 * NP * NV])
+
+
 def apply(rom, prop):
-    """write the proposal into the file (bytearray); cranking fuel follows IPW Base when prop['crank']"""
-    fac = prop['base_new'] / prop['base_old'] if prop['base_old'] else 1.0
-    rom[IPW_BASE:IPW_BASE + 4] = struct.pack('>f', prop['base_new'])
-    rom[BATT:BATT + 4 * NP * NV] = struct.pack(f'>{NP * NV}f', *prop['batt_new'])
+    """write the proposal into the file (bytearray) it was worked out for; cranking fuel follows IPW Base when prop['crank']"""
+    if not installed(rom) or _was(rom) != prop['was']:
+        raise ValueError('This is not the file the change was worked out for, or its injector data was changed since. Read the injector learning again.')
+    fac = prop['base_new'] / prop['base_old'] if prop['base_old'] else 1.0; N = where(AD.bundled(rom))
+    rom[N.IPW_BASE:N.IPW_BASE + 4] = struct.pack('>f', prop['base_new'])
+    rom[N.BATT:N.BATT + 4 * NP * NV] = struct.pack(f'>{NP * NV}f', *prop['batt_new'])
     if prop['crank'] and abs(fac - 1) > 1e-9:
-        c = struct.unpack_from('>15f', rom, CRANK)
-        rom[CRANK:CRANK + 60] = struct.pack('>15f', *(x * fac for x in c))
+        c = struct.unpack_from('>15f', rom, N.CRANK)
+        rom[N.CRANK:N.CRANK + 60] = struct.pack('>15f', *(x * fac for x in c))
 
 
 def read_learned(pt, tries=3):
-    """over a J2534 / OBDX link: '01 EC ED' until all 21 values are in -> {index: f32}"""
-    vals = {}
+    """over any link: '01 EC ED' until all values are in -> {index: f32}. `tries` lost answers in a row end it"""
+    vals, lost = {}, 0
     for _ in range(NIDX * tries):
         r = pt.request(bytes([0x01, 0xEC, 0xED]))
-        if not r or r[0] != 0x41: raise RuntimeError('the ECU did not answer the injector learning PIDs (is it flashed?)')
+        if not r or r[0] != 0x41:
+            lost += 1
+            if lost >= tries: raise RuntimeError('the ECU did not answer the injector learning PIDs (is it flashed?)')
+            continue
+        lost = 0
         try:
             i = r.index(0xEC); idx = r[i + 1]; j = r.index(0xED, i + 2); v = struct.unpack('>f', bytes(r[j + 1:j + 5]))[0]
         except (ValueError, struct.error):
             raise RuntimeError(f'unexpected reply {bytes(r).hex()}')
+        if idx in vals and len(vals) == NIDX - 1 and max(vals) == NIDX - 2:
+            raise RuntimeError('the car has the injector learning of an older NC Patcher, which asked for too much fuel. '
+                               'Save the file again with this version, flash it and drive.')
         vals[idx] = v
         if len(vals) >= NIDX: break
     return vals
@@ -307,43 +347,27 @@ def selftest(rom, A, quick=False):
     E = _load('tests/sh2emu.py', 'sh2emu')
     CPU, f2b, b2f = E.CPU, E.f2b, E.b2f
 
-    class XCPU(CPU):
-        FPUL = 0
-        def step(self, pc, slot=False):
-            if pc == TASK_FN and not slot: return self.PR                   # the factory routine: not under test here
-            op = struct.unpack_from('>H', self.rom, pc)[0]; n, m = (op >> 8) & 15, (op >> 4) & 15
-            if op & 0xF0FF == 0x4022: self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', self.PR)); return pc + 2
-            if op & 0xF0FF == 0x4026: self.PR = struct.unpack('>I', self.mem(self.r[n], 4))[0]; self.setr(n, self.r[n] + 4); return pc + 2
-            if op & 0xF0FF == 0x400B: t = self.r[n]; self.PR = pc + 4; self.step(pc + 2, True); return t
-            if op & 0xF00F == 0xF004: self.T = int(self.fr[n] == self.fr[m]); return pc + 2
-            if op & 0xF00F == 0x600E: self.setr(n, self.sx8(self.r[m] & 0xFF)); return pc + 2
-            if op & 0xF00F == 0x2002: self.wmem(self.r[n], struct.pack('>I', self.r[m])); return pc + 2
-            return super().step(pc, slot)
-        def call(self, a, stop_at=None):
-            self.PR = 0xDEAD0; pc = a; k = 0; self.stopped = False
-            while pc != 0xDEAD0:
-                if pc == stop_at: self.stopped = True; break
-                pc = self.step(pc); k += 1; assert k < 5000, 'runaway'
-            return self
+    N = where(A)
+    class XCPU(CPU): stubs = {N.TASK_FN: lambda c: c.PR}                  # the factory routine: not under test here
 
-    rom = bytearray(rom); ram = bytearray(0x10000)
+    rom = E.Rom(rom); ram = bytearray(0x10000)
     S = lambda a, d: ram.__setitem__(slice(a - 0xFFFF0000, a - 0xFFFF0000 + len(d)), d)
     RD = lambda a, k: bytes(ram[a - 0xFFFF0000:a - 0xFFFF0000 + k])
     fails = []
     def check(name, cond, info=''):
         if not cond: fails.append(f'FAIL  {name} {info}')
     code, L = assemble(A)
-    check('hooks in place', _entry(rom) == TASK_ENTRY and L['TASK'] == CODE and struct.unpack_from('>2I', rom, OB.ORIG_SUP) == (L['SUP'], L['DATA']))
+    check('hooks in place', _entry(rom, N) == N.TASK_ENTRY and L['TASK'] == N.CODE and struct.unpack_from('>2I', rom, OB.ORIG_SUP) == (L['SUP'], L['DATA']))
     if fails: return 'SOME FAILED', fails
-    psup, pdata = struct.unpack_from('>2I', rom, PREV + 4)
+    psup, pdata = struct.unpack_from('>2I', rom, N.PREV + 4)
 
     def task():
         c = XCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(L['TASK']); assert c.r[15] == 0xFFFFE000, 'stack'
         return c
     def sample(pw, press, c_trim, stft=None, ect=85.0, rpm=2500.0, v=14.0, cl=1):
         st = (c_trim - 1.03) * 100 if stft is None else stft          # LTFT +3 %, the rest in STFT
-        S(R['CL'], bytes([cl])); S(A['ect'], f2b(ect)); S(A['rpm'], f2b(rpm)); S(R['VBAT'], f2b(v))
-        S(R['STFT'], f2b(st)); S(R['LTFT'], f2b(3.0)); S(R['PW'], f2b(pw)); S(R['PRESS'], f2b(press))
+        S(N.R['CL'], bytes([cl])); S(A['ect'], f2b(ect)); S(A['rpm'], f2b(rpm)); S(N.R['VBAT'], f2b(v))
+        S(N.R['STFT'], f2b(st)); S(N.R['LTFT'], f2b(3.0)); S(N.R['PW'], f2b(pw)); S(N.R['PRESS'], f2b(press))
         S(KAM_CNT, bytes([EVERY - 1])); task()
     def pid(p):
         BUF = 0xFFFFB000; S(BUF, b'\xAA' * 6)
@@ -357,7 +381,7 @@ def selftest(rom, A, quick=False):
         return vals
     def sums(): return [b2f(RD(KAM_SUMS + 4 * i, 4)) for i in range(5 * NB)]
 
-    base = struct.unpack_from('>f', rom, IPW_BASE)[0]
+    base = struct.unpack_from('>f', rom, N.IPW_BASE)[0]
     # first call: fresh keep-alive (garbage) -> reset, signature, base copy
     S(KAM_SIG, b'\x12\x34'); S(KAM_SUMS, b'\x7f' * 80)
     sample(3.0, 50.0, 1.0, cl=0)
@@ -372,11 +396,25 @@ def selftest(rom, A, quick=False):
     for k in range(400 if quick else 1600):
         b = k % NB; pw = rnd.uniform(0.8, 9.0); y = a_true * (1 + dt_err[b] / pw)
         sample(pw, press_of[b] + rnd.uniform(-3, 3), 1 / y)
-    res = solve(parse(read_all()), min_w=50)
+    res = solve(parse(read_all()), min_w=50, min_known=20)
     check('flow factor recovered over OBD (EC/ED)', res['ok'] and abs(res['a'] - a_true) < 0.002, f'{res["a"]} vs {a_true}')
     for b in range(NB):
         check(f'  band {b} dead time error recovered', res['dt'][b] is not None and abs(res['dt'][b] - dt_err[b]) < 0.01,
               f'{res["dt"][b]} vs {dt_err[b]}')
+    # trims are never still: with the right injectors, moving 4 % either way, there is nothing to correct
+    S(KAM_SIG, b'\0\0'); sample(3.0, 50.0, 1.0, cl=0)
+    for k in range(400 if quick else 1600):
+        load = rnd.uniform(0.9, 6.0); c = 1.04 if k % 2 else 0.96
+        if k % 2: load = last
+        last = load; sample(load * c, press_of[k // 2 % NB], c)
+    res = solve(parse(read_all()), min_w=50, min_known=20)
+    check('right injectors, trims moving: nothing to correct', res['ok'] and abs(res['a'] - 1) < 0.003 and all(d is not None and abs(d) < 0.01 for d in res['dt']), str(res))
+    # another Battery Offset in the file: what was learned belongs to the old one
+    s0 = sums(); old = rom[N.BATT:N.BATT + 4]; rom[N.BATT:N.BATT + 4] = f2b(b2f(old) + 0.2)
+    for _ in range(3): sample(3.0, 50.0, 1.0)
+    check('Battery Offset changed: learning starts again', s0[5] > 50 and sum(sums()[0::5]) < 4, str(sums()[0::5]))
+    rom[N.BATT:N.BATT + 4] = old
+    for _ in range(3): sample(3.0, 50.0, 1.0)
     s0 = sums()
     for cond, kw in (('cold engine', dict(ect=40.0)), ('high rpm', dict(rpm=6000.0)), ('low battery', dict(v=11.0)),
                      ('big STFT', dict(stft=40.0)), ('tiny pulse', dict()), ('NaN trims', dict(stft=float('nan')))):
@@ -390,9 +428,9 @@ def selftest(rom, A, quick=False):
     S(KAM_SUMS, f2b(30001.0)); sample(3.0, 10.0, 1.0)
     check('a band halves at 30000 samples', abs(b2f(RD(KAM_SUMS, 4)) - 15001.0) < 1.0, f'{b2f(RD(KAM_SUMS, 4))}')
     # a new IPW Base in the file: learning starts again
-    rom[IPW_BASE:IPW_BASE + 4] = f2b(base * 1.05); sample(3.0, 50.0, 1.0, cl=0)
+    rom[N.IPW_BASE:N.IPW_BASE + 4] = f2b(base * 1.05); sample(3.0, 50.0, 1.0, cl=0)
     check('new IPW Base flashed: learning cleared', all(x == 0.0 for x in sums()) and abs(b2f(RD(KAM_BASE, 4)) - base * 1.05) < 1e-4)
-    rom[IPW_BASE:IPW_BASE + 4] = f2b(base)
+    rom[N.IPW_BASE:N.IPW_BASE + 4] = f2b(base)
     # PID pass-on and the index wrap
     for p in (0xE9, 0xF1, 0x0C, 0xEB, 0xEE):
         c, _ = pid(p); check(f'PID {p:02X} passed on', c.stopped and c.r[4] == p)
@@ -403,18 +441,32 @@ def selftest(rom, A, quick=False):
     check('flow change limited to 8 % per step', abs(prop['flow_pct'] - 8.0) < 1e-6)
     check('dead time change limited to 0.3 ms, sign: table = applied - error', prop['dt_ms'] == [-0.3, 0.0, 0.1, 0.0])
     r2 = bytearray(rom); apply(r2, prop)
-    pax = struct.unpack_from(f'>{NP}f', rom, BATT_PAX)
+    pax = struct.unpack_from(f'>{NP}f', rom, N.BATT_PAX)
     ok = True
     for i in range(NP * NV):
-        old = struct.unpack_from('>f', rom, BATT + 4 * i)[0]; new = struct.unpack_from('>f', r2, BATT + 4 * i)[0]
+        old = struct.unpack_from('>f', rom, N.BATT + 4 * i)[0]; new = struct.unpack_from('>f', r2, N.BATT + 4 * i)[0]
         ok &= abs(new - max(0.0, old + prop['dt_ms'][band_of(pax[i % NP])])) < 1e-5
     check('Battery Offset cells move by their band, every voltage', ok)
-    c0 = struct.unpack_from('>15f', rom, CRANK); c1 = struct.unpack_from('>15f', r2, CRANK)
+    c0 = struct.unpack_from('>15f', rom, N.CRANK); c1 = struct.unpack_from('>15f', r2, N.CRANK)
     check('cranking fuel scaled with IPW Base', all(abs(b / a_ - 1.08) < 1e-5 for a_, b in zip(c0, c1) if a_))
+    try: apply(r2, prop); check('a change is not put into another file than it was worked out for', False)
+    except ValueError: pass
+    # over the link: a lost answer is asked again, a car with an older version is told apart
+    class Link:
+        def __init__(self, n, lose=()): self.n, self.i, self.k, self.lose = n, 0, 0, lose
+        def request(self, req):
+            i = self.i; self.i = (i + 1) % self.n; self.k += 1
+            return None if self.k in self.lose else bytes([0x41, 0xEC, i, 0xED]) + f2b(float(i))
+    try: got = read_learned(Link(NIDX, (3, 9, 10)))
+    except RuntimeError as e: got = str(e)
+    check('three lost answers: read all the same', got == {i: float(i) for i in range(NIDX)}, str(got)[:90])
+    for what, link in (('no answers', Link(NIDX, range(999))), ('an older version in the car', Link(NIDX - 1))):
+        try: read_learned(link); check(what + ': said so', False)
+        except RuntimeError: pass
     # removal
     cc = bytearray(rom); remove(cc, A)
-    check('removal restores the task entry and the PID pointers', struct.unpack_from('>I', cc, TASK_ENTRY)[0] == TASK_FN
-          and struct.unpack_from('>2I', cc, OB.ORIG_SUP) == (psup, pdata) and all(x == 0xFF for x in cc[AREA:AREA_END]))
+    check('removal restores the task entry and the PID pointers', struct.unpack_from('>I', cc, N.TASK_ENTRY)[0] == N.TASK_FN
+          and struct.unpack_from('>2I', cc, OB.ORIG_SUP) == (psup, pdata) and all(x == 0xFF for x in cc[N.AREA:N.AREA_END]))
     return ('ALL PASS' if not fails else 'SOME FAILED'), fails
 
 
@@ -494,6 +546,9 @@ def attach(app):
         ttk.Button(btn.master, text='Injector learning...', command=lambda: open_window(app)).pack(side='right', padx=(4, 0))
 
 
+MORE = 'Nothing to apply yet: drive more with the engine warm, 5 to 10 minutes of mixed speeds and loads.'
+
+
 def flow_text(flow, prop):
     """flow = % IPW Base needs (+ = the trims are adding fuel everywhere)"""
     if abs(flow) < 0.5: what = 'IPW Base is right (within 0.5 %).'
@@ -504,7 +559,7 @@ def flow_text(flow, prop):
 
 def summary_rows(rom, learned, res):
     """(band label, samples, dead time error ms or '', change ms) for the window / phone"""
-    pax = struct.unpack_from(f'>{NP}f', rom, BATT_PAX)
+    pax = struct.unpack_from(f'>{NP}f', rom, where(AD.bundled(rom)).BATT_PAX)
     edges = (min(pax),) + BANDS + (max(pax),)
     rows = []
     for b in range(NB):
@@ -521,24 +576,23 @@ def open_window(app):
         messagebox.showinfo('NC Patcher', 'Open the file that is in the car in tab 2 first (the one with injector learning).'); return
     if not getattr(app, 'pt', None):
         messagebox.showinfo('NC Patcher', 'Connect to the car in tab 1 first. The engine can be running.'); return
+    if app.running(): messagebox.showinfo('NC Patcher', f'Not now: {app.running()} is running on the ECU.'); return
     try:
         with app.lock: vals = read_learned(app.pt)
         learned = parse(vals)
     except Exception as e:
         messagebox.showerror('NC Patcher', f'Injector learning: could not read it from the car.\n\n{e}'); return
     rom = app.rom
-    base = struct.unpack_from('>f', rom, IPW_BASE)[0]
-    res = solve(learned)
+    base = ipw_base(rom)
+    res = solve(learned); other = why_not(rom, learned)
     w = tk.Toplevel(app); w.title('Injector learning'); w.geometry('760x520')
     top = ttk.Frame(w); top.pack(fill='both', expand=True, padx=10, pady=8)
-    same = abs(learned['base'] - base) < 1e-4
     tot = sum(b[0] for b in learned['bands'] if b[0] == b[0])
     ttk.Label(top, text=f'Read from the car: {int(tot)} samples. IPW Base it learned against: {learned["base"]:.4f}; '
-                        f'in the file in tab 2: {base:.4f}' + ('' if same else '  - NOT THE SAME: open the file that is in the car.'),
+                        f'in the file in tab 2: {base:.4f}' + ('' if not other else '  - NOT THE SAME DATA: open the file that is in the car.'),
               wraplength=720).pack(anchor='w')
-    if not same or not res['ok']:
-        ttk.Label(top, text='Nothing to apply yet: drive more in closed loop (warm engine, normal driving).' if same and not res['ok'] else
-                  'The values were learned against a different IPW Base, so they can\'t be applied to this file.',
+    if other or not res['ok']:
+        ttk.Label(top, text=f'The values were learned against {other}, so they can\'t be applied to this file.' if other else MORE,
                   style='Hint.TLabel', wraplength=720).pack(anchor='w', pady=6)
         return
     prop = proposal(rom, res)
@@ -559,9 +613,10 @@ def open_window(app):
                         'change, too) ends up in IPW Base.', style='Hint.TLabel', wraplength=720).pack(anchor='w')
     def do_apply():
         prop['crank'] = crank.get()
-        r = bytearray(app.rom); apply(r, prop); app.rom = r
-        try: app.editor.find_diffs(); app.editor.fill_tree()
-        except Exception: pass
+        r = bytearray(app.rom)
+        try: apply(r, prop)
+        except ValueError as e: messagebox.showwarning('NC Patcher', str(e), parent=w); return
+        app.put_back({i: b for i, (a, b) in enumerate(zip(app.rom, r)) if a != b})           # an edit like any other: marked, not saved yet
         messagebox.showinfo('NC Patcher', 'Applied to the file in tab 2 (in memory). Save it with "Save patched file..." '
                             '(or Save edited file in tab 3), then flash it. Learning starts again after the flash.', parent=w)
         w.destroy()
@@ -570,3 +625,6 @@ def open_window(app):
 
 import descriptions as _descriptions                # what this patch does (patch tab, both apps)
 _descriptions.EXTRA['injl'] = "The ECU learns your injectors' base pulse and dead time from its own fuel trims while you drive, then the app offers the change for your file."
+
+
+_core.PL.wrap(globals())

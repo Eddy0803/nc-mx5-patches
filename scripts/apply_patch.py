@@ -84,6 +84,10 @@ def main():
         if any(rom[i] ^ delta[i] != 0xFF for i in area if not in_tables(i)):
             sys.exit('this ROM has a different version of this patch (or another patch in the same place) - '
                      'removing it with this file would corrupt it; refusing')
+        if tag == 'igncut':
+            for lit, stock in ((AD.spark_info(A)['term_lit'], A['spark_term']), (AD.dwell_info(A)['dwell_lit'], A['factory_short_dwell'])):
+                if struct.unpack_from('>I', rom, lit)[0] ^ struct.unpack_from('>I', delta, lit)[0] != stock:
+                    sys.exit('something else runs in front of the ignition cut (traction control, for example) - take that out first')
 
     for i in range(6, len(rom)):
         if in_tables(i) and in_free(i):

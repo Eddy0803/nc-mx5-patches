@@ -8,49 +8,14 @@ import sys, struct, os, itertools
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from sh2emu import f2b, CPU, load
+from sh2emu import f2b, CPU, Rom, load
 AD, OB, IG = load('addrs'), load('build_obdpid'), load('build_igncut')
-
-class OCPU(CPU):
-    FPUL = 0
-    def step(self, pc, slot=False):
-        op = struct.unpack_from('>H', self.rom, pc)[0]; n, m = (op >> 8) & 15, (op >> 4) & 15
-        if op & 0xF00F == 0x600E: self.setr(n, self.sx8(self.r[m] & 0xFF)); return pc + 2              # exts.b
-        if op & 0xF00F == 0x6004:                                                                        # mov.b @rm+,rn
-            self.setr(n, self.sx8(self.mem(self.r[m], 1)[0]))
-            if n != m: self.setr(m, self.r[m] + 1)
-            return pc + 2
-        if op & 0xF0FF == 0x4000: self.setr(n, self.r[n] << 1); return pc + 2                          # shll
-        if op & 0xF00F == 0x000D:                                                                        # mov.w @(r0,rm),rn
-            w = struct.unpack('>H', self.mem(self.r[0] + self.r[m], 2))[0]; self.setr(n, w - 65536 if w & 0x8000 else w)
-            return pc + 2
-        if op & 0xF0FF == 0x4019: self.setr(n, self.r[n] >> 8); return pc + 2                          # shlr8
-        if op & 0xF0FF == 0x4011: self.T = int(self.s32(self.r[n]) >= 0); return pc + 2                # cmp/pz
-        if op >> 8 == 0xCA: self.setr(0, self.r[0] ^ (op & 0xFF)); return pc + 2                       # xor #imm,r0
-        if op >> 8 == 0xCB: self.setr(0, self.r[0] | (op & 0xFF)); return pc + 2                       # or #imm,r0
-        if op >> 8 == 0xC8: self.T = int(self.r[0] & (op & 0xFF) == 0); return pc + 2                  # tst #imm,r0
-        if op & 0xF0FF == 0xF03D: self.FPUL = int(self.fr[n]) & 0xFFFFFFFF; return pc + 2              # ftrc
-        if op & 0xF0FF == 0x005A: self.setr(n, self.FPUL); return pc + 2                               # sts fpul,rn
-        if op & 0xF0FF == 0xF09D: self.setf(n, 1.0); return pc + 2                                     # fldi1
-        if op in (0x0018, 0x0008): self.T = int(op == 0x0018); return pc + 2                          # sett / clrt
-        if op & 0xF00F == 0xF00B:                                                                        # fmov.s frm,@-rn
-            self.setr(n, self.r[n] - 4); self.wmem(self.r[n], f2b(self.fr[m])); return pc + 2
-        if op & 0xF0FF == 0x4022:                                                                        # sts.l pr,@-rn
-            self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', self.PR)); return pc + 2
-        if op & 0xF0FF == 0x4026:                                                                        # lds.l @rn+,pr
-            self.PR = struct.unpack('>I', self.mem(self.r[n], 4))[0]; self.setr(n, self.r[n] + 4); return pc + 2
-        if op & 0xF0FF == 0x400B:                                                                        # jsr @rn
-            assert not slot; t = self.r[n]; self.PR = pc + 4; self.step(pc + 2, True); return t
-        if op >> 12 == 0xB:                                                                              # bsr
-            assert not slot; dd = op & 0xFFF; dd = dd - 4096 if dd & 0x800 else dd
-            self.PR = pc + 4; self.step(pc + 2, True); return pc + 4 + dd * 2
-        return super().step(pc, slot)
 
 ok = True
 def check(name, cond, info=''):
     global ok; ok &= bool(cond); print(f'{"PASS" if cond else "FAIL"}  {name} {info}')
 
-rom = bytearray(open(sys.argv[1], 'rb').read())
+with open(sys.argv[1], 'rb') as f: rom = Rom(f.read())
 A = AD.for_rom(rom)
 sites = OB.find_sites(rom)
 check('mode $01 handler recognised (support-check and data literals found once each)', sites is not None,
@@ -75,7 +40,7 @@ BUF, SP0 = 0xFFFFE100, 0xFFFFE000
 def call(entry, r4, r5, image=None):
     """-> ('factory', None) if it handed over to the factory routine, else ('here', r0)"""
     stop = o_sup if entry == LB['SUP'] else o_dat
-    c = OCPU(image or rom, ram); c.r[4], c.r[5] = r4 & 0xFFFFFFFF, r5; c.r[15] = SP0
+    c = CPU(image or rom, ram); c.r[4], c.r[5] = r4 & 0xFFFFFFFF, r5; c.r[15] = SP0
     c.call(entry, stop_at=stop)
     assert c.r[15] == SP0, 'stack unbalanced'
     assert c.tr <= set(range(8)) | {15} and c.tf <= set(range(8)), (c.tr, c.tf)    # caller-saved registers only
@@ -112,7 +77,7 @@ check('F5-F8: the four wheel speeds exactly as the ABS unit sent them (FL, FR, R
 
 # the patches' states - on a copy of the ROM with each patch marked installed / not installed via its Enable word
 def image(rv=True, tc=True, ov=True, ig=True, mindec=12.0, igt=None):
-    c = bytearray(rom)
+    c = Rom(rom)
     for on, a in ((rv, OB.RV_EN), (tc, OB.TC_EN), (ov, OB.OV_EN), (ig, OB.IG_EN)):
         c[a:a + 4] = f2b(1.0) if on else b'\xFF' * 4
     c[OB.RV_MINDEC:OB.RV_MINDEC + 4] = f2b(mindec) if mindec is not None else b'\xFF' * 4
@@ -177,7 +142,9 @@ check('E3 / E4 / E5: overrun time left (0.1 s), retard (0.25 deg), sport mode (0
       and v(0xE3, image(ov=False)) == 0, str(ovv))
 
 # ---- E6-E8: the ignition cut's decision, checked against the ignition cut's own code (RETARD -> CUTCHK) on the same inputs
-ig_code, _, RETARD = IG.assemble(A)
+for IA in (A, OB.AD.dwell(A)):                                     # either way the spark can be cut
+    ig_code, _, RETARD = IG.assemble(IA)
+    if bytes(rom[IG.CODE:IG.CODE + len(ig_code)]) == ig_code: break
 ig_here = bytes(rom[IG.CODE:IG.CODE + len(ig_code)]) == ig_code and bytes(rom[IG.OH_CODE:IG.OH_END]) == IG.assemble_overheat(A)
 check('E6-E8 with the ignition cut not installed: off / not cutting / 0 rpm', (v(0xE6, image(ig=False)), v(0xE7, image(ig=False)),
       answer(0xE8, image(ig=False))) == (0, 0, b'\x00\x00'))
@@ -187,7 +154,7 @@ else:
     S(OB.TC_CUT, b'\x00')                                          # the TC part of CUTCHK stays out of it
     def real_cut(img, rpm):
         S(A['rpm'], f2b(rpm)); S(A['spark_term'], f2b(20.0))
-        c = OCPU(img, ram); c.r[15] = SP0; c.call(RETARD)
+        c = CPU(img, ram); c.r[15] = SP0; c.call(RETARD)
         assert c.r[15] == SP0
         return int(abs(c.fr[1] - 20.0) > 1e-6)
     fcut = struct.unpack_from('>f', rom, A['fuel_cut_rpm'])[0]
@@ -210,4 +177,11 @@ else:
         if mode and ohot and A.get('ect') and cut > 5000: mism.append(('overheat cap missing', mode, cut))
     check(f'E6-E8 match the ignition cut\'s own code: mode, cutting just above / not just below the reported cut RPM, '
           f'overheat cap ({n} cases, modes {sorted(modes)})', not mism and modes == {0, 1, 2, 3}, str(mism[:3]))
+    # the smart flat shift moves the ignition cut's own pointer to its RAM target: the answers go by that, and a read leaves the cut on
+    img = image(igt={'EN': 1.0, 'OFS': -300.0, 'LAUNCH': 0.0, 'FS': 6300.0, 'VSPLIT': 10.0, 'FSAPP': 80.0, 'RET': 5.0, 'OHEN': 0.0, 'HYST': 0.0})
+    lit = next(i for i in range(IG.CODE, IG.CODE_END, 4) if struct.unpack_from('>I', ig_code, i - IG.CODE)[0] == IG.TBL['FS'])
+    img[lit:lit + 4] = struct.pack('>I', 0xFFFFAC90); S(0xFFFFAC90, f2b(4000.0))
+    S(A['clutch'], b'\1'); S(A['speed'], f2b(100.0)); S(A.get('igncut_pedal') or A['pedal_in'], f2b(95.0))
+    on = real_cut(img, 5000.0); got = [v(p, img) for p in (0xE6, 0xE7, 0xE8)]; kept = ram[IG.RAM_LATCH - 0xFFFF0000]
+    check('smart flat shift at 4000: E6-E8 say so, and reading them leaves the cut on', on == 1 and got == [3, 1, 4000] and kept == 1, str((on, got, kept)))
 print('ALL PASS' if ok else 'SOME FAILED')

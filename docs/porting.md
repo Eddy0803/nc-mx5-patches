@@ -37,13 +37,13 @@ python tools/port.py --ref lfj1ee_stock.bin --rom my_stock.bin --cal LFZZE0
 7. **Reports:** writes `patches/<cal>/PORT_REPORT.md` with every address, how it was found and how confident it is, the bytes changed, the emulator results, the warnings and what's left for you to do.
 
 **Rev-match is built only when it's safe to.** `port.py` leaves it out, with the reason in the report, if:
-- the engine-side pedal is written by more than one task-list routine;
+- the engine-side pedal is written by more than one task-list routine, and not in the way of the known two-path software (two plain copies, one in each task list);
 - the pedal copy runs from a different number of task lists than on LFJ1EE (different call rate: `--allow-call-rate` builds it anyway, for you to measure and retune);
 - its RAM is already used.
 
 The ignition cut doesn't depend on any of that.
 
-**Engine care, the fan override, the temperature gauge scale, live tuning, live switches, the 95 / 99 octane maps and ghost cam** are each looked for on their own. One whose addresses aren't found with confidence is left out, with the reason in the report, and NC Patcher then doesn't show it. `port.py --extras-only` looks for just these in a port you already have.
+**Every extra** (engine care, the fan override, the temperature gauge scale, live tuning, live switches, the 95 / 99 octane maps, ghost cam, pedal smoothing, the fuel cutoff switch, injector learning, and the engine torque that torque reserve, the datalog, traction control and the torque-demand pedal use) is looked for on its own. One whose addresses aren't found with confidence is left out, with the reason in the report, and NC Patcher then doesn't show it. `port.py --extras-only` looks for just these in a port you already have. Where your factory software uses the extras' usual flash or RAM, `port.py` looks for other free places and lists them under `moved` ([placing.py](../scripts/placing.py)).
 
 **Factory pedal override (LF9WEB and many others):** in 50 of the 113 stock ROMs (33 of them manuals), the pedal-copy routine also contains a factory override. When a calibration byte is set and a switch input reads 0, it forces the engine-side pedal to a fixed value. The byte is 0 in all 50. `port.py` recognises this routine (including an alt instruction order on L843EB/EC, LF9HED and LF9JED), records the byte as `pedal_override`, and builds rev-match with a guard: while the byte is 0, rev-match runs as normal; if it is ever set, every call is handed straight back to the untouched factory routine. The emulator test checks both paths.
 

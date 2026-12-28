@@ -1,4 +1,4 @@
-"""Torque reserve and fast spark (LFJ1EE, needs the ignition cut and the shift controller).
+"""Torque reserve and fast spark (needs the ignition cut and the shift controller).
 
 Air is slow (the throttle and the intake take 0.1-0.3 s), spark acts on the next firing. Recent factory ECUs use both: air
 for the torque that's needed soon, spark (held back from its best) for the torque needed now. This does the same around the
@@ -69,7 +69,7 @@ u32, f32 = LP.u32, LP.f32
 
 
 def supported(A):
-    return SH.supported(A) and A.get('cal') == 'LFJ1EE'      # built on LFJ1EE's addresses (SH.LOAD, SH.DFCO)
+    return SH.supported(A)
 
 
 # ---------------------------------------------------------------- ECU code
@@ -706,16 +706,16 @@ _CACHE = {}
 
 
 def assemble(A=None):
-    A = A or AD.LFJ1EE
-    if 'c' in _CACHE: return _CACHE['c']
-    sym = dict(SR=SR, SS=SH.S, RPM=A['rpm'], SPEED=A['speed'], PEDAL=A['pedal_in'], DFCO=SH.DFCO, LOAD=SH.LOAD, CLUTCH=A['clutch'],
+    A = A or AD.LFJ1EE; load, _, dfco = SH.ram(A); key = (A['cal'], A.get('in_view'))
+    if key in _CACHE: return _CACHE[key]
+    sym = dict(SR=SR, SS=SH.S, RPM=A['rpm'], SPEED=A['speed'], PEDAL=A['pedal_in'], DFCO=dfco, LOAD=load, CLUTCH=A['clutch'],
                T_BRK=RV.TBL['BRK'], T_A=SH.TBL['A'], T_SBITE=SH.TBL['BITE'], T_KP=SH.TBL['KP'],
                T_IDLE=SH.TBL['IDLE'], T_TZ=SH.TBL['TZ'], T_K=SH.TBL['K'], T_L0=SH.TBL['L0'], FLAG=RV.RAM_FLAG, OUTP=OUTP, PREV_SP=PREV_SP,
                PREV_SUP=PREV_SUP, PREV_DATA=PREV_DATA, **{'T_' + k: a for k, a in TBL.items()})
     consts = ''.join(f'{k}:\n    .long {u32(struct.pack(">f", v), 0):#x}\n' for k, v in CONSTS.items())
     code, L = sh2text.assemble(LP._fpu(_src()) + '\n' + consts, CODE, sym)
     assert CODE + len(code) <= AREA_END, f'code ends 0x{CODE + len(code):05X}'
-    _CACHE['c'] = (code, L)
+    _CACHE[key] = (code, L)
     return code, L
 
 
@@ -734,10 +734,10 @@ def read_tables(rom):
     return out
 
 
-def _sites(rom):
+def _sites(rom, A):
     """in the shift controller's code: its way-out literal, the first A literal (the torque estimate), the STOP literal and
     the BITE literal"""
-    L = SH.assemble()[1]; lo, hi = SH.CODE, SH.AREA_END
+    L = SH.assemble(A)[1]; lo, hi = SH.CODE, SH.AREA_END
     find = lambda v, a=lo, b=hi: [i for i in range(a, b, 4) if u32(rom, i) == v]
     out = find(SH.OLD_CS) + find(SH.OLD_CS, SH.FT_CODE, SH.FT_END) + find(SH.OLD_CS, SH.IC_CODE, SH.IC_END)   # (its way out:
     # the flat-foot block, now the idle creep block after it)
@@ -749,7 +749,7 @@ def _sites(rom):
 
 
 def install(rom, A, vals=None):
-    assert supported(A), 'torque reserve: LFJ1EE only'
+    assert supported(A), 'torque reserve: not ported to this calibration'
     keep = read_tables(rom) if installed(rom, A) else dict(DEFAULTS)
     remove(rom, A)
     keep.update(vals or {})
@@ -758,7 +758,7 @@ def install(rom, A, vals=None):
     assert bytes(rom[A['spark_site']:A['spark_site'] + 8]) == AD.spark_hook(A), \
         'it needs the ignition cut (tick the ignition cut too: launch control or flat shift may stay off)'
     assert all(b == 0xFF for b in rom[AREA:AREA_END]), f'flash 0x{AREA:05X}-0x{AREA_END - 1:05X} is not empty'
-    out, a, stop, bite = _sites(rom)
+    out, a, stop, bite = _sites(rom, A)
     sp = AD.spark_info(A)['term_lit']
     sites = OB.find_sites(rom); obd = bool(sites) and u32(rom, sites[0]) == OB.CODE
     code, L = assemble(A)
@@ -801,19 +801,6 @@ class Emu(SH.Emu):
     """rev-match -> shift controller -> this, one task call at a time; the spark hook on its own"""
     def __init__(self, rom, A):
         super().__init__(rom, A); self.S2 = assemble(A)[1]
-        X0 = self.X
-
-        class X(X0):                                                        # what the factory's spark hooks before ours use
-            def decode(self, op):
-                n, m = (op >> 8) & 15, (op >> 4) & 15
-                if op & 0xF00F == 0xF00B:                                   # fmov.s frm,@-rn
-                    def h(c, pc, slot): c.setr(n, c.r[n] - 4); c.wmem(c.r[n], struct.pack('>f', c.fr[m])); return pc + 2
-                elif op & 0xF00F == 0xF009:                                 # fmov.s @rm+,frn
-                    def h(c, pc, slot): c.setf(n, struct.unpack('>f', c.mem(c.r[m], 4))[0]); c.setr(m, c.r[m] + 4); return pc + 2
-                else:
-                    return super().decode(op)
-                return h
-        self.X = X
         for k, v in DEFAULTS.items(): self.f(TBL[k], v)
         self.f(RV.TBL['ASEN'], 1.0)
 
@@ -827,17 +814,13 @@ class Emu(SH.Emu):
     def spark(self, base=10.0):
         """the spark hook as the factory calls it: fr1 = what the previous hooks returned (here: the term = base)"""
         self.f(self.A['spark_term'], base); self.ram[LP.IG.RAM_LATCH - 0xFFFF0000] = 0
-        c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET; pc = self.S2['RET']; n = 0
-        while pc != self.RET:
-            pc = c.step(pc); n += 1
-            assert n < 3000
+        c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET; c.run(self.S2['RET'], (self.RET,))
         assert c.r[15] == self.SP, c.r[15]
         return c.fr[1]
 
     def ask(self, pid):
-        c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET; c.r[4], c.r[5] = pid, self.BUF; pc = self.S2['DATA']
-        prev = u32(self.rom, PREV_DATA)
-        while pc not in (self.RET, prev): pc = c.step(pc)
+        c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET; c.r[4], c.r[5] = pid, self.BUF
+        prev = u32(self.rom, PREV_DATA); pc = c.run(self.S2['DATA'], (self.RET, prev))
         return None if pc == prev else bytes(self.ram[self.BUF - 0xFFFF0000:self.BUF - 0xFFFF0000 + c.r[0]])
 
 
@@ -986,13 +969,16 @@ def selftest(rom, A, full=False):
                 check(f'blip {gear}>{gear - 1} at {v:g}, engine {var}: not later, overshoot small', hit <= hb + 0.03 and over < 120, f'{hit:.2f} (without {hb:.2f}) +{over:.0f}')
         # ---- log values
         # ---- landing exactly on the next gear (19 Dec: the car felt pushed as the clutch came up)
-        for nm, g_, v_, dec, down, by in (('upshift 3>4', 3, 70.0, 0.0, False, 0.65), ('blip 4>3', 4, 70.0, 20.0, True, 0.7)):
+        # a six-speed's shorter 3rd: revs that fall faster under braking (so the same time behind is more rpm) and 40 % more to climb
+        kg3, kg4 = (f32(rom, RV.GTBL['GR'] + o) * f32(rom, RV.GTBL['FD']) * f32(rom, RV.GTBL['KC']) for o in (8, 12))
+        under, climb = 60 * max(1.0, kg3 / 48.26), max(0.0, 70 * (kg3 - kg4) - 840) / 6000
+        for nm, g_, v_, dec, down, by in (('upshift 3>4', 3, 70.0, 0.0, False, 0.65), ('blip 4>3', 4, 70.0, 20.0, True, 0.7 + climb)):
             o = shift(fresh(), g_, v_, dec, down, secs=1.2)
             # (21 Dec: no hidden reserve air any more, HRES 0: a little under after landing is allowed, over is not: over pushes)
-            t25 = next((y[0] for i, y in enumerate(o) if all(-60 < z[1] < 25 for z in o[i:i + 40])), 9.9)
+            t25 = next((y[0] for i, y in enumerate(o) if all(-under < z[1] < 25 for z in o[i:i + 40])), 9.9)
             low = min(y[1] for y in o if y[0] > 0.15) if not down else min(y[1] for y in o if y[0] > t25)
-            check(f'{nm}: within 25 rpm of the next gear by {by} s, never more than 30 over or 60 under after',
-                  t25 < by and low > -60 and max(y[1] for y in o if y[0] > t25) < 30, f'{t25:.2f} s, {low:+.0f}')
+            check(f'{nm}: within 25 rpm of the next gear by {by:.2f} s, never more than 30 over or {under:.0f} under after',
+                  t25 < by and low > -under and max(y[1] for y in o if y[0] > t25) < 30, f'{t25:.2f} s, {low:+.0f}')
         e = fresh(); o = shift(e, 3, 70.0, 0.0, False, secs=0.32); r0 = e.ret
         fade = [e.call(rpm=2400.0, speed=70.0, pedal=20.0, clutch=1, brake=0, load=0.3, fuel=1.0) and e.ret for _ in range(10)]
         check('the hold ends with the spark held back: it comes back at most 80 deg/s', r0 > 5 and e.state == 0 and
@@ -1108,7 +1094,7 @@ def attach_core():
             res = _probe(pt); _HAVE['on'] = False
             if res[0] is not None:
                 try:
-                    r = pt.request(bytes([0x01, PIDS[0]]))
+                    r = LG.ask(pt, bytes([0x01, PIDS[0]]))
                     _HAVE['on'] = bool(r) and r[0] == 0x41 and PIDS[0] in LG._parse_patch(r)
                 except Exception:
                     pass
@@ -1188,3 +1174,6 @@ def attach(app):
 
 import descriptions as _descriptions                # what this patch does (patch tab, both apps)
 _descriptions.EXTRA['sparkres'] = 'Keeps some spark held back while the clutch is down, so torque comes faster when you need it, and lets the shift controller use spark for the quick part of a blip or hold.'
+
+
+_core.PL.wrap(globals())

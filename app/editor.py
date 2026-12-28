@@ -5,7 +5,7 @@ Navigator: search, Favourites, Frequently accessed, Differs from compare, then t
 set, add or multiply the selection. Compare: load a second file of the same calibration; values that differ are red, and
 ticked tables can be copied across from it. Edits change the same in-memory file tab 2 patches. Only changed cells are
 written; saving over the open file keeps the old one in a backups folder beside it; nothing is written to the ECU."""
-import json, os, webbrowser
+import json, math, os, webbrowser
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import core, defs, surface, descriptions
@@ -23,7 +23,7 @@ class EditorTab:
         self.app, self.px, self.T = app, px, T
         self.D = None; self.base = None; self.cmp = None; self.cmp_name = ''; self.stock = None; self.stock_name = ''
         self.table = None; self.items = {}; self.ticked = set(); self.diff_tables = set(); self.edited = set()
-        self.sel = set(); self.anchor = None; self.edit = None
+        self.sel = set(); self.anchor = None; self.edit = self.picked = None
         # ---- top bar
         bar = ttk.Frame(frame); bar.pack(fill='x', padx=px(8), pady=(px(6), px(2)))
         ttk.Button(bar, text='Load definition...', command=self.browse_def).pack(side='left')
@@ -165,7 +165,7 @@ class EditorTab:
     def rom_loaded(self):
         """tab 2 loaded a file: pick up NC Flash's definition for its calibration automatically"""
         self.edited.clear(); self.ticked.clear(); self.btn_save.config(state='disabled'); self.close_compare(redraw=False)
-        self.table = None; self.cat_tables = None; self.draw()
+        self.cancel_edit(); self.table = None; self.cat_tables = None; self.sel = set(); self.anchor = None; self.draw()
         A = self.app.A
         self.base = bytes(self.app.rom) if self.app.rom else None
         self.load_stock()
@@ -188,7 +188,7 @@ class EditorTab:
 
     def load_def(self, path):
         try:
-            self.D = defs.Definition(path, self.app.A['cal'] if self.app.A else '')
+            self.D = defs.Definition(path, self.app.cal or '')
         except Exception as e:
             self.D = None; self.fill_tree(); self.info.config(text=f'Could not read {os.path.basename(path)}: {e}'); return
         added = 0
@@ -391,8 +391,7 @@ class EditorTab:
             return
         for t in self.D.tables:
             if t.name in names:
-                for s, e in self.spans(t): self.app.rom[s:e] = self.cmp[s:e]
-                self.mark_edited(t)
+                self.take_table(t, self.cmp); self.mark_edited(t)
         self.find_diffs(); self.fill_tree(); self.draw()
         self.app.log_to(self.app.log1, f'Copied {len(names)} table(s) from {self.cmp_name}: ' + ', '.join(sorted(names))[:300])
 
@@ -529,7 +528,7 @@ class EditorTab:
         if listing:
             self.title.config(text=self.cat_title); self.sub.config(text=f'{len(rows)} single values  (* = added by NC Patcher\'s patches)')
         else:
-            s = t.scaling; rng = f'range {s.min:g} to {s.max:g}' if s.min is not None and s.max is not None else ''
+            s = t.scaling; rng = 'range {:g} to {:g}'.format(*s.limits) if math.inf not in map(abs, s.limits) else ''
             self.title.config(text=t.name + (' (edited)' if t.name in self.edited else ''))
             self.sub.config(text=f'{t.category}  |  {s.units}  {rng}  |  0x{t.address:05X}, {t.type}')
         self.update_status(m); self.draw3d(m, view)
@@ -584,9 +583,14 @@ class EditorTab:
         if not m: return 'break'
         sel = self.sel or self.rect((0, 0), (self.shape[0] - 1, self.shape[1] - 1))
         rs, cs = [r for r, _ in sel], [c for _, c in sel]
-        txt = '\r\n'.join('\t'.join(f'{m["rows"][r][c]:.7g}' if (r, c) in sel else '' for c in range(min(cs), max(cs) + 1))
+        rows, view = m['rows'], self.view.get()                          # what is on the screen
+        if m['cmp'] and view == 'Compare file': rows = m['cmp']
+        elif m['cmp'] and view == 'Difference': rows = [[a - b for a, b in zip(p, q)] for p, q in zip(rows, m['cmp'])]
+        txt = '\r\n'.join('\t'.join(f'{rows[r][c]:.7g}' if (r, c) in sel else '' for c in range(min(cs), max(cs) + 1))
                           for r in range(min(rs), max(rs) + 1))
         self.cv.clipboard_clear(); self.cv.clipboard_append(txt)
+        gaps = len(sel) < (max(rs) - min(rs) + 1) * (max(cs) - min(cs) + 1)          # picked one by one: remember where each was
+        self.picked = (txt.split(), {(r - min(rs), c - min(cs)): rows[r][c] for r, c in sel}) if gaps else None
         self.status.config(text=f'{len(sel)} cell(s) copied')
         return 'break'
 
@@ -604,7 +608,7 @@ class EditorTab:
         if not m: messagebox.showinfo('NC Patcher', 'Open a table first.'); return 'break'
         self.cancel_edit()
         try:
-            cells = parse_cells(self.cv.clipboard_get())
+            text = self.cv.clipboard_get(); cells = parse_cells(text)
         except tk.TclError:
             messagebox.showinfo('NC Patcher', 'There is nothing to paste. Select the cells in the other program and press Ctrl+C first.')
             return 'break'
@@ -612,7 +616,11 @@ class EditorTab:
             new = {cell: cells[0][0] for cell in self.sel}
         else:
             at = (min(r for r, _ in self.sel), min(c for _, c in self.sel)) if self.sel else (0, 0)
-            new, why = place_cells(cells, self.shape, m['xs'], m['ys'], at)
+            if self.picked and self.picked[0] == text.split():
+                new = {(at[0] + r, at[1] + c): v for (r, c), v in self.picked[1].items()}
+                why = 'The copied cells do not fit here: select the cell where the top left one goes.' if any(
+                    r >= self.shape[0] or c >= self.shape[1] for r, c in new) else None
+            else: new, why = place_cells(cells, self.shape, m['xs'], m['ys'], at)
             if why: messagebox.showerror('NC Patcher', why); return 'break'
         if self.write_cells(new, 'pasted'):
             self.sel = set(new); self.anchor = min(new); self.draw(); self.cv.focus_set()
@@ -643,13 +651,19 @@ class EditorTab:
         m = self.model(); r, c = self.anchor if self.anchor in self.sel else sorted(self.sel)[0]
         self.cancel_edit()
         x = self.x0 + c * self.cell_w - self.cv.canvasx(0); y = self.y0 + r * self.cell_h - self.cv.canvasy(0)
-        v = tk.StringVar(value=first if first is not None else m['scal'](r).show(m['rows'][r][c]))
+        shown = m['scal'](r).show(m['rows'][r][c]); v = tk.StringVar(value=first if first is not None else shown)
         e = ttk.Entry(self.cv, textvariable=v, justify='right', font=('Consolas', 10))
         e.place(x=x, y=y, width=self.cell_w, height=self.cell_h); e.focus_set()
         if first is None: e.select_range(0, 'end')
         else: e.icursor('end')
         e.bind('<<Paste>>', self.paste_in_box)
-        e.bind('<Return>', lambda _: self.commit(v.get(), 'set')); e.bind('<KP_Enter>', lambda _: self.commit(v.get(), 'set'))
+        def enter(_=None):
+            if v.get() != shown: return self.commit(v.get(), 'set')
+            rest = {k: m['rows'][r][c] for k in self.sel if k != (r, c)}           # not changed: the value itself, not its rounded text
+            if rest: self.write_cells(rest, f'set {shown}')
+            self.cancel_edit(); self.cv.focus_set()
+        self.enter_edit = enter
+        e.bind('<Return>', enter); e.bind('<KP_Enter>', enter)
         e.bind('<Escape>', lambda _: (self.cancel_edit(), self.cv.focus_set())); e.bind('<FocusOut>', lambda _: self.cancel_edit())
         self.edit = e
 
@@ -661,11 +675,15 @@ class EditorTab:
         self.commit(self.opv.get(), op)
 
     def commit(self, text, op):
+        s = text.strip()
         try:
-            k = float(text)
+            k = float(s.replace(',', '.') if s.count(',') == 1 and '.' not in s else s)          # 11,5
         except ValueError:
-            messagebox.showerror('NC Patcher', f'"{text}" is not a number.'); return
-        m = self.model(); rows = m['rows']
+            k = math.nan
+        if not math.isfinite(k): messagebox.showerror('NC Patcher', f'"{text}" is not a number.'); return
+        m = self.model()
+        if not m: return self.cancel_edit()
+        rows = m['rows']
         f = {'set': lambda v: k, 'add': lambda v: v + k, 'sub': lambda v: v - k, 'mul': lambda v: v * k,
              'pct': lambda v: v * (1 + k / 100)}[op]
         self.write_cells({cell: f(rows[cell[0]][cell[1]]) for cell in self.sel}, f'{op} {k:g}')
@@ -703,33 +721,48 @@ class EditorTab:
     def write_cells(self, new, what):
         """{(row, col): value} into the open table. -> True if written"""
         m = self.model()
-        out = [(cell, v) for cell, v in new.items() if (m['scal'](cell[0]).min is not None and v < m['scal'](cell[0]).min)
-               or (m['scal'](cell[0]).max is not None and v > m['scal'](cell[0]).max)]
+        wrong = [v for (r, _), v in new.items() if not m['scal'](r).fits(v)]
+        if wrong: messagebox.showerror('NC Patcher', f'{wrong[0]:g} can\'t be stored in this table.'); return False
+        out = [cell for cell, v in new.items() if not m['scal'](cell[0]).limits[0] <= v <= m['scal'](cell[0]).limits[1]]
         if out:
-            s0 = m['scal'](out[0][0][0])
+            lo, hi = m['scal'](out[0][0]).limits
             if not messagebox.askyesno('NC Patcher', f'{len(out)} value(s) would be outside the table\'s range '
-                                                     f'({s0.min:g} to {s0.max:g}). Use them anyway?'):
+                                                     f'({lo:g} to {hi:g}). Use them anyway?'):
                 return False
         hook = getattr(self, 'before_write', None)                 # add-ons: may change or veto
         if hook and self.table:
             flip = self.table.view_cell                            # they count cells as the definition does
             new = {flip(*k): v for k, v in hook(self.table, {flip(*k): v for k, v in new.items()}).items()}
             if not new: self.cancel_edit(); self.draw(); self.cv.focus_set(); return False
+        marks = set(self.edited), set(self.diff_tables)
         for (r, c), v in new.items():
             m['write'](r, c, v)
             for tb in m['tables'](r): self.mark_edited(tb)
         self.cancel_edit()
         if self.cmp: self.find_diffs()
-        self.fill_tree(); self.draw(); self.cv.focus_set()
+        if marks != (self.edited, self.diff_tables): self.fill_tree()    # only when a mark in the list changes: it is slow
+        self.draw(); self.cv.focus_set()
         self.app.log_to(self.app.log1, f'Edited {self.table.name if self.table else self.cat_title}: {len(new)} cell(s), {what}')
+        return True
+
+    def take_table(self, t, src):
+        """the table t, values and axes, from another copy of the file. Through before_write like an edit: what an add-on refuses
+        (it says why) stays as it is. -> all of it taken?"""
+        rom, hook = self.app.rom, getattr(self, 'before_write', None)
+        have, want = self.data(rom, t), self.data(src, t)
+        new = {t.view_cell(r, c): v for r, row in enumerate(want[2]) for c, v in enumerate(row) if v != have[2][r][c]} if hook and have and want else {}
+        ok = hook(t, new) if new else new
+        if len(ok) < len(new):
+            for k, v in ok.items(): t.write_index(rom, t.view_index(*t.view_cell(*k)), v)
+            return False
+        for s, e in self.spans(t): rom[s:e] = src[s:e]
         return True
 
     def revert_table(self):
         ts = [self.table] if self.table else (self.cat_tables or [])
         if not ts or not self.base: return
         for t in ts:
-            for s, e in self.spans(t): self.app.rom[s:e] = self.base[s:e]
-            self.edited.discard(t.name)
+            if self.take_table(t, self.base): self.edited.discard(t.name)
         if self.cmp: self.find_diffs()
         self.fill_tree(); self.draw()
 
@@ -741,9 +774,9 @@ class EditorTab:
         if not p: return
         n, bak = len(self.edited), ''
         try:
-            b = core.backup(p)                                           # the old file goes into backups
+            core.after_edit(app.rom, app.A)                              # what the patches work out from their tables
+            b = core.save_rom(p, app.rom)
             if b: bak = f'\n\nThe old version is kept in the backups folder:\n{os.path.basename(b)}'
-            with open(p, 'wb') as f: f.write(app.rom)
         except OSError as e:
             messagebox.showerror('NC Patcher', f'Could not save:\n\n{e}'); return
         app.saved_paths.append(p); app.current_file = p

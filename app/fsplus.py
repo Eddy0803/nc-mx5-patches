@@ -318,26 +318,8 @@ def install(rom, A, vals=None):
 def selftest(rom, A):
     """-> (last line, [FAIL lines]) like the public emulators"""
     E = _load('tests/sh2emu.py', 'sh2emu')
-    CPU, f2b, b2f = E.CPU, E.f2b, E.b2f
-
-    class XCPU(CPU):
-        def step(self, pc, slot=False):
-            op = struct.unpack_from('>H', self.rom, pc)[0]; n = (op >> 8) & 15
-            if op & 0xF0FF == 0x4022: self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', self.PR)); return pc + 2
-            if op & 0xF0FF == 0x4026: self.PR = struct.unpack('>I', self.mem(self.r[n], 4))[0]; self.setr(n, self.r[n] + 4); return pc + 2
-            if op & 0xF0FF == 0x400B: t = self.r[n]; self.PR = pc + 4; self.step(pc + 2, True); return t
-            if op >> 12 == 0xB:
-                d = op & 0xFFF; d = d - 4096 if d & 0x800 else d; self.PR = pc + 4; self.step(pc + 2, True); return pc + 4 + d * 2
-            if op >> 8 == 0xC8: self.T = int((self.r[0] & (op & 0xFF)) == 0); return pc + 2
-            if op == 0x0018: self.T = 1; return pc + 2
-            if op == 0x0008: self.T = 0; return pc + 2
-            if op & 0xF00F == 0xF00B: m = (op >> 4) & 15; self.setr(n, self.r[n] - 4); self.wmem(self.r[n], f2b(self.fr[m])); return pc + 2
-            if op & 0xF00F == 0x2006: m = (op >> 4) & 15; self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', self.r[m])); return pc + 2
-            if op & 0xF00F == 0x6006:
-                m = (op >> 4) & 15; self.setr(n, struct.unpack('>I', self.mem(self.r[m], 4))[0]); self.setr(m, self.r[m] + 4); return pc + 2
-            return super().step(pc, slot)
-
-    rom = bytearray(rom); ram = bytearray(0x10000)
+    XCPU, f2b, b2f = E.CPU, E.f2b, E.b2f
+    rom = E.Rom(rom); ram = bytearray(0x10000)
     S = lambda a, d: ram.__setitem__(slice(a - 0xFFFF0000, a - 0xFFFF0000 + len(d)), d)
     RB = lambda a, k: bytes(ram[a - 0xFFFF0000:a - 0xFFFF0000 + k])
     code, L = assemble(A); FACT = RI.coil_addrs(A)[0]
@@ -365,9 +347,7 @@ def selftest(rom, A):
         S(A.get('igncut_pedal') or A['pedal_in'], f2b(pedal))
     def fire(cyl=2):
         c = XCPU(rom, ram); c.r[15] = 0xFFFFE000; c.r[4] = cyl; c.PR = 0xDEAD0
-        pc = L['BRAPCOIL']; k = 0
-        while pc not in (FACT, RI.COIL) and k < 600: pc = c.step(pc); k += 1
-        return pc, c
+        return c.run(L['BRAPCOIL'], (FACT, RI.COIL)), c
     tgt = lambda: b2f(RB(RAM, 4))
     gear = lambda: RB(RAM + 4, 1)[0]
     left = lambda: RB(RAM + 6, 1)[0]
@@ -567,10 +547,17 @@ FS_FALLBACK = 6500.0       # flat-foot shift is always smart: this fixed Flat Sh
                            # gear unknown, clutch already in), not a setting
 
 
-def fs_value(smart_on, current):
-    """the Flat Shift RPM to write: off -> 0; on -> the file's own value if it has one, else FS_FALLBACK"""
-    if not smart_on: return 0.0
-    return current if current == current and current > 0 else FS_FALLBACK
+def fixed_fs(st):
+    """the file (core.state) shifts flat at a fixed RPM, as files from before the smart one do: it keeps that, and its box shows"""
+    return (st.get('ig') or {}).get('FS', 0) > 0 and not (st.get('fsx') or {}).get('SMEN', 0) > 0
+
+
+def fs_value(smart_on, current, fixed=False):
+    """the Flat Shift RPM to write: off -> 0, or what the box says with a file that has it fixed; on -> the file's own value
+    if it has one, else FS_FALLBACK"""
+    good = current == current and current > 0
+    if not smart_on: return current if fixed and good else 0.0
+    return current if good else FS_FALLBACK
 
 
 def attach(app):
@@ -601,11 +588,12 @@ def attach(app):
         ttk.Label(fr2, text=tip, style='Hint.TLabel').grid(row=i, column=2, sticky='w', padx=4)
     ttk.Label(fr2, text='While flat shifting, the cut point is the next gear\'s RPM at your speed (rev-match\'s gearing table), '
                         'plus the offset. In top gear, if the gear is not known, or if the clutch was already in before you '
-                        'floored it, it cuts at a fixed 6500 rpm (or the file\'s own Flat Shift RPM). Off = no flat-foot shift.'
+                        'floored it, it cuts at a fixed 6500 rpm (or the file\'s own Flat Shift RPM). Off = no flat-foot shift, '
+                        'or the fixed RPM of an older file.'
                         '', style='Hint.TLabel', wraplength=700).grid(
         row=2, column=0, columnspan=3, sticky='w', padx=4, pady=(2, 4))
 
-    # flat-foot shift is always smart here: no Flat-shift RPM box (row 2 of the ignition cut's settings)
+    # flat-foot shift is always smart here: the Flat-shift RPM box (row 2 of the ignition cut's settings) only with a file that has it fixed
     box = app.sections['igncut'].content.grid_slaves(row=2)
 
     _set_defaults, _save = app.set_defaults, app.save_patched
@@ -615,7 +603,8 @@ def attach(app):
         v = (stt or {}).get('fsx') or DEFAULTS
         app.fsx_ben.set(v['BEN'] > 0); app.fsx_smen.set(v['SMEN'] > 0)
         for k, var in app.fsx_vars.items(): var.set(f'{v[k]:g}')
-        for w in box: w.grid_remove() if not app.A or supported(app.A) else w.grid()
+        app.fs_fixed = fixed_fs(stt or {})
+        for w in box: w.grid_remove() if (not app.A or supported(app.A)) and not app.fs_fixed else w.grid()
 
     def save_patched():
         if app.A and not supported(app.A): return _save()
@@ -628,9 +617,11 @@ def attach(app):
             if not lo <= val <= hi:
                 from tkinter import messagebox; messagebox.showerror('NC Patcher', f'Flat-shift extras: {NAMES[k]} must be {lo:g}-{hi:g}'); return
         want['BEN'] = 1.0 if app.fsx_ben.get() else 0.0; want['SMEN'] = 1.0 if app.fsx_smen.get() else 0.0
+        file = {} if app.rm_untick.get() or not app.rom else __import__('core').state(app.rom, app.A).get('fsx') or {}
+        for k in ('BEN', 'SMEN'): want[k] = want[k] or (1.0 if file.get(k, 0) > 0 else 0.0)            # removal off: unticked stays in the file
         try: cur = float(app.ig_vars['FS'].get())
         except ValueError: cur = 0.0
-        app.ig_vars['FS'].set(f'{fs_value(app.fsx_smen.get(), cur):g}')
+        app.ig_vars['FS'].set(f'{fs_value(want["SMEN"] > 0, cur, app.fs_fixed):g}')
         st['want'] = want if app.ig_on.get() else None
         try:
             _save()
@@ -642,3 +633,6 @@ def attach(app):
         app.btn_save.config(command=app.save_patched)
     except Exception:
         pass
+
+
+_core.PL.wrap(globals())

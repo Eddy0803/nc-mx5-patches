@@ -1,16 +1,12 @@
 """Drive control (goes in with the shift controller; LFJ1EE and every calibration ported for the
 Ford-derived extras, the addresses below are LFJ1EE's).
 
-Three things taken from the Ford Fiesta ST's Bosch MG1 (N1B1-14C204-EC), with Ford's own numbers where it has them:
+Pedal smoothing, Mazda's own from the 2010 on cars (pedalsm.py; not on calibrations whose factory software has it), and these
+from the Ford Fiesta ST's Bosch MG1 (N1B1-14C204-EC), with Ford's own numbers where it has them:
 
   Fuel-cut return  coasting with the fuel cut, then the fuel comes back: the spark starts FRMAX degrees late and comes back
                    over FRT seconds, so the torque arrives as a ramp, not a step. Less in the higher gears (FRG), not with
                    the accelerator past FRPED, the clutch down, or in a shift.
-  Anti-jerk        (Ford anti-shuffle, cVcDtcAs) a fast pedal move (over AJUP %/s up or under AJDN %/s down) opens a
-                   window (AJW s, by gear: 0.52 / 0.35 / 0.27). In it the engine speed is band-passed around the
-                   driveline's own bounce (AJP s per gear: 0.4 / 0.25 / 0.2 / 0.15 / 0.13 / 0.13) and the spark is held
-                   back while the revs swing up: AJK deg per rpm, at most AJMAX. Spark can only take torque away, so it
-                   damps half of each swing. Over AJV km/h, clutch up, 900-6800 rpm, not in a shift, half below AJCOLD.
   Burble           Ford's (cVcDtcTc_*Burble*), in place of the overrun crackle: armed over ARMR rpm with the pedal
                    over ARMP % (by mode: Normal 7000 / 90, Sport 2000 / 30, Track 3000 / 30). A fast lift (pedal rate
                    under BRATE = -50 %/s) down to under BSTART = 5 % starts it: fuel stays on at lambda LAM (0.92 up
@@ -38,20 +34,21 @@ Three things taken from the Ford Fiesta ST's Bosch MG1 (N1B1-14C204-EC), with Fo
 Hooks: the fuel-cut task's literal (whatever it calls now is called first), the second spark term's load (as the overrun
 crackle; chained if something is there), the mode $01 PID routines. Removing it puts them back.
 
-PIDs: 61 spark held back (x4), 62 status (1 anti-jerk, 2 fuel-cut return, 4 burble armed, 8 burble, 16 flat shift spark, 32 launch spark),
-65 switches (burble mode | anti-jerk << 2 | fuel-cut return << 3 | 0x80). 63 and 64 (the old lean guard's) answer 0.
-Commands (answer as 65): 66-69 burble off / Normal / Sport / Track, 6A 6B anti-jerk off / on, 6C 6D fuel-cut return
-off / on (6E does nothing now).
+PIDs: 61 spark held back (x4), 62 status (1 pedal smoothing, 2 fuel-cut return, 4 burble armed, 8 burble, 16 flat shift spark, 32 launch spark),
+65 switches (burble mode | pedal smoothing << 2 | fuel-cut return << 3 | 0x10 pedal smoothing is in the file | 0x80). 63 and 64 (the old lean guard's) answer 0.
+Commands (answer as 65): 66-69 burble off / Normal / Sport / Track, 6A 6B pedal smoothing off / on,
+6C 6D fuel-cut return off / on (6E does nothing now).
 The burble's tables are Ford's, point for point: lambda over 4 engine speeds (2000 / 3500 / 4000 / 5000), the spark torque
 ratio over 5 (0 / 1500 / 3000 / 4500 / 6000, one table for Normal and one for Sport and Track), the longest time over 16
 (0-7500 in 500s). Each has its own engine speed axis, both editable; flat outside, a straight line between points.
 Flash 0xE4000-0xE4FFF. RAM FFFF3D40-3D93, keep-alive: the switches stay as set over key-off.
 """
-import os, struct
+import os, struct, zlib
 
 import core as _core
 import sh2text
 import lcpop as LP
+import pedalsm as PS
 import shiftctl as SH
 
 FX, AD, LY, OB, RV = LP.FX, LP.AD, LP.LY, LP.OB, SH.RV
@@ -60,52 +57,52 @@ IG = FX._load('scripts/build_igncut.py', 'build_igncut')
 
 AREA, AREA_END = 0xE4000, 0xE5000
 VER, PREV_DFCO, PREV_SPARK, PREV_SUP, PREV_DATA, OWN_SITE = (AREA + 4 * i for i in range(6))
-VERSION = 0x44525635                        # 'DRV5'
-OLD_VERSIONS = (0x44525631, 0x44525632, 0x44525633, 0x44525634)   # DRV1: its four packed burble tables are not carried over;
+VERSION = 0x44525636                        # 'DRV6'
+OLD_VERSIONS = (0x44525631, 0x44525632, 0x44525633, 0x44525634, 0x44525635)   # DRV1: its four packed burble tables are not carried over;
                                             # DRV1-3: BTGT's slot held the lean guard switch / degrees of retard: BTGT starts at its default
                                             # DRV1-4: the flat shift slots held the lean guard's: FSEN / FSTGT start at theirs
-SCALARS = ('FREN', 'FRMAX', 'FRT', 'FRCUT', 'FRPED', 'AJEN', 'AJK', 'AJMAX', 'AJUP', 'AJDN', 'AJV', 'AJGMAX', 'AJCOLD',
+                                            # DRV1-5: anti-jerk in place of the pedal smoothing (its switch is the smoothing's now)
+SCALARS = ('FREN', 'FRMAX', 'FRT', 'FRCUT', 'FRPED', 'PSEN', None, None, None, None, None, None, None,
            'BTGT', 'SFLOOR', 'FSEN', 'FSTGT', None, 'BMODE',       # (unused slots: kept so nothing moves)
             'BRATE', 'BSTART', 'BMIN', 'BECT', 'TRDN', 'TRUP')
-ARRAYS = {'FRG': 6, 'AJP': 6, 'AJW': 3, 'ARMR': 3, 'ARMP': 3, 'LAMX': 4, 'LAM': 4, 'CLNX': 5, 'CLN': 5, 'CLSX': 5, 'CLS': 5,
+ARRAYS = {'FRG': 6, 'ARMR': 3, 'ARMP': 3, 'LAMX': 4, 'LAM': 4, 'CLNX': 5, 'CLN': 5, 'CLSX': 5, 'CLS': 5,
           'MAXTX': 16, 'MAXT': 16}
 AXIS_OF = {'LAM': 'LAMX', 'CLN': 'CLNX', 'CLS': 'CLSX', 'MAXT': 'MAXTX'}
 TBL = {k: AREA + 0x40 + 4 * i for i, k in enumerate(SCALARS) if k}
-assert TBL['BMODE'] == AREA + 0x88               # the heat guard reads it there
 ARR, _a = {}, AREA + 0x40 + 4 * len(SCALARS)
-for _k, _n in ARRAYS.items(): ARR[_k] = _a; _a += 4 * _n
+for _k, _n in ARRAYS.items():
+    if _k == 'ARMR': _a += 36                                # (nine numbers of older versions were here)
+    ARR[_k] = _a; _a += 4 * _n
 LC_KEYS = ('LCEN', 'LCTGT', 'LCRAMP', 'LCPED')              # after the arrays (erased in older files: their defaults)
 for _i, _k in enumerate(LC_KEYS): TBL[_k] = _a + 4 * _i
 _a += 4 * len(LC_KEYS)
 CODE = AREA + 0x200
 assert _a <= CODE
 DEFAULTS = {'FREN': 1.0, 'FRMAX': 10.0, 'FRT': 0.3, 'FRCUT': 0.3, 'FRPED': 20.0,
-            'AJEN': 1.0, 'AJK': 0.25, 'AJMAX': 8.0, 'AJUP': 10.0, 'AJDN': -50.0, 'AJV': 6.0, 'AJGMAX': 3.0, 'AJCOLD': 60.0,
-            'BTGT': -20.0, 'SFLOOR': -20.0, 'FSEN': 1.0, 'FSTGT': -25.0,
+            'PSEN': 1.0, 'BTGT': -20.0, 'SFLOOR': -20.0, 'FSEN': 1.0, 'FSTGT': -25.0,
             'LCEN': 1.0, 'LCTGT': -25.0, 'LCRAMP': 1000.0, 'LCPED': 50.0,
             'BMODE': 2.0, 'BRATE': -50.0, 'BSTART': 5.0, 'BMIN': 1000.0, 'BECT': 70.0, 'TRDN': 10.0, 'TRUP': 100.0}
 LIMITS = {'FREN': (0, 1), 'FRMAX': (0, 15), 'FRT': (0.05, 1), 'FRCUT': (0.05, 5), 'FRPED': (0, 100),
-          'AJEN': (0, 1), 'AJK': (0, 0.5), 'AJMAX': (0, 12), 'AJUP': (1, 500), 'AJDN': (-500, -1), 'AJV': (0, 50),
-          'AJGMAX': (1, 6), 'AJCOLD': (-40, 120), 'BTGT': (-30, 40), 'SFLOOR': (-30, -13.5), 'FSEN': (0, 1), 'FSTGT': (-30, 40),
+          'PSEN': (0, 1), 'BTGT': (-30, 40), 'SFLOOR': (-30, -13.5), 'FSEN': (0, 1), 'FSTGT': (-30, 40),
           'LCEN': (0, 1), 'LCTGT': (-30, 40), 'LCRAMP': (100, 4000), 'LCPED': (0, 100),
           'BMODE': (0, 3), 'BRATE': (-1000, -1), 'BSTART': (0.5, 50),
           'BMIN': (600, 6000), 'BECT': (-40, 120), 'TRDN': (0.5, 1000), 'TRUP': (0.5, 1000)}
 #   Ford, point for point: fnol_burblerpm_norm + fnol_burble_lam, fntr_clip_burble_normal / _sport, mVcDtcTc_t_MaxBurble (_r)
-ARR_DEFAULTS = {'FRG': [1.0, 1.0, 0.7, 0.4, 0.0, 0.0], 'AJP': [0.4, 0.25, 0.2, 0.15, 0.13, 0.13], 'AJW': [0.52, 0.35, 0.27],
+ARR_DEFAULTS = {'FRG': [1.0, 1.0, 0.7, 0.4, 0.0, 0.0],
                 'ARMR': [7000.0, 2000.0, 3000.0], 'ARMP': [90.0, 30.0, 30.0],
                 'LAMX': [2000.0, 3500.0, 4000.0, 5000.0], 'LAM': [0.92, 0.92, 1.0, 1.0],
                 'CLNX': [0.0, 1500.0, 3000.0, 4500.0, 6000.0], 'CLN': [0.4, 0.4, 0.01, 0.01, 0.01],
                 'CLSX': [0.0, 1500.0, 3000.0, 4500.0, 6000.0], 'CLS': [0.01, 0.01, 0.01, 0.01, 0.01],
                 'MAXTX': [500.0 * i for i in range(16)],
                 'MAXT': [0.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.44, 0.38, 0.32, 0.25, 0.25, 0.25, 0.25]}
-ARR_LIMITS = {'FRG': [(0, 1)] * 6, 'AJP': [(0.05, 1)] * 6, 'AJW': [(0, 2)] * 3, 'ARMR': [(500, 9000)] * 3, 'ARMP': [(1, 100)] * 3,
-              'LAM': [(0.7, 1.3)] * 4, 'CLN': [(0.01, 1)] * 5, 'CLS': [(0.01, 1)] * 5, 'MAXT': [(0, 5)] * 16,   # (Ford: 0.5 s at most)
+ARR_LIMITS = {'FRG': [(0, 1)] * 6, 'ARMR': [(500, 9000)] * 3, 'ARMP': [(1, 100)] * 3,
+              'LAM': [(0.85, 1.1)] * 4, 'CLN': [(0.01, 1)] * 5, 'CLS': [(0.01, 1)] * 5, 'MAXT': [(0, 5)] * 16,   # (Ford: 0.5 s at most)
               **{x: [(0, 9000)] * ARRAYS[x] for x in AXIS_OF.values()}}
 MODES = ('Off', 'Normal', 'Sport', 'Track')
 D = 0xFFFF3D40
-#  +0 u8 0xD7  +1 u8 burble mode 0-3  +2 u8 switches (1 anti-jerk, 2 fuel-cut return)  +3 u8 0x2B  +4 u32 timer
-#  +8 u8 unused (0)  +9 u8 status  +A u8 burble phase (0, 1 armed, 2 armed + fast lift seen, 3 burbling)
-O = {'pp': 0x0C, 'pr': 0x10, 'lp': 0x14, 'y1': 0x18, 'y2': 0x1C, 'aw': 0x20, 'ajr': 0x24, 'frr': 0x28, 'tot': 0x2C, 'ct': 0x30,
+#  +0 u8 0xD7  +1 u8 burble mode 0-3  +2 u8 switches (1 pedal smoothing, 2 fuel-cut return)  +3 u8 0x2B  +4 u32 timer
+#  +8 u8 FILE_ID of the file these settings are from  +9 u8 status  +A u8 burble phase (0, 1 armed, 2 armed + fast lift seen, 3 burbling)
+O = {'pp': 0x0C, 'pr': 0x10, 'none': 0x14, 'frr': 0x28, 'tot': 0x2C, 'ct': 0x30,
      'lt': 0x34, 'lw': 0x38, 'be': 0x3C, 'tr': 0x40, 'brr': 0x44, 'used': 0x54, 'fsr': 0x58, 'lcr': 0x5C}
 D_DUMMY = 0x48                              # 12 bytes written in place of the overrun block while the burble is off
 D_LEN = 0x60                                # (+0x54 f32: what the spark hook added at its last call; +0x58 flat shift retard)
@@ -113,12 +110,13 @@ D_END = D + D_LEN
 SIG, SIG2 = 0xD7, 0x2B
 PIDS = tuple(range(0x61, 0x6F))
 PID_RET, PID_STAT, PID_LEANS, PID_WORST, PID_SW = PIDS[:5]
-CMD_AJ, CMD_FR, CMD_RESET = (0x6A, 0x6B), (0x6C, 0x6D), 0x6E
+CMD_PS, CMD_FR, CMD_RESET = (0x6A, 0x6B), (0x6C, 0x6D), 0x6E
 LAMM, LAMW = 0xFFFF6E34, 0xFFFF7880         # lambda measured (PID 34's source), lambda asked for (PID 44's source)
 GEAR = LY.RAM_REVMATCH[0] + 3               # rev-match's remembered gear (0 = none)
 KR = 1.891 / 0.99                           # 1 / (u / (1 + 0.9 u)) at u = 0.99: the target is reached at ratio 0.01
 SPK_PTRS = AREA + 0x18                      # 4 pointers to the factory spark sum's RAM (base, all retard, adder 1, adder 2)
 LA_SLOT = AREA + 0x38                       # where the ignition cut's literal for its Launch RPM is (0: no launch target)
+FILE_ID, OTHER = AREA + 0x3C, AREA + 0x3D    # u8 changes with the file, u8 1 = other code owns the overrun block (flames): the burble stays off
 FLOOR_SAVE = AREA + 0x28                    # the factory's lowest-spark clips: address 1, Mazda's value, address 2, Mazda's value
 RET_CAP = 60.0                              # what the spark hook adds, all together, at most
 assert not any(a < AREA_END and AREA < e for a, e in LY.FLASH.values()), 'flash overlaps a public patch'
@@ -159,8 +157,13 @@ TASK:
     bf t_init
     mov.b @(3,r7),r0
     cmp/eq #{SIG2},r0
+    bf t_init
+    li r1,FILE_ID
+    mov.b @r1,r1
+    mov.b @(8,r7),r0
+    cmp/eq r1,r0
     bt t_run
-t_init:                         ; memory not set up: clear it, the file's switches, out
+t_init:                         ; memory not set up, or set up by a file with other settings: clear it, the file's switches, out
     mov #0,r0
     mov #{D_LEN // 4},r2
     mov r7,r1
@@ -176,7 +179,7 @@ ti_1:
     mov.b r0,@(1,r7)
     mov #0,r2
     fldi0 fr1
-{k('T_AJEN', 'fr0')}
+{k('T_PSEN', 'fr0')}
     fcmp/gt fr1,fr0
     bf ti_2
     mov #1,r2
@@ -189,12 +192,14 @@ ti_2:
 ti_3:
     mov r2,r0
     mov.b r0,@(2,r7)
+    li r1,FILE_ID
+    mov.b @r1,r0
+    mov.b r0,@(8,r7)
     fldi1 fr0
 {st('tr', 'fr0')}
 {k('RPM', 'fr0')}
 {least('fr0', 'ZERO', 'fr1')}
 {most('fr0', 'C_12000', 'fr1')}
-{st('lp', 'fr0')}
 {k('PEDAL', 'fr0')}
 {least('fr0', 'ZERO', 'fr1')}
 {most('fr0', 'C_100', 'fr1')}
@@ -325,126 +330,19 @@ b_zero:
 b_st:
 {st('frr', 'fr3')}
 b_end:
-    bra c_0
-    nop
-    .pool
-; ---- anti-jerk: rpm -> 8 ms low-pass -> two high-passes (a ramp gives 0) = the bounce
-c_0:
-{ld('lp', 'fr1')}
-    fmov fr8,fr2
-    fsub fr1,fr2
-{k('C_008', 'fr0')}
-    fadd fr7,fr0
-    fmov fr7,fr3
-    fdiv fr0,fr3
-    fmul fr3,fr2
-    fadd fr1,fr2
-{st('lp', 'fr2')}
-    fsub fr1,fr2                ; fr2 = step of the filtered rpm
-    mov r6,r0
-    add #-1,r0
-    mov #5,r1
-    cmp/hi r1,r0
-    movt r3                     ; r3 = 1: no known gear
-    bf c_1
-    mov #0,r0
-c_1:
-    shll2 r0
-    mov r0,r2                   ; r2 = (gear - 1) * 4
-    li r1,T_AJP
-    fmov.s @(r0,r1),fr3
-{k('C_025', 'fr0')}
-    fmul fr0,fr3                ; time constant = period / 4
-    fmov fr3,fr0
-    fadd fr7,fr0
-    fdiv fr0,fr3                ; a = T / (T + dt)
-{ld('y1', 'fr4')}
-    fmov fr4,fr5
-    fadd fr2,fr5
-    fmul fr3,fr5
-{st('y1', 'fr5')}
-    fsub fr4,fr5
-{ld('y2', 'fr4')}
-    fadd fr5,fr4
-    fmul fr3,fr4
-{st('y2', 'fr4')}
-{ld('pr', 'fr1')}
-{k('T_AJUP', 'fr0')}
-    fcmp/gt fr0,fr1
-    bt c_trig
-{k('T_AJDN', 'fr0')}
-    fcmp/gt fr1,fr0
-    bf c_cnt
-c_trig:
-    mov r2,r0
-    mov #8,r1
-    cmp/hi r1,r0
-    bf c_2
-    mov r1,r0
-c_2:
-    li r1,T_AJW
-    fmov.s @(r0,r1),fr1
-{st('aw', 'fr1')}
-c_cnt:
-{ld('aw', 'fr1')}
-    fsub fr7,fr1
-{least('fr1', 'ZERO')}
-{st('aw', 'fr1')}
-    fldi0 fr5
-    mov.b @(2,r7),r0
-    tst #1,r0
-{go(1, 'c_set')}
-    tst r3,r3
-{go(0, 'c_set')}
-{k('T_AJGMAX', 'fr0')}
-    ftrc fr0,fpul
-    sts fpul,r0
-    cmp/hi r0,r6
-{go(1, 'c_set')}
-    fldi0 fr0
-    fcmp/gt fr0,fr1
-{go(0, 'c_set')}
-{k('T_AJV', 'fr0')}
-    fcmp/gt fr0,fr10
-{go(0, 'c_set')}
-    tst r4,r4
-{go(0, 'c_set')}
-    tst r5,r5
-{go(0, 'c_set')}
-{k('C_900', 'fr0')}
-    fcmp/gt fr0,fr8
-{go(0, 'c_set')}
-{k('C_6800', 'fr0')}
-    fcmp/gt fr8,fr0
-{go(0, 'c_set')}
-    fldi0 fr0
-    fcmp/gt fr0,fr11
-{go(0, 'c_set')}
-    fmov fr4,fr5
-{k('T_AJK', 'fr0')}
-    fmul fr0,fr5
-{k('ECT', 'fr0')}
-{k('T_AJCOLD', 'fr1')}
-    fcmp/gt fr0,fr1
-    bf c_3
-{k('C_HALF', 'fr0')}
-    fmul fr0,fr5
-c_3:
-{least('fr5', 'ZERO')}
-{most('fr5', 'T_AJMAX')}
-{most('fr5', 'C_15')}
-c_set:
-{st('ajr', 'fr5')}
-    bra d_0
-    nop
-    .pool
-d_0:
     bra e_0
     nop
     .pool
 ; ---- burble (Ford): r2 = mode, r3 = phase, r6 = the overrun state block (a dummy while off). r4 and r5 (clutch, shift
 ; state) are read for the last time before the first look-up, which takes them
 e_0:
+    li r1,OTHER                 ; the overrun block belongs to other code in this file: the burble stays off
+    mov.b @r1,r0
+    cmp/eq #1,r0
+    bf e_00
+    mov #0,r0
+    mov.b r0,@(1,r7)
+e_00:
     mov.b @(10,r7),r0
     extu.b r0,r3
     mov.b @(1,r7),r0
@@ -496,8 +394,15 @@ e_low:
 {ld('pr', 'fr1')}
 {k('T_BRATE', 'fr0')}
     fcmp/gt fr1,fr0
-    bf e_l2
+    bf e_l1
     mov #2,r3
+    bra e_l2
+    nop
+e_l1:
+{k('C_REST', 'fr0')}
+    fcmp/gt fr0,fr1
+    bf e_l2
+    mov #1,r3                   ; the pedal came to rest: the next lift has to be fast as well
 e_l2:
 {k('T_BMIN', 'fr0')}
     fcmp/gt fr0,fr8
@@ -717,9 +622,7 @@ x_set:
 l_set:
 {st('lcr', 'fr5')}
 ; ---- what the spark hook adds; status
-{ld('ajr', 'fr1')}
-{ld('frr', 'fr2')}
-    fadd fr2,fr1
+{ld('frr', 'fr1')}
 {ld('brr', 'fr3')}
     fcmp/gt fr1,fr3
     bf f_1
@@ -740,9 +643,10 @@ f_1c:
 {st('tot', 'fr1')}
     mov #0,r2
     fldi0 fr3
-{ld('ajr', 'fr1')}
-    fcmp/gt fr3,fr1
-    bf g_1
+    li r1,PS_FLAGS              ; the pedal smoothing is holding torque back
+    mov.b @r1,r0
+    tst #{PS.F_LAG | PS.F_LAG2},r0
+    bt g_1
     mov #1,r0
     or r0,r2
 g_1:
@@ -980,7 +884,8 @@ d_sw:
     mov.b @(1,r3),r0
     and #3,r0
     or r1,r0
-    or #0x80,r0
+    li r1,PS_BIT
+    or r1,r0
     bra d_put
     nop
 d_stat:
@@ -988,12 +893,10 @@ d_stat:
     bra d_put
     nop
 d_cnt:
-    mov.b @(8,r3),r0
+    mov #0,r0
     bra d_put
     nop
 d_reset:
-    mov #0,r0
-    mov.b r0,@(8,r3)
     fldi0 fr0
     mov #{O['lw']},r0
     fmov.s fr0,@(r0,r3)
@@ -1035,8 +938,8 @@ d_zero:
 '''
 
 
-CONSTS = {'C_TICK': 2.5e-7, 'C_12000': 12000.0, 'C_100': 100.0, 'C_400': 400.0, 'C_2': 2.0, 'C_002': 0.02, 'C_10': 10.0,
-          'C_15': 15.0, 'C_008': 0.008, 'C_025': 0.25, 'C_900': 900.0, 'C_6800': 6800.0, 'C_HALF': 0.5, 'C_60': 60.0,
+CONSTS = {'C_TICK': 2.5e-7, 'C_REST': -5.0, 'C_12000': 12000.0, 'C_100': 100.0, 'C_400': 400.0, 'C_2': 2.0, 'C_002': 0.02, 'C_10': 10.0,
+          'C_15': 15.0, 'C_60': 60.0,
           'C_06': 0.6, 'C_105': 1.05, 'C_001': 0.01, 'C_085': 0.85, 'C_11': 1.1, 'C_1': 1.0, 'C_09': 0.9, 'C_KR': 1.91010101010101,
           'C_CAP': RET_CAP, 'C_4': 4.0, 'C_255': 255.0, 'ZERO': 0.0}
 _CACHE = {}
@@ -1045,11 +948,12 @@ _CACHE = {}
 def assemble(A=None):
     A = A or AD.LFJ1EE
     lamm, lamw = lam(A)
-    sym = dict(D=D, SS=SH.S, TCNT0=SH.TCNT0, RPM=A['rpm'], SPEED=A['speed'], PEDAL=A.get('igncut_pedal') or A['pedal_in'],
+    sym = dict(D=D, FILE_ID=FILE_ID, OTHER=OTHER, SS=SH.S, TCNT0=SH.TCNT0, RPM=A['rpm'], SPEED=A['speed'], PEDAL=A.get('igncut_pedal') or A['pedal_in'],
                DFCO=A['dfco_mult'], LOAD=SH.ram(A)[0], CLUTCH=A['clutch'], ECT=A['ect'], GEAR=GEAR, OVS=OV.RAM_STATE, LAMM=lamm,
                LAMW=lamw, TERM2=A['spark2_term'], PREV_DFCO=PREV_DFCO, PREV_SPARK=PREV_SPARK, PREV_SUP=PREV_SUP,
                PREV_DATA=PREV_DATA, P_BASE=SPK_PTRS, P_RET=SPK_PTRS + 4, P_AD1=SPK_PTRS + 8, P_AD2=SPK_PTRS + 12,
                P_USED=D + O['used'], LA_SLOT=LA_SLOT, LATCH=IG.RAM_LATCH, IG_SPLIT=IG.TBL['VSPLIT'],
+               PS_FLAGS=PS.where(A).S + 1 if PS.supported(A) else D + O['none'], PS_BIT=0x90 if PS.supported(A) else 0x80,
                **{'T_' + k: a for k, a in {**TBL, **ARR}.items()})
     key = tuple(sorted(sym.items()))                       # (the addresses differ per calibration and file)
     if key in _CACHE: return _CACHE[key]
@@ -1063,11 +967,12 @@ def assemble(A=None):
 # ---------------------------------------------------------------- install / remove
 def spark_ram(rom, A):
     """-> (base, all retard, adder 1, adder 2) RAM of the factory spark sum, or None. Found from the second term's literal
-    pool: all retard is its literal + 0x0C, base + 0x3C, base - retard + 0x40; the routine that adds the last to the two
+    pool: all retard is its literal + 0x0C (+ 0x10 where one more term comes after that, stored right below it), base + 0x3C, base - retard + 0x40; the routine that adds the last to the two
     adders is the only other literal of that value close by (the same layout on all 44 ported calibrations)"""
     L = OV.spark2_lit(A)
     if not L or L + 0x44 > len(rom): return None
     ret, base, pre = u32(rom, L + 0x0C), u32(rom, L + 0x3C), u32(rom, L + 0x40)
+    if u32(rom, L + 0x10) == ret - 4: ret -= 4
     xs = [a for a in range(max(8, L - 0x800), min(len(rom) - 4, L + 0x800), 4) if a != L + 0x40 and u32(rom, a) == pre]
     if len(xs) != 1: return None
     out = (base, ret, u32(rom, xs[0] - 8), u32(rom, xs[0] - 4))
@@ -1090,7 +995,8 @@ def installed(rom, A=None):
     return len(rom) >= AREA_END and u32(rom, VER) in (VERSION,) + OLD_VERSIONS
 
 
-def read_tables(rom):
+def read_tables(rom, A=None):
+    """-> {table: value(s)}; with A also the pedal smoothing's: 'PSTR' its strength, 'PSM' everything (pedalsm.read_tables)"""
     out = {}
     for k, a in TBL.items():
         v = f32(rom, a); lo, hi = LIMITS[k]
@@ -1100,11 +1006,13 @@ def read_tables(rom):
     old = u32(rom, VER) == 0x44525631                       # DRV1: its burble tables were packed differently, elsewhere
     for k, a in ARR.items():
         v = [f32(rom, a + 4 * i) for i in range(ARRAYS[k])]
+        if k == 'LAM': v = [max(0.85, min(1.1, x)) if 0.69 < x < 1.31 else x for x in v]    # (the ECU code's own limits)
         ok = all(x == x and lo - 1e-6 <= x <= hi + 1e-6 for x, (lo, hi) in zip(v, ARR_LIMITS[k]))
         if old and (k in AXIS_OF or k in AXIS_OF.values()): ok = False
         out[k] = v if ok else list(ARR_DEFAULTS[k])
     for k, x in AXIS_OF.items():                            # an axis has to rise: if not, Ford's table
         if any(b <= a_ for a_, b in zip(out[x], out[x][1:])): out[x], out[k] = list(ARR_DEFAULTS[x]), list(ARR_DEFAULTS[k])
+    if A and PS.installed(rom, A): out['PSM'] = PS.read_tables(rom, A); out['PSTR'] = out['PSM']['STR']
     return out
 
 
@@ -1119,11 +1027,30 @@ def other_burble(rom, A):
     return None
 
 
+def lowest_spark(rom):
+    """the whole engine's lowest spark these tables ask for: the flat shift's / launch's target if lower"""
+    lo = f32(rom, TBL['SFLOOR'])
+    for en, tg in (('FSEN', 'FSTGT'), ('LCEN', 'LCTGT')):
+        if f32(rom, TBL[en]) > 0: lo = min(lo, f32(rom, TBL[tg]))
+    return max(LIMITS['SFLOOR'][0], min(LIMITS['SFLOOR'][1], lo))
+
+
+def follow_tables(rom, floors):
+    """what is worked out from the tables: the factory's two lowest-spark values and the file's mark"""
+    for a in floors: rom[a:a + 4] = struct.pack('>f', lowest_spark(rom))
+    rom[FILE_ID] = zlib.crc32(bytes(rom[AREA + 0x40:CODE])) & 0xFF
+
+
+def after_edit(rom, A):
+    if supported(A) and installed(rom, A) and u32(rom, VER) == VERSION: follow_tables(rom, struct.unpack_from('>IfI', rom, FLOOR_SAVE)[::2])
+
+
 def install(rom, A, vals=None):
     assert supported(A), 'drive control: not ported to this calibration'
-    keep = read_tables(rom) if installed(rom, A) else {**DEFAULTS, **{k: list(v) for k, v in ARR_DEFAULTS.items()}}
+    keep = read_tables(rom, A) if installed(rom, A) else {**DEFAULTS, **{k: list(v) for k, v in ARR_DEFAULTS.items()}}
     remove(rom, A)
     keep.update(vals or {})
+    smooth = {**(keep.get('PSM') or {}), **({'STR': keep['PSTR']} if 'PSTR' in keep else {})}
     assert SH.installed(rom, A), 'drive control needs the shift controller (rev-match)'
     assert all(b == 0xFF for b in rom[AREA:AREA_END]), f'flash 0x{AREA:05X}-0x{AREA_END - 1:05X} is not empty'
     notes = []
@@ -1159,18 +1086,19 @@ def install(rom, A, vals=None):
         for i, (lo, hi) in enumerate(ARR_LIMITS[k]):
             rom[ad + 4 * i:ad + 4 * i + 4] = struct.pack('>f', max(lo, min(hi, float(keep[k][i]))))
     rom[CODE:CODE + len(code)] = code
-    lo = f32(rom, TBL['SFLOOR'])                                               # the whole engine's lowest spark: the
-    for en, tg in (('FSEN', 'FSTGT'), ('LCEN', 'LCTGT')):                      # flat shift's / launch's if lower
-        if f32(rom, TBL[en]) > 0: lo = min(lo, max(LIMITS['SFLOOR'][0], f32(rom, TBL[tg])))
-    for a in fl: rom[a:a + 4] = struct.pack('>f', lo)
+    rom[OTHER] = 1 if other else 0
+    follow_tables(rom, fl)
     rom[dl:dl + 4] = struct.pack('>I', L['TASK'])
     if own: rom[site:site + 8] = hook
     rom[sl:sl + 4] = struct.pack('>I', L['SPK'])
     if obd: rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = struct.pack('>2I', L['SUP'], L['DATA'])
     _heat_bit(rom, A)
+    if PS.supported(A):
+        try: PS.install(rom, A, smooth)
+        except AssertionError as ex: notes.append(f'pedal smoothing not added: {ex}')
     v = read_tables(rom)
     on = lambda k: v[k] > 0
-    parts = (['fuel-cut return'] if on('FREN') else []) + (['anti-jerk'] if on('AJEN') else []) \
+    parts = (['fuel-cut return'] if on('FREN') else []) + (['pedal smoothing'] if on('PSEN') and PS.installed(rom, A) else []) \
         + [f'Ford burble {MODES[int(v["BMODE"])]}' + (f' (spark to {v["BTGT"]:g} deg)' if int(v['BMODE']) and abs(v['BTGT'] - DEFAULTS['BTGT']) > 0.05 else '')]
     return notes + ['drive control: ' + ', '.join(parts) + ('' if obd else '; no log values or switches (needs OBD live data)')]
 
@@ -1179,6 +1107,7 @@ def remove(rom, A=None):
     """put every pointer back and erase the area. -> True if it was there"""
     if not installed(rom, A): return False
     A = A or AD.LFJ1EE
+    PS.remove(rom, A)
     dl, sl, site = A['dfco_lit'], OV.spark2_lit(A), A['spark2_site']
     rom[dl:dl + 4] = rom[PREV_DFCO:PREV_DFCO + 4]
     if u32(rom, OWN_SITE):
@@ -1194,11 +1123,6 @@ def remove(rom, A=None):
     return True
 
 
-def burble_in(rom, A=None):
-    """the Ford burble is in the file and not switched off in it (the heat guard's question)"""
-    return installed(rom, A) and f32(rom, TBL['BMODE']) > 0
-
-
 # ---------------------------------------------------------------- switches (the apps)
 def cmd_mode(mode):
     """the PID to ask for a burble mode: 'Off' / 'Normal' / 'Sport' / 'Track' or 0-3"""
@@ -1206,10 +1130,11 @@ def cmd_mode(mode):
 
 
 def parse_sw(b):
-    """a 65-6E answer byte -> {'mode': 0-3, 'antijerk': bool, 'fuelreturn': bool} or None if the memory isn't set up"""
+    """a 65-6E answer byte -> {'mode': 0-3, 'smooth': bool (None: not in the file), 'fuelreturn': bool} or None if the
+    memory isn't set up"""
     b = b[0] if isinstance(b, (bytes, bytearray)) else b
     if not b & 0x80: return None
-    return {'mode': b & 3, 'antijerk': bool(b & 4), 'fuelreturn': bool(b & 8)}
+    return {'mode': b & 3, 'smooth': bool(b & 4) if b & 0x10 else None, 'fuelreturn': bool(b & 8)}
 
 
 # ---------------------------------------------------------------- emulator
@@ -1218,23 +1143,8 @@ class Emu:
     SP, RET, BUF = 0xFFFFE000, 0xDEAD0, 0xFFFFE100
 
     def __init__(self, rom, A, dt=0.011):
-        e = SH.Emu(rom, A); X0 = e.X
-
-        class X(X0):
-            def decode(self, op):
-                d = op & 0xFF
-                if op & 0xFF00 == 0xCA00:                                                    # xor #imm,r0
-                    def h(c, pc, slot): c.setr(0, c.r[0] ^ d); return pc + 2
-                elif op & 0xFF00 == 0xCB00:                                                  # or #imm,r0
-                    def h(c, pc, slot): c.setr(0, c.r[0] | d); return pc + 2
-                elif op & 0xFF00 == 0xC900:                                                  # and #imm,r0
-                    def h(c, pc, slot): c.setr(0, c.r[0] & d); return pc + 2
-                elif op & 0xFF00 == 0xC800:                                                  # tst #imm,r0
-                    def h(c, pc, slot): c.T = int(not c.r[0] & d); return pc + 2
-                else:
-                    return super().decode(op)
-                return h
-        self.X, self.rom, self.A, self.ram, self.dt = X, bytearray(rom), A, bytearray(0x10000), dt
+        import livesw
+        self.X = livesw._cpu(); self.rom, self.A, self.ram, self.dt = self.X.Rom(rom), A, bytearray(0x10000), dt
         self.L, self.t = assemble(A)[1], 0
         self.rom[PREV_DFCO:PREV_DFCO + 4] = struct.pack('>I', self.L['STUB'])      # the factory routine: the test sets the fuel
         if u32(self.rom, PREV_SPARK): self.rom[PREV_SPARK:PREV_SPARK + 4] = bytes(4)
@@ -1268,12 +1178,10 @@ class Emu:
             if kw.get(k) is not None: self.ram[a - 0xFFFF0000] = kw[k]
 
     def _run(self, pc, r4=0, r5=0, stop=None):
-        c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET; c.r[4], c.r[5] = r4, r5; n = 0
-        while pc != self.RET and pc != stop:
-            pc = c.step(pc); n += 1
-            assert n < 4000, 'no end'
+        c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET; c.r[4], c.r[5] = r4, r5
+        pc = c.run(pc, (self.RET, stop), 4000)
         assert c.r[15] == self.SP, 'stack'
-        self.steps = n
+        self.steps = c.n
         return c, pc
 
     def call(self, dt=None, **kw):
@@ -1316,41 +1224,6 @@ class Emu:
         return {'left': f32(self.ram, o), 'armed': self.ram[o + 4], 'on': self.ram[o + 5] == 0x5A, 'ret': f32(self.ram, o + 8)}
 
 
-# ---------------------------------------------------------------- models for the tests
-def _eta(x, x0=15.0, c=0.00045):
-    return max(0.2, 1 - c * x * x) / (1 - c * x0 * x0)
-
-
-def tip_in(e, gear=1, v0=20.0, t_on=0.5, torque=110.0, secs=2.0, on=True, period=None, zeta=0.08, dt=0.011, lift=None):
-    """a two-mass driveline (engine + car through a springy shaft) in `gear` at v0 km/h; the pedal goes 5 -> 60 % at t_on
-    (and back at `lift`). -> [(t, engine rpm, car rpm seen at the engine, retard)]. on False: the retard is not applied."""
-    import math
-    G = RV.GTBL; ratio = f32(e.rom, G['GR'] + 4 * (gear - 1)) * f32(e.rom, G['FD']); kc = f32(e.rom, G['KC'])
-    Je = 0.17; Jv = 1150 * 0.3 ** 2 / ratio ** 2; Jr = Je * Jv / (Je + Jv)
-    P = period or ARR_DEFAULTS['AJP'][gear - 1]; w = 2 * math.pi / P; ks = Jr * w * w; cs = 2 * zeta * math.sqrt(ks * Jr)
-    we = wv = v0 * ratio * kc * math.pi / 30; th = 8.0 / ks; Te = 8.0; out = []; t = 0.0; ret = 0.0; q = 0.0005; h = [0.0] * 40
-    drag = 8.0
-    while t < secs:
-        ped = 60.0 if t >= t_on and not (lift and t >= lift) else 5.0
-        r = e.call(dt=dt, rpm=we * 30 / math.pi, speed=wv * 30 / math.pi / (ratio * kc), pedal=ped, clutch=0, gear=gear, fuel=1.0,
-                   load=0.2 + 0.6 * (ped > 10))
-        ret = r if on else 0.0
-        for _ in range(round(dt / q)):
-            want = torque if ped > 10 else 8.0
-            Te += (want - Te) * q / 0.06; h.append(ret)
-            tq = Te * _eta(15.0 + h[-25]) / _eta(15.0)                      # the spark acts about 12 ms later
-            ts = ks * th + cs * (we - wv)
-            we += (tq - ts) / Je * q; wv += (ts - drag) / Jv * q; th += (we - wv) * q; t += q
-        out.append((t, we * 30 / math.pi, wv * 30 / math.pi, r))
-    return out
-
-
-def _swing(o, t0, t1):
-    """how much the engine swings against the car between t0 and t1, rpm peak to peak"""
-    d = [x[1] - x[2] for x in o if t0 <= x[0] <= t1]
-    return max(d) - min(d)
-
-
 def selftest(rom, A, full=False):
     """-> ('ALL PASS', []) or ('SOME FAILED', [lines])"""
     fails = []
@@ -1364,10 +1237,10 @@ def selftest(rom, A, full=False):
               [k for k in ARR if not all(x == x and lo - 1e-6 <= x <= hi + 1e-6 for x, (lo, hi) in zip(raw[k], ARR_LIMITS[k]))]
         check('the file\'s tables are in range', not out, ', '.join(f'{_AN[k][0] if k in _AN else k}' for k in out))
         fl = spark_floors(rom, A); sv = struct.unpack_from('>IfIf', rom, FLOOR_SAVE)
-        want_lo = min([raw['SFLOOR']] + [max(-30.0, raw[t]) for e_, t in (('FSEN', 'FSTGT'), ('LCEN', 'LCTGT')) if raw[e_] > 0])
+        want_lo = lowest_spark(rom)
         check('the lowest spark is the file\'s table (or the flat shift\'s, if lower), Mazda\'s kept', fl and all(abs(f32(rom, a) - want_lo) < 1e-4 for a in fl)
               and (sv[0], sv[2]) == fl and all(-40 <= x <= 0 for x in (sv[1], sv[3])), f'{fl} {sv}')
-        rom = bytearray(rom)
+        rom = bytearray(rom); rom[OTHER] = 0                                 # (its own check further down)
         for k, a in TBL.items(): struct.pack_into('>f', rom, a, DEFAULTS[k])
         for k, a in ARR.items():
             for i, x in enumerate(ARR_DEFAULTS[k]): struct.pack_into('>f', rom, a + 4 * i, x)
@@ -1387,6 +1260,11 @@ def selftest(rom, A, full=False):
         # ---- set-up
         e = fresh(); check('first call sets the memory up, the file\'s switches', e.b(0) == SIG and e.b(3) == SIG2 and e.b(1) == 2 and e.b(2) == 3)
         run(e, 80, **cruise); check('  steady: nothing added', all(r == 0 for r in run(e, 20, **cruise)))
+        e = fresh(); e.ask(cmd_mode('Track')); e.ask(CMD_PS[0]); e.call(); kept = (e.b(1), e.b(2))
+        e.rom[FILE_ID] ^= 1; e.call()
+        check('another file flashed: its own switches again', kept == (3, 2) and (e.b(1), e.b(2)) == (2, 3), (kept, e.b(1), e.b(2)))
+        e.rom[OTHER] = 1; e.ask(cmd_mode('Sport')); e.call()
+        check('with exhaust flames in the file the burble can\'t be switched on', e.b(1) == 0 and parse_sw(e.ask(PID_SW))['mode'] == 0)
         for fill in ((0x5A, 0xA5, 0xFF, 0x00, 0x7F, SIG) if full else (0xFF, 0x00)):
             e = Emu(rom, A); e.ram[D - 0xFFFF0000:D_END - 0xFFFF0000] = bytes([fill]) * D_LEN
             sp = e.spark(); r = run(e, 3, **cruise)
@@ -1413,30 +1291,6 @@ def selftest(rom, A, full=False):
             r = run(e, 3, rpm=2500.0, speed=40.0, pedal=0.0, gear=2, fuel=1.0); f1 = e.v('frr'); run(e, 1, rpm=2500.0, speed=40.0, pedal=40.0, gear=2, fuel=1.0)
             check('  accelerator past FRPED: gone at once', r[1] > 0 and f1 > 0 and e.v('frr') == 0, (r, f1, e.v('frr')))
             e = fresh(); e.ask(CMD_FR[0]); check('  switched off: nothing', max(coast(e, 2)) == 0 and parse_sw(e.ask(PID_SW))['fuelreturn'] is False)
-        # ---- anti-jerk: the two-mass driveline
-        for g in ((1, 2, 3) if full else (2,)):
-            a = tip_in(fresh(mode=0), g); b_ = tip_in(fresh(mode=0), g, on=False)
-            s1, s0 = _swing(a, 0.5 + 0.2, 0.5 + 1.2), _swing(b_, 0.5 + 0.2, 0.5 + 1.2)
-            check(f'tip-in in gear {g}: the bounce at least 15 % smaller', s1 < 0.85 * s0, f'{s1:.0f} rpm (without {s0:.0f})')
-            check(f'  gear {g}: never over AJMAX, speed after 1.5 s within 3 %', max(x[3] for x in a) <= T['AJMAX'] + 1e-3
-                  and a[-1][2] > 0.97 * b_[-1][2], f'{max(x[3] for x in a):.1f} {a[-1][2]:.0f} {b_[-1][2]:.0f}')
-            late = [x[3] for x in a if x[0] > 0.5 + T['AJW'][min(g, 3) - 1] + 0.2]       # (+ the pedal-rate filter's tail)
-            check(f'  gear {g}: over when the window ends', max(late) == 0, max(late))
-        if full:
-            for P in (0.3, 0.5):
-                a = tip_in(fresh(mode=0), 1, period=P); b_ = tip_in(fresh(mode=0), 1, period=P, on=False)
-                check(f'  1st, a driveline bouncing every {P} s: not worse', _swing(a, 0.7, 1.7) < 1.02 * _swing(b_, 0.7, 1.7))
-            a = tip_in(fresh(mode=0), 2, zeta=0.5); check('  a well damped driveline: little done', max(x[3] for x in a) <= T['AJMAX'])
-        if full:
-            a = tip_in(fresh(mode=0), 4); check('  4th (over AJGMAX): nothing', max(x[3] for x in a) == 0)
-            e = fresh(mode=0); e.ask(CMD_AJ[0]); check('  switched off: nothing', max(x[3] for x in tip_in(e, 1)) == 0)
-            e = fresh(mode=0, AJV=6.0); check('  under AJV km/h: nothing', max(x[3] for x in tip_in(e, 1, v0=3.0, secs=0.75)) == 0)
-            e = fresh(mode=0); e.set(ect=20.0); c_ = tip_in(e, 1); a = tip_in(fresh(mode=0), 1)
-            check('  cold: less', 0 < sum(x[3] for x in c_) < 0.9 * sum(x[3] for x in a))
-            e = fresh(mode=0); run(e, 50, **cruise); r = run(e, 40, rpm=3000.0, speed=60.0, pedal=15.0, gear=3, load=0.4)
-            check('  steady cruise: nothing', max(r) == 0)
-            e = fresh(mode=0); r = [e.call(rpm=2000.0 + 1500 * i * e.dt, speed=20.0, pedal=60.0, gear=1, load=0.8) for i in range(150)]
-            check('  a clean pull in 1st (1500 rpm/s, no bounce): under 2 deg after the start', max(r[40:]) < 2.0, f'{max(r[40:]):.2f}')
         # ---- flat shift spark target
         def fsh(e, n=5, latch=1, clutch=1, speed=60.0, **kw):
             e.ram[IG.RAM_LATCH - 0xFFFF0000] = latch
@@ -1446,7 +1300,7 @@ def selftest(rom, A, full=False):
               and e.status & 16, f'{e.final:.2f} {r[-1]:.2f} {e.status}')
         r = fsh(e, latch=0); check('  cut over: spark back at once', r[0] == 0 and not e.status & 16, r[:2])
         e = fresh(); struct.pack_into('>f', e.rom, IG.TBL['VSPLIT'], 10.0)
-        fs0 = lambda e_: e_.v('fsr') == 0 and not e_.status & 16          # (anti-jerk may answer the pedal jump: not this)
+        fs0 = lambda e_: e_.v('fsr') == 0 and not e_.status & 16
         fsh(e, clutch=0); check('  clutch up (the limiter): nothing', fs0(e))
         fsh(e, speed=5.0); check('  under the split speed (launch): nothing', fs0(e))
         e2 = fresh(FSEN=0.0); struct.pack_into('>f', e2.rom, IG.TBL['VSPLIT'], 10.0); fsh(e2); check('  switched off: nothing', fs0(e2))
@@ -1521,6 +1375,10 @@ def selftest(rom, A, full=False):
             lam = 0.92 if rpm <= 3500 else 1.0 if rpm >= 4000 else 0.92 + 0.08 * (rpm - 3500) / 500
             check(f'  at {rpm:g} rpm: {mt(rpm):.2f} s, lambda {lam:.2f}', on and abs(len(on) * e.dt - mt(rpm)) <= 2 * e.dt
                   and abs(on[2][2] - 1 / lam) < 1e-3, f'{len(on) * e.dt:.2f} {1 / on[2][2] if on else 0:.3f}')
+        e = fresh(); part = dict(rpm=3000.0, speed=60.0, gear=3, load=0.4); run(e, 40, pedal=60.0, **part)
+        for i in range(10): e.call(pedal=60.0 - 3.5 * i, **part)
+        run(e, 40, pedal=25.0, **part); o = [e.call(pedal=25.0 - 25.0 * i / 200, **part) for i in range(201)] + run(e, 10, pedal=0.0, **part)
+        check('  a fast lift to 25 %, held, then eased off: no burble', e.phase != 3 and max(o) == 0, max(o))
         e = fresh(); o = lift(e, 4500.0, secs=1.5); check('  a slow lift (40 %/s): no burble, fuel cut as the factory\'s', all(x[3] != 3 and x[1] == 0 for x in o) and e.fuel == 0)
         if full:
             e = fresh(); o = lift(e, 4500.0, top=25.0); check('  from under 30 % pedal: no', all(x[3] != 3 for x in o))
@@ -1551,20 +1409,28 @@ def selftest(rom, A, full=False):
             check('  switched off while burbling: over, the block given back empty', e.phase == 0 and e.ov == {'left': 0, 'armed': 0, 'on': False, 'ret': 0})
             e = fresh(); o = lift(e, 4500.0, hold=0.2); o2 = lift(e, 4500.0); check('  again at the next lift', o2[0][3] == 3)
         # ---- switches and log values
+        has = True if PS.supported(A) else None
         e = fresh(); run(e, 5, **cruise)
-        check('switches: as the file', parse_sw(e.ask(PID_SW)) == {'mode': 2, 'antijerk': True, 'fuelreturn': True}, e.ask(PID_SW))
+        check('switches: as the file', parse_sw(e.ask(PID_SW)) == {'mode': 2, 'smooth': has, 'fuelreturn': True}, e.ask(PID_SW))
         for i, m in enumerate(MODES):
             check(f'  burble {m}', parse_sw(e.ask(cmd_mode(m)))['mode'] == i and e.b(1) == i)
-        check('  anti-jerk off / on', parse_sw(e.ask(CMD_AJ[0]))['antijerk'] is False and parse_sw(e.ask(CMD_AJ[1]))['antijerk'] is True)
+        if has: check('  pedal smoothing off / on', parse_sw(e.ask(CMD_PS[0]))['smooth'] is False and parse_sw(e.ask(CMD_PS[1]))['smooth'] is True)
+        if PS.installed(rom, A):
+            def smoothing(cmd):                              # with the switch as this task keeps it, both on the same memory
+                e_ = fresh(); e_.ask(cmd); p = PS.Emu(rom, A); p.ram[:] = e_.ram; e_.ram = p.ram
+                for _ in range(8): p.step(torque=-12.0, ivs=1)
+                o_ = [p.step(torque=80.0, thr=25.0) for _ in range(20)]; e_.call(); return o_, e_.status & 1
+            on_, off = smoothing(CMD_PS[1]), smoothing(CMD_PS[0])
+            check('  it works with the switch on, not with it off; the status says so', max(on_[0]) < 80 and on_[1] and off == ([80.0] * 20, 0), (on_, off))
         check('  fuel-cut return off / on', parse_sw(e.ask(CMD_FR[0]))['fuelreturn'] is False and parse_sw(e.ask(CMD_FR[1]))['fuelreturn'] is True)
-        e.ask(cmd_mode('Track')); e.ask(CMD_AJ[0]); run(e, 50, **cruise)
-        check('  kept while the memory is (key-off)', parse_sw(e.ask(PID_SW)) == {'mode': 3, 'antijerk': False, 'fuelreturn': True})
+        e.ask(cmd_mode('Track')); e.ask(CMD_PS[0]); run(e, 50, **cruise)
+        check('  kept while the memory is (key-off)', parse_sw(e.ask(PID_SW)) == {'mode': 3, 'smooth': has and False, 'fuelreturn': True})
         e = fresh(); o = lift(e, 4500.0, hold=0.1)
         check('  retard and status log values', e.ask(PID_RET) == bytes([int(e.v('tot') * 4)]) and e.ask(PID_STAT) == bytes([e.status]) and e.status & 8)
         e2 = Emu(rom, A); check('  memory not set up: every one answers 0', all(e2.ask(p) == b'\x00' for p in PIDS) and e2.b(1) == 0)
         check('  other PIDs go on', all(e.ask(p) is None for p in (0x0C, 0x60, 0x6F, 0x71, 0x76, 0x78, 0x7A, 0xBF, 0xF6)))
         c = bytearray(rom); remove(c, A)
-        check('removal puts every pointer back', not installed(c, A) and u32(c, A['dfco_lit']) == u32(rom, PREV_DFCO)
+        check('removal puts every pointer back', not installed(c, A) and not PS.installed(c, A) and u32(c, A['dfco_lit']) == u32(rom, PREV_DFCO)
               and all(b == 0xFF for b in c[AREA:AREA_END])
               and (bytes(c[A['spark2_site']:A['spark2_site'] + 8]) == bytes.fromhex(A['spark2_orig']) if u32(rom, OWN_SITE)
                    else u32(c, OV.spark2_lit(A)) == u32(rom, PREV_SPARK))
@@ -1572,6 +1438,7 @@ def selftest(rom, A, full=False):
     except Exception as ex:
         import traceback
         fails.append(f'FAIL  self-test raised {type(ex).__name__}: {ex} ({traceback.format_exc().splitlines()[-3].strip()})')
+    if PS.installed(rom, A): fails += PS.selftest(rom, A, full)[1]
     return ('ALL PASS' if not fails else 'SOME FAILED'), fails
 
 
@@ -1585,9 +1452,7 @@ LOG = [(PID_RET, 'Drive control spark held back deg', 1, 'x,4,/', 'drv_q', 0, Tr
 CAT = 'Rev Match - Drive Control'
 _TN = {'FREN': ('Fuel-Cut Return On', '0/1', 1), 'FRMAX': ('Fuel-Cut Return Spark', 'deg', 1), 'FRT': ('Fuel-Cut Return Time', 's', 0.05),
        'FRCUT': ('Fuel-Cut Return after a Cut of', 's', 0.05), 'FRPED': ('Fuel-Cut Return Not over Pedal', '%', 1),
-       'AJEN': ('Anti-Jerk On', '0/1', 1), 'AJK': ('Anti-Jerk Gain', 'deg/rpm', 0.01), 'AJMAX': ('Anti-Jerk Most Spark', 'deg', 1),
-       'AJUP': ('Anti-Jerk Pedal Rate Up', '%/s', 1), 'AJDN': ('Anti-Jerk Pedal Rate Down', '%/s', 1), 'AJV': ('Anti-Jerk Over', 'km/h', 1),
-       'AJGMAX': ('Anti-Jerk Up to Gear', 'gear', 1), 'AJCOLD': ('Anti-Jerk Half under Coolant', 'C', 1),
+       'PSEN': ('Pedal Smoothing On', '0/1', 1),
        'BTGT': ('Burble Spark Target (deg before TDC, at torque ratio 0.01)', 'deg', 0.5),
        'SFLOOR': ('Lowest Final Spark, Whole Engine (Ford -20, Mazda -13.5)', 'deg', 0.5),
        'FSEN': ('Flat Shift Spark Target On', '0/1', 1),
@@ -1597,8 +1462,7 @@ _TN = {'FREN': ('Fuel-Cut Return On', '0/1', 1), 'FRMAX': ('Fuel-Cut Return Spar
        'BMODE': ('Burble Mode (0 Off 1 Normal 2 Sport 3 Track)', 'mode', 1), 'BRATE': ('Burble Fast Lift Pedal Rate', '%/s', 1),
        'BSTART': ('Burble Starts under Pedal', '%', 0.5), 'BMIN': ('Burble Minimum', 'rpm', 100), 'BECT': ('Burble Minimum Coolant', 'C', 1),
        'TRDN': ('Burble Torque Ratio Ramp In', '/s', 1), 'TRUP': ('Burble Torque Ratio Ramp Out', '/s', 1)}
-_AN = {'FRG': ('Fuel-Cut Return Share by Gear', 'x', 0.1), 'AJP': ('Anti-Jerk Driveline Period by Gear', 's', 0.01),
-       'AJW': ('Anti-Jerk Window (1st, 2nd, 3rd up)', 's', 0.01), 'ARMR': ('Burble Arm RPM (Normal, Sport, Track)', 'rpm', 100),
+_AN = {'FRG': ('Fuel-Cut Return Share by Gear', 'x', 0.1), 'ARMR': ('Burble Arm RPM (Normal, Sport, Track)', 'rpm', 100),
        'ARMP': ('Burble Arm Pedal (Normal, Sport, Track)', '%', 1), 'LAM': ('Burble Lambda', 'lambda', 0.01),
        'CLN': ('Burble Spark Torque Ratio Normal', 'ratio', 0.01),
        'CLS': ('Burble Spark Torque Ratio Sport and Track', 'ratio', 0.01),
@@ -1618,14 +1482,15 @@ TABLES = ''.join(f'<table level="4" type="1D" category="{CAT}" swapxy="true" nam
               f'address="{ARR[k]:x}" elements="{ARRAYS[k]}" scaling="drv_{k.lower()}">\n'
               f'  <table type="Y Axis" name="Engine Speed" address="{ARR[AXIS_OF[k]]:x}" elements="{ARRAYS[k]}" scaling="drv_rpm"/>\n</table>\n'
               for k, (n, _, _) in _AN.items() if k in AXIS_OF)
-NAMES = {'MODE': 'Burble (Ford)', 'AJ': 'Anti-jerk', 'AJMAX': 'Anti-jerk: most spark held back (deg)', 'FR': 'Smooth fuel-cut return',
+NAMES = {'MODE': 'Burble (Ford)', 'PS': 'Pedal smoothing (Mazda, 2010 on)', 'PSTR': 'Pedal smoothing: strength (1 = Mazda\'s)', 'FR': 'Smooth fuel-cut return',
          'FRMAX': 'Fuel-cut return: spark held back at the start (deg)',
          'BTGT': 'Burble: spark target (deg before TDC)', 'FS': 'Flat shift spark target (with the ignition cut\'s flat shift)',
          'FSTGT': 'Flat shift: spark target (deg before TDC)', 'LC': 'Launch spark target (with the launch control)',
          'LCTGT': 'Launch: spark target (deg before TDC)', 'LCRAMP': 'Launch: slide down from this far under the launch RPM (rpm)'}
-FORM_DEFAULTS = {'MODE': 'Sport', 'AJ': True, 'AJMAX': DEFAULTS['AJMAX'], 'FR': True, 'FRMAX': DEFAULTS['FRMAX'],
+FORM_DEFAULTS = {'MODE': 'Sport', 'PS': True, 'PSTR': 1.0, 'FR': True, 'FRMAX': DEFAULTS['FRMAX'],
                  'BTGT': round(DEFAULTS['BTGT'], 1), 'FS': True, 'FSTGT': round(DEFAULTS['FSTGT'], 1),
                  'LC': True, 'LCTGT': round(DEFAULTS['LCTGT'], 1), 'LCRAMP': round(DEFAULTS['LCRAMP'])}
+FORM_LIMITS = {**LIMITS, 'PSTR': PS.STR_RANGE}
 _CORE_ST = None
 _HAVE = {'on': False}
 
@@ -1633,7 +1498,7 @@ _HAVE = {'on': False}
 def form_of(v):
     """the tables (read_tables) -> what the apps show"""
     v = v or DEFAULTS
-    return {'MODE': MODES[int(v['BMODE']) & 3], 'AJ': v['AJEN'] > 0, 'AJMAX': round(v['AJMAX'], 2), 'FR': v['FREN'] > 0,
+    return {'MODE': MODES[int(v['BMODE']) & 3], 'PS': v['PSEN'] > 0, 'PSTR': round(v.get('PSTR', 1.0), 2), 'FR': v['FREN'] > 0,
             'FRMAX': round(v['FRMAX'], 2), 'BTGT': round(v['BTGT'], 1),
             'FS': v.get('FSEN', DEFAULTS['FSEN']) > 0, 'FSTGT': round(v.get('FSTGT', DEFAULTS['FSTGT']), 1),
             'LC': v.get('LCEN', DEFAULTS['LCEN']) > 0, 'LCTGT': round(v.get('LCTGT', DEFAULTS['LCTGT']), 1),
@@ -1644,10 +1509,10 @@ def check_form(d):
     """what the apps show -> table values. ValueError with the reason if one is wrong"""
     m = d.get('MODE', 'Sport')
     if m not in MODES: raise ValueError(f'Drive control: the burble mode must be one of {", ".join(MODES)}')
-    out = {'BMODE': float(MODES.index(m)), 'AJEN': float(bool(d.get('AJ'))), 'FREN': float(bool(d.get('FR'))),
+    out = {'BMODE': float(MODES.index(m)), 'PSEN': float(bool(d.get('PS', FORM_DEFAULTS['PS']))), 'FREN': float(bool(d.get('FR'))),
            'FSEN': float(bool(d.get('FS', FORM_DEFAULTS['FS']))), 'LCEN': float(bool(d.get('LC', FORM_DEFAULTS['LC'])))}
-    for k in ('AJMAX', 'FRMAX', 'BTGT') + tuple(k_ for k_ in ('FSTGT', 'LCTGT', 'LCRAMP') if k_ in d):
-        lo, hi = LIMITS[k]
+    for k in ('FRMAX', 'BTGT') + tuple(k_ for k_ in ('PSTR', 'FSTGT', 'LCTGT', 'LCRAMP') if k_ in d):
+        lo, hi = FORM_LIMITS[k]
         try: v = float(str(d[k]).replace(',', '.'))
         except (KeyError, ValueError): raise ValueError(f'Drive control: {NAMES[k]} must be a number')
         if not lo <= v <= hi: raise ValueError(f'Drive control: {NAMES[k]} must be {lo:g} to {hi:g}')
@@ -1661,9 +1526,9 @@ def _heat_bit(rom, A):
         import heatguard as HG
     except ImportError:
         return
-    assert (HG.DRV_VER, HG.DRV_VERSION >> 8, HG.DRV_BMODE) == (VER, VERSION >> 8, TBL['BMODE'])
+    assert (HG.DRV_VER, HG.DRV_VERSION >> 8) == (VER, VERSION >> 8)
     if HG.installed(rom, A):                                # only its 'overrun crackle' bit: the others are as the heat guard saw them
-        on = rom[OV.CODE] != 0xFF or burble_in(rom, A)
+        on = rom[OV.CODE] != 0xFF or installed(rom, A)       # (off in the file too: it can be switched on from the Live tab)
         rom[HG.INST:HG.INST + 4] = struct.pack('>I', u32(rom, HG.INST) & ~2 | 2 * on)
 
 
@@ -1679,7 +1544,7 @@ def attach_core():
     _patch, _state, _emulate, _defs = core.patch, core.state, core.emulate, core.defs_source
 
     def patch(rom, A, *a, **kw):
-        had = read_tables(rom) if installed(rom, A) else None
+        had = read_tables(rom, A) if installed(rom, A) else None
         remove(rom, A)
         notes = _patch(rom, A, *a, **kw)
         want = st['want'] if st['want'] is not None else (had if had else False)
@@ -1694,7 +1559,7 @@ def attach_core():
 
     def state(rom, A):
         s = _state(_clean(rom, A), A)
-        s['drivectl'] = read_tables(rom) if installed(rom, A) else None
+        s['drivectl'] = read_tables(rom, A) if installed(rom, A) else None
         return s
 
     def emulate(rom, A, which):
@@ -1708,11 +1573,12 @@ def attach_core():
         out = os.path.join(core.DATA, 'defs'); os.makedirs(out, exist_ok=True)
         q = os.path.join(out, f"{A['cal'].lower()}_custom_tables_drivectl.xml")
         with open(p, encoding='utf-8-sig') as f: base = f.read().rstrip()
-        with open(q, 'w', encoding='utf-8') as f: f.write(base + '\n\n<!-- drive control -->\n' + SCALINGS + TABLES)
+        with open(q, 'w', encoding='utf-8') as f: f.write(base + '\n\n<!-- drive control -->\n' + SCALINGS + TABLES + (PS.tables_xml(A) if PS.supported(A) else ''))
         return q
 
     core.patch, core.state, core.emulate, core.defs_source = patch, state, emulate, defs_source
-    core.DEFS.GROUPS.setdefault('drivectl', [CAT])
+    core.AFTER_EDIT.append(after_edit)
+    core.DEFS.GROUPS.setdefault('drivectl', [CAT, PS.CAT])
     if not any(p == PID_RET for p, *_ in core.PATCH_LOG):
         core.PATCH_LOG.extend(LOG)
         for p, _, n, *_r in LOG: core.PATCH_LEN[p] = n
@@ -1728,7 +1594,7 @@ def attach_core():
             res = _probe(pt); _HAVE['on'] = False
             if res[0] is not None:
                 try:
-                    r = pt.request(bytes([0x01, PID_SW]))
+                    r = LG.ask(pt, bytes([0x01, PID_SW]))
                     _HAVE['on'] = bool(r) and len(r) >= 3 and r[0] == 0x41 and r[1] == PID_SW
                 except Exception:
                     pass
@@ -1744,11 +1610,11 @@ def attach_core():
 
 # ---------------------------------------------------------------- the switches, from the apps
 def decode(r):
-    """a 41 65 xx / 41 6n xx answer -> {'mode', 'antijerk', 'fuelreturn'}; None: not in the file on this ECU"""
+    """a 41 65 xx / 41 6n xx answer -> {'mode', 'smooth', 'fuelreturn'}; None: not in the file on this ECU"""
     r = bytes(r or b'')
     if not r: raise ValueError('no answer from the ECU (drive control)')
     if r[0] == 0x7F or len(r) < 3 or r[0] != 0x41 or r[1] not in PIDS: return None
-    return parse_sw(r[2]) or {'mode': None, 'antijerk': None, 'fuelreturn': None, 'wait': True}
+    return parse_sw(r[2]) or {'mode': None, 'smooth': None, 'fuelreturn': None, 'wait': True}
 
 
 class Client:
@@ -1785,7 +1651,7 @@ class Client:
         if not 0 <= i <= 3: raise ValueError(f'burble mode must be one of {", ".join(MODES)}')
         return self._cmd(0x66 + i, 'mode', i)
 
-    def set_antijerk(self, on): return self._cmd(CMD_AJ[bool(on)], 'antijerk', bool(on))
+    def set_smooth(self, on): return self._cmd(CMD_PS[bool(on)], 'smooth', bool(on))
     def set_fuelreturn(self, on): return self._cmd(CMD_FR[bool(on)], 'fuelreturn', bool(on))
 
 
@@ -1793,7 +1659,7 @@ def status_text(s, err=None):
     if err: return f'Error: {err}'
     if not s: return 'Not in this file'
     if s.get('wait'): return 'Waiting for the ECU (it sets up on the first engine task after power-up).'
-    now = [n for b, n in ((8, 'burbling'), (4, 'burble armed'), (16, 'flat shift spark'), (32, 'launch spark'), (1, 'anti-jerk working'), (2, 'easing the fuel back in')) if s['bits'] & b]
+    now = [n for b, n in ((8, 'burbling'), (4, 'burble armed'), (16, 'flat shift spark'), (32, 'launch spark'), (1, 'smoothing the pedal'), (2, 'easing the fuel back in')) if s['bits'] & b]
     return f'Burble {MODES[s["mode"]]}.' + (' ' + ', '.join(now).capitalize() + '.' if now else '')
 
 
@@ -1803,9 +1669,9 @@ class LiveCard:
         from tkinter import ttk
         self.live, self.app = live, live.app
         self.state, self.err = None, None
-        make, sub = live.add_card('Drive control: burble (Ford), anti-jerk, fuel-cut return', button=False)
+        make, sub = live.add_card('Drive control: burble (Ford), pedal smoothing, fuel-cut return', button=False)
         self.buttons = {}
-        for key, text, w in (('fr', 'Fuel return', 11), ('aj', 'Anti-jerk', 9)) + tuple((m, m, 6) for m in reversed(MODES)):
+        for key, text, w in (('fr', 'Fuel return', 11), ('ps', 'Pedal smoothing', 15)) + tuple((m, m, 6) for m in reversed(MODES)):
             b = make(text, w); b.config(command=lambda key=key: self.press(key))
             b.pack(side='right', padx=(live.T.px(4), 0)); self.buttons[key] = b
         self.text = ttk.Label(sub, text='Not connected', style='Live.TLabel'); self.text.pack(anchor='w')
@@ -1819,7 +1685,7 @@ class LiveCard:
         pt, s = self.app.pt, self.state
         if not s or s.get('wait') or pt is None: return
         cl = Client(pt.request, getattr(self.app, 'lock', None))
-        f = (lambda: cl.set_antijerk(not s['antijerk'])) if key == 'aj' else (lambda: cl.set_fuelreturn(not s['fuelreturn'])) if key == 'fr' \
+        f = (lambda: cl.set_smooth(not s['smooth'])) if key == 'ps' else (lambda: cl.set_fuelreturn(not s['fuelreturn'])) if key == 'fr' \
             else (lambda: cl.set_mode(key))
 
         def done(st, err):
@@ -1831,9 +1697,11 @@ class LiveCard:
     def show(self):
         s = self.state if self.app.pt is not None else None
         ok = bool(s) and not s.get('wait')
+        ps, there = self.buttons['ps'], not ok or s['smooth'] is not None                 # (a file without it: no button)
+        if there != bool(ps.winfo_manager()): ps.pack(side='right', padx=(self.live.T.px(4), 0), after=self.buttons['fr']) if there else ps.pack_forget()
         for key, b in self.buttons.items():
-            on = ok and (s['antijerk'] if key == 'aj' else s['fuelreturn'] if key == 'fr' else MODES[s['mode']] == key)
-            self.live._paint(b, None if not ok else 'on' if on else 'off', {'aj': 'Anti-jerk', 'fr': 'Fuel return'}.get(key, key))
+            on = ok and (s['smooth'] if key == 'ps' else s['fuelreturn'] if key == 'fr' else MODES[s['mode']] == key)
+            self.live._paint(b, None if not ok else 'on' if on else 'off', {'ps': 'Pedal smoothing', 'fr': 'Fuel return'}.get(key, key))
         self.text.config(text=status_text(s, self.err) if self.app.pt is not None else 'Not connected',
                          foreground=self.live.T.ERR if self.err else self.live.T.TEXT2)
 
@@ -1845,11 +1713,14 @@ def attach_live(app):
 
 HINT = ('Burble: Ford\'s Fiesta ST logic and numbers. It arms on the pedal at speed (Sport over 2000 rpm, Track over 3000, both '
         'over 30 % pedal; Normal only over 7000 rpm and 90 %), a fast lift to under 5 % pedal starts it, and it lasts at most '
-        '0.5 s (0.25 s at 6000 rpm) before the normal fuel cut. It takes the place of the overrun crackle. Anti-jerk holds a '
-        'little spark back while the driveline bounces after a quick pedal move in 1st to 3rd. Fuel-cut return brings the '
+        '0.5 s (0.25 s at 6000 rpm) before the normal fuel cut. It takes the place of the overrun crackle. Pedal smoothing is '
+        'Mazda\'s own from the 2010 on cars, with their numbers for your gearbox: when you open the pedal, a moment of only a little torque '
+        'takes up the slack in the driveline, then the rest comes in over about 0.1 to 0.3 s, slower in the low gears. Less pedal acts at once, and '
+        'with the clutch down it does nothing. Strength 1 is Mazda\'s, 0.5 half the time, 0 none. Fuel-cut return brings the '
         'torque back as a ramp when the fuel comes on after coasting. Spark target: where the burble takes the spark at Ford\'s '
         'torque ratio 0.01, in degrees before TDC (Ford: -20). Drive control also lowers the engine\'s lowest spark from '
-        'Mazda\'s -13.5 to Ford\'s -20 (table "Lowest Final Spark"); taking drive control out puts Mazda\'s back. '
+        'Mazda\'s -13.5 to Ford\'s -20 (table "Lowest Final Spark"); taking drive control out puts Mazda\'s back. Standing still '
+        'the factory\'s own limit of -10 stays. '
         'Flat shift spark target: during the ignition cut\'s flat shift the spark is taken to this (default -25, Ford\'s '
         'shift clip); the lowest spark then follows it down. Launch spark target: holding a launch, the spark slides from '
         'normal down to this over the last part of the climb to the launch RPM (default from 1000 rpm under it) and stays '
@@ -1869,18 +1740,21 @@ def attach(app):
     app.drv_on = tk.BooleanVar(value=False)
     app.dep_rules = getattr(app, 'dep_rules', []) + [('drv_on', 'drivectl', ('rv_on',))]      # patchrm greys it out without rev-match
     app.drv_mode = tk.StringVar(value=FORM_DEFAULTS['MODE'])
-    app.drv_flags = {k: tk.BooleanVar(value=True) for k in ('AJ', 'FR', 'FS', 'LC')}
-    app.drv_vars = {k: tk.StringVar(value=f'{FORM_DEFAULTS[k]:g}') for k in ('AJMAX', 'FRMAX', 'BTGT', 'FSTGT', 'LCTGT', 'LCRAMP')}
-    fr = app.make_section('drivectl', 'Drive control: Ford burble, anti-jerk, smooth fuel-cut return (needs the shift controller)',
+    app.drv_flags = {k: tk.BooleanVar(value=True) for k in ('PS', 'FR', 'FS', 'LC')}
+    app.drv_vars = {k: tk.StringVar(value=f'{FORM_DEFAULTS[k]:g}') for k in ('PSTR', 'FRMAX', 'BTGT', 'FSTGT', 'LCTGT', 'LCRAMP')}
+    fr = app.make_section('drivectl', 'Drive control: Ford burble, pedal smoothing, smooth fuel-cut return (needs the shift controller)',
                           app.drv_on, parent=app.sections['revmatch'].sub).content
     ttk.Label(fr, text=NAMES['MODE']).grid(row=0, column=0, sticky='w', padx=4)
     ttk.Combobox(fr, textvariable=app.drv_mode, values=MODES, state='readonly', width=8).grid(row=0, column=1, sticky='w')
     ttk.Label(fr, text='replaces the overrun crackle; also on the Live switches tab', style='Hint.TLabel').grid(row=0, column=2, sticky='w', padx=4)
-    for i, (flag, k) in enumerate((('MODE', 'BTGT'), ('AJ', 'AJMAX'), ('FR', 'FRMAX'), ('FS', 'FSTGT'), ('LC', 'LCTGT')), 0):
-        if i: ttk.Checkbutton(fr, text=NAMES[flag], variable=app.drv_flags[flag]).grid(row=2 * i + 1, column=0, columnspan=3, sticky='w', padx=4)
-        ttk.Label(fr, text='    ' + NAMES[k].split(': ')[1]).grid(row=2 * i + 2, column=0, sticky='w', padx=4)
-        ttk.Entry(fr, textvariable=app.drv_vars[k], width=7).grid(row=2 * i + 2, column=1, sticky='w')
-        ttk.Label(fr, text=f'{LIMITS[k][0]:g} to {LIMITS[k][1]:g}', style='Hint.TLabel').grid(row=2 * i + 2, column=2, sticky='w', padx=4)
+    for i, (flag, k) in enumerate((('MODE', 'BTGT'), ('PS', 'PSTR'), ('FR', 'FRMAX'), ('FS', 'FSTGT'), ('LC', 'LCTGT')), 0):
+        row = [ttk.Checkbutton(fr, text=NAMES[flag], variable=app.drv_flags[flag])] if i else []
+        if i: row[0].grid(row=2 * i + 1, column=0, columnspan=3, sticky='w', padx=4)
+        lo, hi = FORM_LIMITS[k]
+        row += [ttk.Label(fr, text='    ' + NAMES[k].split(': ')[1]), ttk.Entry(fr, textvariable=app.drv_vars[k], width=7),
+                ttk.Label(fr, text=f'{lo:g} to {hi:g}', style='Hint.TLabel')]
+        for c, w in enumerate(row[-3:]): w.grid(row=2 * i + 2, column=c, sticky='w', padx=0 if c == 1 else 4)
+        if flag == 'PS': ps_row = row
     ttk.Label(fr, text='    ' + NAMES['LCRAMP'].split(': ')[1]).grid(row=11, column=0, sticky='w', padx=4)
     ttk.Entry(fr, textvariable=app.drv_vars['LCRAMP'], width=7).grid(row=11, column=1, sticky='w')
     ttk.Label(fr, text=f"{LIMITS['LCRAMP'][0]:g} to {LIMITS['LCRAMP'][1]:g}", style='Hint.TLabel').grid(row=11, column=2, sticky='w', padx=4)
@@ -1897,6 +1771,7 @@ def attach(app):
         for k, var in app.drv_flags.items(): var.set(bool(f[k]))
         for k, var in app.drv_vars.items(): var.set(f'{f[k]:g}')
         app.drv_on.set(bool(v))
+        for w in ps_row: w.grid() if app.A and PS.supported(app.A) else w.grid_remove()       # (its own software may have it)
 
     def save_patched():
         want = False
@@ -1923,5 +1798,8 @@ def attach(app):
 
 
 import descriptions as _descriptions
-_descriptions.EXTRA['drivectl'] = ('Three things from the Ford Fiesta ST: its burble (a short one after a fast lift-off, in place of the overrun '
-                                   'crackle), anti-jerk after a quick pedal move, and a smooth return of the fuel after coasting.')
+_descriptions.EXTRA['drivectl'] = ('Pedal smoothing after Mazda\'s own from the 2010 on cars, and two things from the Ford Fiesta ST: its burble (a short one '
+                                   'after a fast lift-off, in place of the overrun crackle) and a smooth return of the fuel after coasting.')
+
+
+_core.PL.wrap(globals())

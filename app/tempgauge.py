@@ -85,6 +85,8 @@ g_l:
     nop
 g_seg:
     fsub fr1,fr2
+    .word 0xF224                ; fcmp/eq fr2,fr2
+    bf g_real                   ; not a number (erased temperature)
     fldi0 fr3
     fcmp/gt fr3,fr2
     bf g_next                   ; no distance between them: the second one's position
@@ -250,18 +252,7 @@ class Emu:
 
     def __init__(self, rom, A):
         import livesw
-        X0 = livesw._cpu()
-
-        class X(X0):
-            def decode(self, op):
-                n = (op >> 8) & 15
-                if op & 0xF0FF == 0xF03D:
-                    def h(c, pc, slot): c.FPUL = int(c.fr[n]) & 0xFFFFFFFF; return pc + 2
-                elif op & 0xF0FF == 0x005A:
-                    def h(c, pc, slot): c.setr(n, c.FPUL); return pc + 2
-                else: return super().decode(op)
-                return h
-        self.X, self.G, self.rom, self.ram = X, where(A), bytearray(rom), bytearray(0x10000)
+        self.X = livesw._cpu(); self.G, self.rom, self.ram = where(A), self.X.Rom(rom), bytearray(0x10000)
 
     def wr(self, a, b): o = a - 0xFFFF0000; self.ram[o:o + len(b)] = b
 
@@ -271,10 +262,8 @@ class Emu:
 
     def gauge(self, t):
         self.wr(self.TEMP, struct.pack('>f', t))
-        c = self.X(self.rom, self.ram); c.r[15], c.r[4], c.PR, pc, k = self.SP, self.TEMP, self.RET, u32(self.rom, self.G.LIT), 0
-        while pc != self.RET:
-            pc = c.step(pc); k += 1
-            assert k < 1000, 'no end'
+        c = self.X(self.rom, self.ram); c.r[15], c.r[4], c.PR = self.SP, self.TEMP, self.RET
+        c.run(u32(self.rom, self.G.LIT), (self.RET,), 1000)
         assert c.r[15] == self.SP and not set(c.tr) & set(range(8, 16)) and not set(c.tf) & set(range(12, 16)), 'a register the factory needs was changed'
         return c.fr[0]
 
@@ -308,7 +297,8 @@ def selftest(rom, A=None, full=False):
     check('hotter never gives less', all(a <= b + 1e-4 for a, b in zip(g, g[1:])))
     e.table(list(CURVE), TICKS)
     check('the cluster curve as the table: the factory gauge', all(near(e.gauge(t), t) for t in TEMPS))
-    for what, x, v in (('erased table', [nan] * N, [nan] * N), ('erased positions', even(50.0, 127.0), [nan] * N)):
+    for what, x, v in (('erased table', [nan] * N, [nan] * N), ('erased positions', even(50.0, 127.0), [nan] * N),
+                       ('erased temperatures', [nan] * N, TICKS)):
         e = Emu(rom, A); e.table(x, v); check(what + ': the real temperature', all(near(e.gauge(t), t) for t in TEMPS))
     c = bytearray(rom); remove(c, A)
     check('removal puts the factory back', u32(c, G.LIT) == G.HELPER and all(b == 0xFF for b in c[G.AREA:G.AREA_END]) and not installed(c, A))
@@ -437,3 +427,6 @@ _descriptions.EXTRA['tempgauge'] = ('Makes the temperature needle on the dash mo
 _descriptions.PATCH[TABLE] = ('Set the coolant temperature at which the dash needle reaches each position (top row: 0 = bottom, 17 = top). '
                               'Between two points it moves evenly. Keep the temperatures rising. If the needle stands lower than the '
                               'factory one above 100 C, overheating is harder to see.')
+
+
+_core.PL.wrap(globals())

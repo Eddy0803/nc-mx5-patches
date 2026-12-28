@@ -61,7 +61,7 @@ COMBOS = {
     'flames, long orange + launch pops + shift controller + heat guard': (dict(chain=True, pops=True, shift=True, heat=True, flames=FLO),
                                                                           ('cutchain', 'lcpop', 'shiftctl', 'heatguard', 'flames')),
     'shift controller': (dict(shift=True), ('shiftctl',)),
-    'shift controller, dwell cut, heat guard asked': (dict(shift=True, heat=True, cut='dwell'), ('shiftctl',)),   # nothing makes heat: not added
+    'shift controller, dwell cut, heat guard asked': (dict(shift=True, heat=True, cut='dwell'), ('shiftctl', 'heatguard')),
     'per-firing cut': (dict(chain=True), ('cutchain',)),
     'per-firing cut + brap + smart flat shift': (dict(chain=True, fs=FS), ('cutchain', 'fsx')),
     'per-firing cut + launch pops': (dict(chain=True, pops=True, heat=True), ('cutchain', 'lcpop', 'heatguard')),
@@ -191,7 +191,7 @@ def flash_areas(A, mods):
     out = [(k, *v) for k, v in core.RV.LY.FLASH.items()]
     for m in mods:
         if not m.supported(A): continue
-        N = m.where(A) if hasattr(m, 'where') and not hasattr(m, 'AREA') else m
+        N = m.where(A) if hasattr(m, 'where') and not hasattr(m, 'AREA_END') else m
         out.append((m.__name__, N.AREA, N.AREA_END))
         if m is multimap: out.append(('99 set', N.ALT, N.ALT_END))
         if m is livesw: out.append(('live switches, romdrop file', m.ROMDROP_AREA, m.ROMDROP_AREA + N.AREA_END - N.AREA))

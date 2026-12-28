@@ -43,6 +43,11 @@ Available (shift controller, drive control, launch pops, flames, heat guard, per
 - ghost cam: available
 - live tuning: available
 - temperature gauge scale: available
+- pedal smoothing (in drive control): available
+- torque reserve and fast spark, ECU torque in the datalog, traction control through the ECU's torque limit: available
+- torque-demand pedal: available
+- fuel cutoff switch: available
+- injector learning: available
 
 ## Addresses
 | Name | LFJ1EE | LFG3EF | How found |

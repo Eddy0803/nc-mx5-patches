@@ -21,6 +21,7 @@ def _load(rel, name):
 
 
 AD = _load('scripts/addrs.py', 'addrs')
+PL = _load('scripts/placing.py', 'placing'); PL.AD = AD; AD.placing = PL
 IG = _load('scripts/build_igncut.py', 'build_igncut')
 RV = _load('scripts/build_revmatch.py', 'build_revmatch')
 OV = _load('scripts/build_overrun.py', 'build_overrun')
@@ -53,6 +54,24 @@ def backup(path):
     while os.path.exists(b):
         b = os.path.join(folder, f'{stem}.{when}-{n}.bak'); n += 1
     shutil.copyfile(path, b)
+    return b
+
+
+def keep_awake():
+    """while this thread runs, the PC doesn't go to sleep by itself (Windows)"""
+    try: __import__('ctypes').windll.kernel32.SetThreadExecutionState(0x80000001)          # continuous, system required
+    except AttributeError: pass
+
+
+def save_rom(path, rom):
+    """rom into path, never half a file; the one that was there goes into backups. -> the backup's path or None"""
+    b = backup(path); tmp = path + '.tmp'
+    try:
+        with open(tmp, 'wb') as f: f.write(rom); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        if os.path.exists(tmp): os.remove(tmp)
+        raise
     return b
 
 
@@ -250,7 +269,7 @@ def obdpid_available(rom, A):
 
 def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, rotidle=None, obd=None, cut=None):
     """igncut / revmatch / overrun / tc / rotidle: dict of table values (None = leave that patch alone; tc=False or
-    rotidle=False removes that patch). obd: True = install / refresh the OBD live data PIDs (None = leave alone).
+    rotidle=False removes that patch). obd: True = install the OBD live data PIDs (None = only if they are in the file: refreshed).
     cut: 'dwell' = build the ignition cut without the coil hook (shared dwell; rotational idle comes out), 'coil' =
     with it, None = as the addresses say. Returns notes. Traction control and rotational idle need the ignition cut."""
     notes = []
@@ -326,10 +345,20 @@ def patch(rom, A, igncut=None, revmatch=None, overrun=None, tc=None, rotidle=Non
                 '(per-cylinder COP charge hook)'
             )
         notes += RI.install(rom, rotidle, A=A)
-    if obd:
+    if obd or obd is None and OB.installed(rom):
         if not obdpid_available(rom, A): raise ValueError(f"OBD live data is not available for {A['cal']}")
         notes += OB.install(rom, A)
     return notes
+
+
+AFTER_EDIT = []                          # the add-ons' own steps after a table was changed by hand: f(rom, A), changes rom in place
+
+
+def after_edit(rom, A):
+    """tables of a patched file were changed in the table editor: let what the patches derive from them follow.
+    Both apps call it when an edited file is saved."""
+    if A:
+        for f in AFTER_EDIT: f(rom, A)
 
 
 def addresses_json(A):
@@ -364,14 +393,15 @@ SETTINGS = os.path.join(DATA, 'settings.json')
 
 def settings():
     try:
-        return json.load(open(SETTINGS, encoding='utf-8'))
+        with open(SETTINGS, encoding='utf-8') as f: s = json.load(f)
     except (OSError, ValueError):
         return {}
+    return s if isinstance(s, dict) else {}
 
 
 def save_settings(s):
     tmp = SETTINGS + '.tmp'
-    open(tmp, 'w', encoding='utf-8').write(json.dumps(s, indent=2))
+    with open(tmp, 'w', encoding='utf-8') as f: f.write(json.dumps(s, indent=2)); f.flush(); os.fsync(f.fileno())     # a full disk is an error here, the old file stays
     os.replace(tmp, SETTINGS)
 
 
@@ -625,7 +655,7 @@ def defs_source(A):
     out = os.path.join(DATA, 'defs'); os.makedirs(out, exist_ok=True)
     p = os.path.join(out, f"{A['cal'].lower()}_custom_tables.xml")
     open(p, 'w', encoding='utf-8').write(DEFS.for_calibration(A['cal'], rev_offered(A), OV_ON and overrun_available(A),
-                                                             TC_ON and tc_available(A), src))
+                                                             TC_ON and tc_available(A), src, bool(TC.tq_sites(A))))
     return p
 
 
@@ -657,15 +687,21 @@ def needs_report(r):
     return PORT.needs_report(r)
 
 
+def _paths(start, text):
+    """every path that begins with start -> <path>: to the end of the line, or to the closing quote when a quote is before it (an
+    apostrophe in a folder's name is neither)"""
+    return re.sub(rf'(?i)(?:(?<="){start}[^\n"]*|(?<=\'){start}(?:[^\n\']|\'(?=\w))*|{start}[^\n]*)', '<path>', text)
+
+
 def scrub(text, names=()):
     """remove anything that could identify the user from text that may be sent. ECU file names often contain names, plates
     or car details, so: the names of files the app opened (exact, even with spaces), whole paths (to the end of the line),
     home-folder paths, any remaining file names, and the Windows user name"""
     for n in sorted({n for n in names if n}, key=len, reverse=True):
         text = re.sub(re.escape(n), '<file>', text, flags=re.I)
-    text = re.sub(r'(?i)\b[a-z]:[\\/][^\n"\']*', '<path>', text)                          # C:\... to the end of the line
-    text = re.sub(r'(?i)(?<![\w])(~|%[a-z]+%)[\\/][^\n"\']*', '<path>', text)              # ~\...  %APPDATA%\...
-    text = re.sub(r'\\\\[^\s\\]+\\[^\n"\']*', '<path>', text)                             # \\server\share\...
+    text = _paths(r'\b[a-z]:[\\/]', text)                                                  # C:\...
+    text = _paths(r'(?<!\w)(?:~|%[a-z]+%)[\\/]', text)                                     # ~\...  %APPDATA%\...
+    text = _paths(r'\\\\[^\s\\]+\\', text)                                                # \\server\share\...
     text = PORT._private(text)                                                             # the user name anywhere else
     text = re.sub(r'(?i)(?<![\w.<])[^\s\\/:*?"<>|]+\.(bin|xml|csv|md|txt|bak|patch|json|log|hex)\b', '<file>', text)
     return text

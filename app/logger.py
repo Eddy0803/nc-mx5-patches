@@ -6,6 +6,7 @@ import struct, time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import core
+from ecu import ask
 
 
 def channels(A):
@@ -66,7 +67,7 @@ def _parse_patch(r):
 def probe_patch(pt):
     """the OBD live data patch on this ECU -> (installed-patches mask from PID FA, version 2 or later), or (None, False)
     without it. Version 1 (0.9.51) answers FA but not FB, and leaves FB out of the reply."""
-    r = pt.request(bytes([0x01, core.OB.PID_LAST, 0xFB]))
+    r = ask(pt, bytes([0x01, core.OB.PID_LAST, 0xFB]))
     got = _parse_patch(r) if r and r[0] == 0x41 else {}
     return (got[core.OB.PID_LAST][0], 0xFB in got) if core.OB.PID_LAST in got else (None, False)
 
@@ -115,12 +116,12 @@ def probe_mazda(pt, dids):
     """which of these DIDs this ECU answers, and how many it takes in one request (1 if it only takes one at a time)"""
     have = set()
     for d in sorted(set(dids)):
-        r = pt.request(bytes([0x22, d >> 8, d & 0xFF]))
+        r = ask(pt, bytes([0x22, d >> 8, d & 0xFF]))
         if r and r[0] == 0x62 and d in _parse22(r, {d}): have.add(d)
     batch = 1
     if len(have) >= 2:
         two = sorted(have)[:2]
-        r = pt.request(bytes([0x22] + [b for d in two for b in (d >> 8, d & 0xFF)]))
+        r = ask(pt, bytes([0x22] + [b for d in two for b in (d >> 8, d & 0xFF)]))
         if r and r[0] == 0x62 and set(_parse22(r, set(two))) == set(two): batch = 4
     return have, batch
 
@@ -153,7 +154,7 @@ def probe_mode06(pt):
     """-> the set of mode $06 MIDs this ECU says it supports (empty if it doesn't answer mode $06)"""
     have, base = set(), 0
     while base <= 0xE0:
-        mids, more = core.mode06_supported(pt.request(bytes([0x06, base])), base)
+        mids, more = core.mode06_supported(ask(pt, bytes([0x06, base])), base)
         have |= mids
         if not more: break
         base += 0x20

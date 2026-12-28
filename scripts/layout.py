@@ -29,7 +29,7 @@ ROTIDLE_TBL = (0xFF580, 0xFF5C0)        # rotational idle tables (also the coil 
 # ---------------------------------------------------------------- RAM
 RAM_REVMATCH = (0xFFFFAC10, 0xFFFFAC18)     # hold timer, flag mirror, gear, previous RPM
 RAM_TC = (0xFFFFAC40, 0xFFFFAC58)           # TC state, pending coil cuts (AC4E), PID terms
-RAM_IGNCUT = (0xFFFFAC58, 0xFFFFAC59)       # ignition cut hysteresis latch
+RAM_IGNCUT = (0xFFFFAC58, 0xFFFFAC5A)       # ignition cut hysteresis latch, this spark is TC's
 RAM_REVMATCH_SW = (0xFFFFAC5C, 0xFFFFAC70)  # rev-match switch, clutch delay, deceleration estimate
 RAM_TC_TORQUE = (0xFFFFAC70, 0xFFFFAC78)    # TC torque-limit prototype
 RAM_CLUTCHSLIP = (0xFFFFAC78, 0xFFFFAC80)   # clutch-slip protection
@@ -52,7 +52,7 @@ TC_SPARK_CODE = TC_SPARK[0]
 RETARD_AT = 0xFE0AE                     # fixed: older traction control builds call RETARD here
 
 # Coil-charge call: the shared coil hook decides per firing in priority order (ignition-cut latch + Enable, then TC
-# pending cuts with same-cyl deferral, then rotational-idle pattern with Target hysteresis), then calls the factory
+# share of the sparks, then rotational-idle pattern with Target hysteresis), then calls the factory
 # coil routine.
 COIL_CODE = COIL[0]
 COIL_NEXT = 0xFF5A8                     # chain pointer (also the v2 dwell chain's)
@@ -62,7 +62,8 @@ IGNCUT_EN = IGNCUT_TBL[0]               # ignition cut Enable
 IGNCUT_LATCH = RAM_IGNCUT[0]            # 1 while the ignition cut is cutting
 TC_EN = TC_TBL[0]                       # traction control Enable
 TC_RAM_ACT = RAM_TC[0] + 11             # 0xFFFFAC4B: TC is cutting spark
-TC_PEND = RAM_TC[0] + 14                # 0xFFFFAC4E: TC's pending per-cylinder coil cuts
+TC_PEND = RAM_TC[0] + 14                # 0xFFFFAC4E: the share of the sparks TC drops (0..128 of 256); +1 adds it up
+TC_SPARK_FLAG = RAM_IGNCUT[0] + 1       # 0xFFFFAC59: TC drops this spark (calibrations without coil addresses)
 
 # ---------------------------------------------------------------- checks
 FLASH = {k: v for k, v in globals().items() if isinstance(v, tuple) and not k.startswith('RAM_')}

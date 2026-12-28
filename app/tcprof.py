@@ -1,4 +1,4 @@
-"""Traction-control launch profiler (LFJ1EE only).
+"""Traction-control launch profiler.
 
 A drag-racing style TC profile: for the first seconds after a launch-control launch, the slip traction control allows
 follows a curve against time, instead of the fixed Slip Allowed km/h + % of road speed. Early in the launch the tyres
@@ -22,7 +22,9 @@ How it hooks in (no public code changes):
     calls the old target through PREV_NEXT, then updates the values below. It runs every TC call, just before TC.
   - TC's pool literals for Slip Allowed km/h, Slip Allowed %, Min Speed and Lockout -> RAM copies that PROF keeps:
     the profile while it runs, else whatever those literals pointed at before (the tables, normally).
-  - Removal puts all five back from the PREV slots. NC Patcher removes it before every save and reinstalls it after
+  - Two-path throttle software (TC.dual) runs TC from a second task list too, with a NEXT2 pointer: that one -> PROF2, the
+    same code after the second list's own routine (PREV_NEXT2).
+  - Removal puts them all back from the PREV slots. NC Patcher removes it before every save and reinstalls it after
     (attach_core), so the public TC and rev-match installers never see it.
 
 A bad table (erased flash, NaN) makes it fall back to the normal TC values, never to less slip. The profile slip is
@@ -32,7 +34,7 @@ Flash 0xFCC00-0xFCFFF (free in scripts/layout.py, between rotational idle's air 
 tests/addons.py checks no other patch uses it, and NC Patcher takes this out before every patch install anyway).
 RAM  FFFFAC9A u16 ticks, AC9C u8 state (0 idle, 1 armed, 2 running), AC9D u8 lockout copy,
      FFFFACF4 f32 Slip km/h copy, ACF8 f32 Slip % copy, ACFC f32 Min Speed copy.
-     Neither range is referenced by LFJ1EE factory code (checked like tools/port.py), nor used by romdrop or the
+     Neither range is referenced by factory code (checked like tools/port.py), nor used by romdrop or the
      public patches.
 """
 import os, struct
@@ -55,6 +57,7 @@ TBL = {'EN': 0xFCC00, 'LLOCK': 0xFCC04, 'VER': 0xFCC05, 'LVMIN': 0xFCC08,
        'T': 0xFCC10, 'KMH': 0xFCC30, 'PCT': 0xFCC50}
 PREV = 0xFCC70                            # 5 x u32: NEXT, KMH, PCT, VMIN, LOCK (what TC used before)
 PREV_KEYS = ('NEXT', 'SLIPKMH', 'SLIPPCT', 'VMIN', 'LOCK')
+PREV2 = 0xFCC84                           # u32: NEXT2 (two-path software)
 CODE = 0xFCC90
 VERSION = 1
 RAM_B = 0xFFFFAC9A                        # +0 u16 ticks, +2 u8 state, +3 u8 lockout copy
@@ -78,7 +81,7 @@ assert not any(a < RAM_F + 12 and RAM_F < e for a, e in LY.RAM.values()), 'TC pr
 
 
 def supported(A):
-    return bool(A) and A.get('cal') == 'LFJ1EE' and TC.available(A) and not TC.dual(A)
+    return AD.extra(A, 'torque') is not None and TC.available(A)      # (only where a stock ROM showed that its RAM is free)
 
 
 # ---------------------------------------------------------------- where TC and the ignition cut read things
@@ -122,7 +125,7 @@ def assemble(A, src=None):
     a.L('PROF')
     W(0x4F22)                                                            # sts.l pr,@-r15
     a.lit('movl', 1, 'P_PNEXT'); W(0x6112); W(0x410B); W(0x0009)         # jsr @[PREV_NEXT]: rev-match / pedal copy
-    W(0x4F26)                                                            # lds.l @r15+,pr
+    a.L('AFTER'); W(0x4F26)                                              # lds.l @r15+,pr
     a.lit('movl', 2, 'P_RB'); a.lit('movl', 3, 'P_RF')                   # r2 = AC9A (bytes), r3 = ACF4 (floats)
     a.lit('movl', 0, 'P_CLUTCH'); W(0x6000); W(0x8801); a.br('bf', 'CUP')   # clutch pressed?
     # ---- clutch down: running stays running (a shift); otherwise armed only on launch control
@@ -208,6 +211,10 @@ def assemble(A, src=None):
     a.L('VST'); W(0x6033); W(0x7008); W(0xF05A)                          # @(8,r3) = fr5
     a.lit('movl', 0, 'P_SLOCK'); W(0x6000); W(0x8023)                    # lockout copy = the normal one
     W(0x000B); W(0x0009)                                                 # rts
+    if TC.dual(A):
+        a.L('PROF2')
+        W(0x4F22); a.lit('movl', 1, 'P_PNEXT2'); W(0x6112); W(0x410B); W(0x0009)   # jsr @[PREV_NEXT2]
+        a.br('bra', 'AFTER'); W(0x0009)
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([('P_PNEXT', P(PREV)), ('P_RB', P(RAM_B)), ('P_RF', P(RAM_F)), ('P_CLUTCH', P(A['clutch'])),
             ('P_EN', P(TBL['EN'])), ('P_IGEN', P(s['IGEN'])), ('P_LAUNCH', P(s['LAUNCH'])), ('P_VSS', P(A['speed'])),
@@ -218,7 +225,7 @@ def assemble(A, src=None):
             ('P_PHI', P(CODE_CONST + 12)),
             ('P_SKMH', P(s['SLIPKMH'])), ('P_SPCT', P(s['SLIPPCT'])), ('P_SVMIN', P(s['VMIN'])), ('P_SLOCK', P(s['LOCK'])),
             ('P_LVMIN', P(TBL['LVMIN'])), ('P_LLOCK', P(TBL['LLOCK'])),
-            ('C_VLO', F(LIMITS['LVMIN'][0])), ('C_VHI', F(LIMITS['LVMIN'][1]))])
+            ('C_VLO', F(LIMITS['LVMIN'][0])), ('C_VHI', F(LIMITS['LVMIN'][1]))] + [('P_PNEXT2', P(PREV2))] * TC.dual(A))
     code = a.assemble()
     assert CODE + len(code) <= CODE_CONST, f'TC profiler code too long (ends 0x{CODE + len(code):05X})'
     return code, a.labels
@@ -273,13 +280,14 @@ def remove(rom, A, keep_tables=True):
     prev = dict(zip(PREV_KEYS, struct.unpack_from('>5I', rom, PREV)))
     rom[TC.TBL['NEXT']:TC.TBL['NEXT'] + 4] = struct.pack('>I', prev['NEXT'])
     for k, at in lits.items(): rom[at:at + 4] = struct.pack('>I', prev[k])
+    if TC.dual(A): rom[TC.NEXT2:TC.NEXT2 + 4] = rom[PREV2:PREV2 + 4]
     rom[PREV:AREA_END] = b'\xFF' * (AREA_END - PREV)
     if not keep_tables: rom[AREA:PREV] = b'\xFF' * (PREV - AREA)
     return True
 
 
 def install(rom, A, vals=None):
-    assert supported(A), 'the TC launch profiler needs LFJ1EE'
+    assert supported(A), 'the TC launch profiler: traction control is not ported to this calibration'
     remove(rom, A)
     assert TC.installed(rom, A), 'traction control is not installed'
     lits = _tc_lits(rom); assert lits, "TC's slip / min speed / lockout literals not found in its code"
@@ -295,6 +303,9 @@ def install(rom, A, vals=None):
     rom[CODE_CONST:CODE_CONST + 16] = CONSTS
     rom[PREV:PREV + 20] = struct.pack('>5I', *(prev[k] for k in PREV_KEYS))
     rom[TC.TBL['NEXT']:TC.TBL['NEXT'] + 4] = struct.pack('>I', L['PROF'])
+    if TC.dual(A):
+        rom[PREV2:PREV2 + 4] = rom[TC.NEXT2:TC.NEXT2 + 4]
+        rom[TC.NEXT2:TC.NEXT2 + 4] = struct.pack('>I', L['PROF2'])
     ours = {'SLIPKMH': RAM_F, 'SLIPPCT': RAM_F + 4, 'VMIN': RAM_F + 8, 'LOCK': RAM_B + 3}
     for k, at in lits.items(): rom[at:at + 4] = struct.pack('>I', ours[k])
     pts = ', '.join(f'{t:g}s {k:g}+{p:g}%' for t, k, p in zip(cur['T'], cur['KMH'], cur['PCT']))
@@ -308,42 +319,9 @@ def selftest(rom, A):
     E = _load('tests/sh2emu.py', 'sh2emu')
     CPU, f2b, b2f = E.CPU, E.f2b, E.b2f
 
-    class XCPU(CPU):
-        FPUL = 0
-        def step(self, pc, slot=False):
-            if pc == IG.OH_CODE and not slot: return self.PR
-            op = struct.unpack_from('>H', self.rom, pc)[0]; n, m = (op >> 8) & 15, (op >> 4) & 15
-            if op & 0xF0FF == 0x4022: self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', self.PR)); return pc + 2
-            if op & 0xF0FF == 0x4026: self.PR = struct.unpack('>I', self.mem(self.r[n], 4))[0]; self.setr(n, self.r[n] + 4); return pc + 2
-            if op & 0xF0FF == 0x400B: t = self.r[n]; self.PR = pc + 4; self.step(pc + 2, True); return t
-            if op >> 12 == 0xB:
-                d = op & 0xFFF; d = d - 4096 if d & 0x800 else d; self.PR = pc + 4; self.step(pc + 2, True); return pc + 4 + d * 2
-            if op >> 8 == 0xCA: self.setr(0, self.r[0] ^ (op & 0xFF)); return pc + 2
-            if op >> 8 == 0xC9: self.setr(0, self.r[0] & (op & 0xFF)); return pc + 2
-            if op >> 8 == 0xC8: self.T = int((self.r[0] & (op & 0xFF)) == 0); return pc + 2
-            if op & 0xF00F == 0xF004: self.T = int(self.fr[n] == self.fr[m]); return pc + 2
-            if op & 0xF0FF == 0x4011: self.T = int(self.s32(self.r[n]) >= 0); return pc + 2
-            if op & 0xF0FF == 0x4015: self.T = int(self.s32(self.r[n]) > 0); return pc + 2
-            if op >> 12 == 0x5: self.setr(n, struct.unpack('>I', self.mem(self.r[m] + (op & 15) * 4, 4))[0]); return pc + 2
-            if op & 0xF00F == 0x2002: self.wmem(self.r[n], struct.pack('>I', self.r[m])); return pc + 2
-            if op & 0xF00F == 0x2006: v = self.r[m]; self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', v)); return pc + 2
-            if op & 0xF00F == 0x6006:
-                v = struct.unpack('>I', self.mem(self.r[m], 4))[0]
-                if n != m: self.setr(m, self.r[m] + 4)
-                self.setr(n, v); return pc + 2
-            if op >> 8 in (0x8D, 0x8F):
-                dd = op & 0xFF; dd = dd - 256 if dd & 0x80 else dd
-                take = self.T == (1 if op >> 8 == 0x8D else 0)
-                self.step(pc + 2, True); return pc + 4 + dd * 2 if take else pc + 4
-            if op & 0xF00F == 0xF00B: self.setr(n, self.r[n] - 4); self.wmem(self.r[n], f2b(self.fr[m])); return pc + 2
-            if op & 0xF00F == 0xF009: self.setf(n, b2f(self.mem(self.r[m], 4))); self.setr(m, self.r[m] + 4); return pc + 2
-            if op in (0x0018, 0x0008): self.T = int(op == 0x0018); return pc + 2
-            if op & 0xF00F == 0x3008: self.setr(n, self.r[n] - self.r[m]); return pc + 2
-            if op == 0x4F52: self.setr(15, self.r[15] - 4); self.wmem(self.r[15], struct.pack('>I', self.FPUL & 0xFFFFFFFF)); return pc + 2
-            if op == 0x4F56: self.FPUL = struct.unpack('>I', self.mem(self.r[15], 4))[0]; self.setr(15, self.r[15] + 4); return pc + 2
-            return super().step(pc, slot)
+    class XCPU(CPU): stubs = {IG.OH_CODE: lambda c: c.PR}
 
-    rom = bytearray(rom); ram = bytearray(0x10000)
+    rom = E.Rom(rom); ram = bytearray(0x10000)
     S = lambda a, d: ram.__setitem__(slice(a - 0xFFFF0000, a - 0xFFFF0000 + len(d)), d)
     R = lambda a, k: bytes(ram[a - 0xFFFF0000:a - 0xFFFF0000 + k])
     fails = []
@@ -379,8 +357,9 @@ def selftest(rom, A):
         S(WS, enc(front + 0.01 * jit[0]) + enc(front) + enc(rear) + enc(rear))
         S(A['clutch'], bytes([clutch])); S(A['brake'], bytes([brake]))
         S(A['pedal_in'], f2b(pedal)); S(A['rpm'], f2b(rpm)); S(A['speed'], f2b(rear if vss is None else vss))
-    def tick():
-        c = XCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(TC.CODE)
+    ENTRY = TC.ENTRY2 if TC.dual(A) else TC.CODE                          # (of two paths, the second runs with the engine)
+    def tick(entry=ENTRY):
+        c = XCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(entry)
         assert c.r[15] == 0xFFFFE000, 'stack unbalanced'
         return c
     st = lambda: R(RAM_B + 2, 1)[0]
@@ -462,11 +441,15 @@ def selftest(rom, A):
     mx = 0
     for _ in range(60): inputs(10.0, 22.0); tick(); mx = max(mx, lvl())
     check('control, profiler off: slip 12 at 10 km/h (normal target 4) intervenes', mx > 0, f'level {mx}')
+    if TC.dual(A):
+        inputs(50.0, 50.0); tick(); S(RAM_F, bytes(12)); inputs(50.0, 50.0); tick(TC.CODE)
+        check('the other throttle path: the same, after its own routine', fK() == 3.0 and fP() == 10.0 and fV() == 5.0
+              and struct.unpack_from('>I', rom, TC.NEXT2)[0] == assemble(A)[1]['PROF2'] and struct.unpack_from('>I', rom, PREV2)[0] < TC.CODE_END)
     # removal
-    c = bytearray(rom); remove(c, A)
+    c = bytearray(rom); prev2 = bytes(rom[PREV2:PREV2 + 4]); remove(c, A)
     check('removal puts TC back exactly', struct.unpack_from('>I', c, TC.TBL['NEXT'])[0] == prev['NEXT']
           and all(struct.unpack_from('>I', c, _tc_lits(c)[k])[0] == prev[k] for k in ('SLIPKMH', 'SLIPPCT', 'VMIN', 'LOCK'))
-          and all(b == 0xFF for b in c[PREV:AREA_END]))
+          and all(b == 0xFF for b in c[PREV:AREA_END]) and (not TC.dual(A) or c[TC.NEXT2:TC.NEXT2 + 4] == prev2))
     return ('ALL PASS' if not fails else 'SOME FAILED'), fails
 
 
@@ -623,3 +606,6 @@ def attach(app):
 
 import descriptions as _descriptions                # what this patch does (patch tab, both apps)
 _descriptions.EXTRA['tcp'] = 'Launch slip profile for traction control: how much wheel slip is allowed in each moment of a launch, so the car pulls away hard without bogging or spinning up.'
+
+
+_core.PL.wrap(globals())

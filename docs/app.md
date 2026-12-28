@@ -6,7 +6,7 @@ The tabs are **1. Check my car**, **2. Patch my ECU file**, **3. Edit tables**, 
 
 There is also an [Android app](#android-app).
 
-**Version 2.3 is a beta.** Patching gives exactly the same results as the scripts, and every file is run through emulator tests before it is saved.
+**Version 2.4 is a beta.** Patching gives exactly the same results as the scripts, and every file is run through emulator tests before it is saved.
 
 ## Download and run
 1. Go to the repo's **Releases** page and download `NCPatcher.exe` from the latest release.
@@ -61,9 +61,9 @@ The first time you open the app, a **guide** at the top of this tab walks you th
 
 **The TCS button box** was for the overrun crackle's sport mode, which is withdrawn. You can skip it.
 
-**Live values** show RPM, speed, pedal, clutch and brake, so you can check the addresses respond.
+**To see that the addresses respond while you drive**, flash a file with **OBD live data** and watch its values in tab 4 (**Watch only** writes no file): the clutch and brake switches, the pedal and the speed.
 
-They also show the **four wheel speeds** the ABS unit sends the ECU over CAN (message `0x4B0`, front left, front right, rear left, rear right), and the **rear slip**: how much faster the rear wheels turn than the fronts. The factory software only uses the rear two; the fronts are received but unused. Traction control uses them to measure real wheelspin, so please check them on your car before turning it on:
+It also shows the **four wheel speeds** the ABS unit sends the ECU over CAN (message `0x4B0`, front left, front right, rear left, rear right), and the **rear slip**: how much faster the rear wheels turn than the fronts. The factory software only uses the rear two; the fronts are received but unused. Traction control uses them to measure real wheelspin, so please check them on your car before turning it on:
 - **Driving straight:** all four should match the speedo, and the slip should sit near 0%.
 - **Wheelspin** (somewhere safe): the rears and the slip rise.
 - **Hard braking:** the slip goes negative if the rears slow first.
@@ -87,7 +87,7 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
    **Clutch hold delay slider:** how long the clutch must stay down before rev-match or upshift hold opens the throttle. If you let the clutch up sooner, nothing happens. Start at the default 150 ms. Raise it if the car jolts as you press the clutch (the throttle is opening while the clutch still bites); lower it if the revs are late on quick downshifts. The slider covers the recommended 50–400 ms: shorter is effectively no delay, and longer risks the blip starting as the clutch comes back up. The table in tab 3 accepts the full 0–500 ms the ECU code allows (0 = no delay). If your file has a value outside the slider's range, the app shows it with a `*` and keeps it unless you move the slider.
 
    **"Why these limits?"** in the rev-match box explains every rev-match limit: what it is, whether the code enforces it, and why it's set there. The same information, in more detail, is in [rev-match.md](rev-match.md#safety-limits-and-why-theyre-set-where-they-are).
-4. **Click "Save patched file...".** The app patches a copy in memory with the addresses from the box, runs the emulator tests on it with the same addresses, and only lets you save if they pass. Your original file is never changed.
+4. **Click "Save patched file...".** The app patches a copy in memory with the addresses from the box, runs the emulator tests on it with the same addresses, and only lets you save if they pass. You choose the name; if you save over a file, its old version goes to the `backups` folder beside it. Changes you made in tab 3 go into the file too, and the settings on this tab follow the patch tables you changed there.
 5. **Only if you also use NC Flash:** click **Show the new tables in NC Flash** the first time, and again after each NC Patcher update. Close NC Flash first. It backs up NC Flash's definition file for your calibration, then:
    - adds the patch tables, and updates ones an older version added;
    - removes old entries earlier versions added that are no longer used (only this project's own, matched by exact name and address; other patches' tables are left alone).
@@ -100,11 +100,13 @@ If a wheel shows "-", the ECU hasn't received that wheel's speed (for example, i
 - **TCS byte** (optional): it was for the overrun crackle's sport mode, which is withdrawn. Nothing uses it now, so leave it empty.
 - **You can edit them** if you know your car's addresses (hex, in RAM `FFFF0000`–`FFFFBFFF`). A wrong entry is refused when you save, with the reason. The patches are built, and the emulator tests run, with exactly what's in the box, and the log lists them. Addresses you type in are remembered for that calibration and shown as *entered by hand*.
 
-**Supported calibrations:** 85 manual calibrations are built in (see [calibrations.md](calibrations.md)), so most stock files are recognised straight away. All 85 get the ignition cut and traction control; 44 also get the shift controller with rev-match and the other Ford-derived extras.
+**Supported calibrations:** 85 manual calibrations are built in (see [calibrations.md](calibrations.md)), so most stock files are recognised straight away. 76 of them get every patch. The other 9 get the ignition cut and traction control.
 
 **There are six patches, each a folder with its options inside:** Drivability, Launch Control and Multimap; Traction control; Live tab extras and datalog values; Exhaust flames; Injector learning; Temperature gauge scale. Click a title (the arrow) to open or shut it. A patch's box is ticked while any of its options is. Unticking it unticks them all; ticking it again puts them back, and on a file that has none of them it ticks the main ones. An option that needs another one is greyed out until that is ticked.
 
 **Unticked patches are taken out:** with **Remove the patches I untick** on (next to Save, the default), saving removes everything you unticked. Switch it off to leave unticked patches in the file as they are.
+
+**Edits you have not saved:** opening another file, closing the program or updating it asks first when tables changed in tab 3 are not saved yet. While the ECU is read or flashed the program can't be closed or disconnected.
 
 **Unsupported calibration:** the app says so. A manual calibration that isn't built in can be ported with `tools/port.py` ([porting.md](porting.md)); NC Patcher then recognises it, and a port of your own is used instead of a built-in one for the same calibration.
 
@@ -125,7 +127,7 @@ Edit any table in the ECU file loaded in tab 2.
     - **Stock:** when you load an ECU file and NC Patcher has no stock file for that calibration, it asks you to load a fully stock ROM of it for comparison; [romdroptuning.net](https://romdroptuning.net/) has the stock ROMs. The choice is remembered per calibration, and **Stock file...** changes it later.
     - **If you decline,** NC Patcher uses its built-in stock single values, which are LFJ1EE's (labelled **Stock (LFJ1EE)** on other calibrations, where they may differ). It doesn't ask again for that calibration.
     - **Values that differ from stock** get a red ◆. Values the patches add don't exist in stock and show "-".
-    - **Descriptions:** every value the patches add has one. Factory values show their category, units and range, because NC Flash's definitions don't include descriptions.
+    - **Descriptions:** most values the patches add have one. The others show whether it is a factory or a patch value, the category, units and range, because NC Flash's definitions don't include descriptions.
     - **Your own descriptions:** double-click a description to write your own. It's saved and replaces the built-in one. The full description of the selected value is shown under the grid.
 - **Grid:** values are shown as a heat map (green to orange; untick **Heat map** for plain cells), with the axis names across the top and down the side. RPM always runs across the top, as in VersaTuner.
   - **Selecting:** click a cell, drag or Shift-click for a block, Ctrl-click to add cells.
@@ -158,7 +160,7 @@ The tab is laid out like a scan-tool dashboard (HP Tuners' VCM Scanner style). T
 | **Gauges** (centre) | 6 dials and 8 bars. Click one to choose its channel, set its range, or clear it. |
 | **Histograms** (top right) | A value averaged in an X-by-Y grid, e.g. timing by RPM and load, or STFT by RPM and load. **+** adds one: choose the value, the X and Y channels and their breakpoints (a list, or start:stop:step), and average, minimum, maximum or count. Each sample goes in the cell of its nearest breakpoints; cells are coloured blue (low) to red (high). **Reset** starts the counts again. |
 | **Chart vs time** (bottom) | Stacked panes, each channel on its own scale, with its current value on the left. Right-click a pane to add or remove channels, set ranges, or add / remove panes. **+ / −** or the mouse wheel zoom (2 s to an hour). |
-| **Math channels** | **+ Math channel**: a name and a formula over other channels, in {braces}, e.g. `{RPM} * {Load %} / 100`, `{Rear left km/h} - {Front left km/h}`, `1 if {Throttle %} > 90 else 0`. Arithmetic, comparisons, `a if condition else b`, and abs, min, max, round, sqrt, log, exp. They work in the list, gauges, charts and histograms, and are saved in the CSV. |
+| **Math channels** | **+ Math channel**: a name and a formula over other channels, in {braces}, e.g. `{RPM} * {Load %} / 100`, `{Rear left km/h} - {Front left km/h}`, `1 if {Throttle %} > 85 else 0`. Arithmetic, comparisons, `a if condition else b`, and abs, min, max, round, sqrt, log, exp. They work in the list, gauges, charts and histograms, and are saved in the CSV. |
 
 - **Start logging...** asks for a CSV file name (or tick **Watch only**). The CSV has one row per sample: time in seconds, then every ticked channel (and math channel). The rate depends on the interface and how many channels are ticked.
 - **Reviewing:** when you stop, or after **Open log...**, click or drag along the chart or move the slider: a cursor shows that moment's values in the list, gauges and chart legends. The histograms cover the whole log.
@@ -176,6 +178,7 @@ Switches and sliders that work with the engine running (the Android app calls it
 
 ## Flash tab
 Reads and flashes the ECU with NC Patcher's own loader, through the connection you made in tab 1. Engine **off**, ignition **on**, a battery charger connected.
+- **Which cars:** 2006 to 2015. There are two ECU boot loaders, NC1 and NC2. NC1 is in the early cars and in a few later ones (LFDJEA), NC2 in most cars from about 2009, the 2013-2015 ones (NC3) included. NC Patcher asks the ECU which one it has and sends the loader that fits. **Version 2.3 and older can only do this with the NC1 boot loader.** The file you flash must have the same boot loader as the ECU, so start from your own read.
 - **Fast read:** the whole 1 MB, saved in the Flash folder. That copy is replaced after each verified flash, so **keep your first read somewhere safe**.
 - **Dynamic Flash:** only the blocks that differ from the file. **Full Flash:** every block from 0x2000. The boot loader below that is never erased or written, so a flash that stops halfway can be repeated: ignition off 10 s, on, connect, flash the same file again.
 - After a flash every block is checked against the file, and the ECU restarts by itself. **Verify** repeats that check later.

@@ -102,6 +102,15 @@ f_ok:
     mov.b @r1,r0
     cmp/eq #1,r0
     bt f_go                     ; the factory has every fan off: leave it
+    li r1,MODE
+    mov.b @r1,r0
+    tst #0x80,r0
+    bt f_run
+    li r1,RPM
+    mov.l @r1,r0
+    cmp/pl r0
+    bt f_go                     ; the starter is turning: the factory runs no fan then
+f_run:
     mov.b @(2,r7),r0
     extu.b r0,r0
     add #-1,r0
@@ -217,7 +226,16 @@ d_ans:
     li r1,ALLOFF
     mov.b @r1,r0
     cmp/eq #1,r0
+    bt d_a0
+    li r1,MODE
+    mov.b @r1,r0
+    tst #0x80,r0
+    bt d_a1
+    li r1,RPM
+    mov.l @r1,r0
+    cmp/pl r0
     bf d_a1
+d_a0:
     add #2,r6
 d_a1:
     mov #0x50,r0
@@ -257,7 +275,7 @@ d_b3:
 def _assemble(A):
     N = where(A)
     sym = dict(S=N.S, STAMP=N.STAMP, PREV_TASK=N.PREV_TASK, PREV_SUP=N.PREV_SUP, PREV_DATA=N.PREV_DATA, MASKS=N.MASKS, ALLOFF=N.ALLOFF,
-               STEP_NOW=N.STEP_NOW, TCNT0=TCNT0, ARMT=ARM_TICKS, START_STEP=START_STEP,
+               STEP_NOW=N.STEP_NOW, MODE=A['dwell_flag'], RPM=A['rpm'], TCNT0=TCNT0, ARMT=ARM_TICKS, START_STEP=START_STEP,
                REQ1=N.REQ[0], REQ2=N.REQ[1], REQ3=N.REQ[2], OUT1=N.OUT[0], OUT2=N.OUT[1], OUT3=N.OUT[2])
     code, L = sh2text.assemble(_SRC, N.CODE, sym)
     assert N.CODE + len(code) <= N.AREA_END, f'fan override code ends 0x{N.CODE + len(code):05X}'
@@ -327,22 +345,9 @@ class Emu:
 
     def __init__(self, rom, A=None):
         import livesw
-        X0 = livesw._cpu()
-
-        class X(X0):
-            def decode(self, op):
-                n = (op >> 8) & 15
-                if op & 0xF0FF == 0x400B:
-                    def h(c, pc, slot): t = c.r[n]; c.PR = pc + 4; c.step(pc + 2, True); return t
-                    return h
-                if op & 0xF00F == 0x600E:                                   # exts.b
-                    m = (op >> 4) & 15
-                    def h(c, pc, slot): c.setr(n, c.sx8(c.r[m] & 0xFF)); return pc + 2
-                    return h
-                return super().decode(op)
-        self.X, self.A, self.ram = X, A or AD.bundled(rom), bytearray(0x10000)
+        self.X, self.A, self.ram = livesw._cpu(), A or AD.bundled(rom), bytearray(0x10000)
         N = self.N = where(self.A)
-        self.rom = bytearray(rom)
+        self.rom = self.X.Rom(rom)
         self.L = assemble(self.A)[1]
         self.t = 0
         self.rom[N.PREV_TASK:N.PREV_TASK + 4] = struct.pack('>I', self.STUB)
@@ -365,15 +370,13 @@ class Emu:
     def run(self, pc, stop=(), **regs):
         c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET
         for k, v in regs.items(): c.r[int(k[1:])] = v
-        n = 0
-        while pc != self.RET and pc not in stop:
-            if pc == self.STUB:                                             # the factory driver
-                for a, o in zip(self.N.REQ, self.N.OUT): self.wr(o, self.rd(a))
-                c.r[0:8] = [0x5A5A5A5A] * 8; pc = c.PR; continue
-            pc = c.step(pc); n += 1
-            assert n < 3000, 'no end'
-        c.pc = pc
+        c.stubs = {self.STUB: self._driver}
+        c.pc = c.run(pc, (self.RET, *stop))
         return c
+
+    def _driver(self, c):                                                   # the factory driver
+        for a, o in zip(self.N.REQ, self.N.OUT): self.wr(o, self.rd(a))
+        c.r[0:8] = [0x5A5A5A5A] * 8; return c.PR
 
     def task(self, dt=0.01, **fac):
         """one pass of the driver task -> (relay 1, 2, 3) driven"""
@@ -450,6 +453,10 @@ def selftest(rom, A=None, full=False):
         got = e.task(req=(0, 0, 0), step=0, alloff=1)
         check('  factory all-off (cranking): nothing added', got == (0, 0, 0), f'{got}')
         r = e.request(bytes([1, PID])); check('  status shows the all-off', r[2] & 2, r.hex())
+    e = Emu(rom, A); e.task(); e.request(cmd(True, 3)); e.wr(A['dwell_flag'], b'\x80'); e.wr(A['rpm'], struct.pack('>f', 0.0))
+    check('ignition on, engine stopped: on', e.task(req=(0, 0, 0)) == rel[3]); e.wr(A['rpm'], struct.pack('>f', 250.0)); got = e.task(req=(0, 0, 0))
+    r = e.request(bytes([1, PID])); check('the starter turning: off, as the factory, and the status says held off', got == (0, 0, 0) and r[2] & 2, f'{got} {r.hex()}')
+    e.wr(A['dwell_flag'], b'\x02'); e.wr(A['rpm'], struct.pack('>f', 850.0)); check('  running: on again', e.task(req=(0, 0, 0)) == rel[3])
     e = Emu(rom, A); e.task(); e.request(cmd(True, 3)); e.task()
     e.request(cmd(True, 1)); got = e.task(req=(0, 0, 0))
     check('step changed while on', e.step == 1 and got == rel[1], f'{got}')
@@ -679,3 +686,6 @@ def attach(app):
 import descriptions as _descriptions                # what this patch does (patch tab, both apps)
 _descriptions.EXTRA['fanctl'] = ('A switch on the Live tab for the radiator fan: off = the factory runs it as normal; '
                                  'on = it runs at the step you pick (1-3), and the factory can still go higher.')
+
+
+_core.PL.wrap(globals())

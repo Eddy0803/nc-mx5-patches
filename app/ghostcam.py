@@ -48,14 +48,10 @@ import lcpop as LP
 
 AD, LY, OB = LP.AD, LP.LY, LP.OB
 
-AREA, AREA_END = 0xE2C00, 0xE3400
-VER, PREV_VCT, PREV_SP, AT_SP, PREV_IDLE, PREV_SUP, PREV_DATA, INST, STAMP = (AREA + 4 * i for i in range(9))
+AREA, AREA_END = 0xE2C00, 0xE3400       # on LFJ1EE: where(A) has this calibration's
 VERSION = 0x47484331                    # 'GHC1'
 NLEV = 5
-PRE = AREA + 0x30                       # 5 x (f32 CAM, SWING, HZ)
-TBL = {'RAISE': AREA + 0x6C, 'PEDAL': AREA + 0x70, 'BLEND': AREA + 0x74, 'START': AREA + 0x78, 'CAMMAX': AREA + 0x7C,
-       'BITE': AREA + 0x24}
-CODE = AREA + 0x80
+_TBL = {'RAISE': 0x6C, 'PEDAL': 0x70, 'BLEND': 0x74, 'START': 0x78, 'CAMMAX': 0x7C, 'BITE': 0x24}      # from AREA
 OLD_LIT, OLD_FN = 0x3F168, 0x7B770      # LFJ1EE: where the first ghost cam hooked (its raise was fed back: removal puts it back)
 TCNT0 = 0xFFFFF430
 SH_S, SH_MAGIC, SH_STATE, SH_ASON = 0xFFFF3C70, 0x5C, 1, 0x4C       # the shift controller's RAM (shiftctl.py)
@@ -69,12 +65,13 @@ DEFAULTS = {'RAISE': 125.0, 'PEDAL': 0.5, 'BLEND': 20.0, 'START': 3.0, 'BITE': 1
 LIMITS = {'RAISE': (0.0, 300.0), 'PEDAL': (0.0, 2.0), 'BLEND': (5.0, 60.0), 'START': (1.0, 5.0), 'BITE': (0.0, 1600.0),
           'CAM': (0.0, 25.0), 'SWING': (0.0, 10.0), 'HZ': (0.5, 4.0)}
 NAMES = {'RAISE': 'Idle raise while on (rpm)', 'START': 'Chop level after a new file (1-5)', 'BITE': 'Bite-point idle (rpm, 0 = off)'}
-OLD_ASU = AREA + 0x28                   # the shift controller's "Pulling away" rise before the bite-point idle set it to 0
 BITE_V, BITE_UP, BITE_DN = 10.0, 2.0, 1.0   # the bite-point idle: below this km/h; blends in / out at this many x a second
 BITE_LM, BITE_REL = 0.04, 1.0           # biting: the engine load this much over the free idle's; over when back within half
                                         # of it for this many s (the clutch pushed down again)
 BITE_FT, BITE_LT = 7.0, 0.5             # load smoothing (1/s, ~0.15 s) and the free idle's load learning (1/s, ~2 s)
-BITE_ACH, BITE_LF = 1.5, 4.0            # the A/C switching (request or compressor): no bite for this long, learning at this rate
+DT = 0.025                              # the hooked tasks' rate
+BITE_ACH, BITE_LF = 1.5, 4.0            # the A/C switching (request or compressor), an engine start: no bite for this long, learning at this rate
+BITE_CLH = 0.6                          # the same after the clutch goes down
 PNAMES = ('Cam advance (deg)', 'Timing swing (+- deg)', 'Swings a second')
 OTHER_PIDS = set(range(0x61, 0x7F)) | set(range(0x81, 0xA0)) | set(range(0xA1, 0xC0)) | set(range(0xC1, 0xDB)) | {0xDE, 0xDF} | set(range(0xE1, 0x100))
 assert not any(a < AREA_END and AREA < e for a, e in LY.FLASH.values()), 'ghost cam flash overlaps a public patch'
@@ -91,7 +88,18 @@ def supported(A):
 
 # this calibration's addresses (scripts/addrs.py): the VCT Target lookup's call literal, routine and table, the target-idle
 # task's entry and routine, the target idle, u8 1 = A/C requested (mode 22 DID 1104), its cycling switch on (DID 1101 bit 0)
-where = AD.by_extra('ghost', lambda A: SimpleNamespace(IDLT=A['idle_target'], **{k.upper(): v for k, v in AD.extra(A, 'ghost').items()}))
+def _where(A):
+    x = dict(AD.extra(A, 'ghost')); a = x.setdefault('area', AREA)
+    N = SimpleNamespace(IDLT=A['idle_target'], AREA_END=a + AREA_END - AREA, **{k.upper(): v for k, v in x.items()})
+    N.VER, N.PREV_VCT, N.PREV_SP, N.AT_SP, N.PREV_IDLE, N.PREV_SUP, N.PREV_DATA, N.INST, N.STAMP = (a + 4 * i for i in range(9))
+    N.OLD_ASU = a + 0x28                # the shift controller's "Pulling away" rise before the bite-point idle set it to 0
+    N.PRE, N.CODE = a + 0x30, a + 0x80  # 5 x (f32 CAM, SWING, HZ)
+    N.TBL = {k: a + o for k, o in _TBL.items()}
+    return N
+
+
+where = AD.by_extra('ghost', _where)
+CODE, TBL = AREA + 0x80, {k: AREA + o for k, o in _TBL.items()}
 
 
 # ---------------------------------------------------------------- ECU code
@@ -487,15 +495,16 @@ i_f0:
     bt i_f1
     fmov fr3,fr4
 i_f1:
-    li r1,ACREQ                 ; ---- the A/C: its request and its cycling switch both on = the compressor's load (+7 u8:
-    mov.b @r1,r0                ; as last seen). A change: for BACH s nothing is a bite, and the free load is learned again fast
+    li r1,ACREQ                 ; ---- the A/C: its request and its cycling switch (+7 u8: both as last seen). The load can come
+    mov.b @r1,r0                ; before the second of them. A change of either: for BACH s nothing is a bite, and the free load is learned again fast
     cmp/eq #1,r0
     movt r2
     li r1,ACCYC
     mov.b @r1,r0
     cmp/eq #1,r0
     movt r0
-    and r0,r2
+    add r2,r2
+    or r0,r2
     mov.b @(7,r7),r0
     cmp/eq r2,r0
     bt i_a1
@@ -527,11 +536,11 @@ i_a3:
     li r1,CLUTCH
     mov.b @r1,r0
     cmp/eq #1,r0
-    bf i_no
+    bf i_nc
 {k('SPEED', 'fr1')}
 {k('C_BV', 'fr2')}
     fcmp/gt fr1,fr2
-    bf i_no
+    bf i_nc
 {k('PEDAL', 'fr1')}
 {k('T_PEDAL', 'fr2')}
     fcmp/gt fr2,fr1
@@ -539,7 +548,7 @@ i_a3:
 {k('RPM', 'fr1')}
 {k('C_400', 'fr2')}
     fcmp/gt fr2,fr1
-    bf i_no
+    bf i_ns
     mov.b @(6,r7),r0            ; ---- clutch down, slow, no pedal: latched (biting)?
     tst r0,r0
     bf i_lat
@@ -613,6 +622,17 @@ i_learnf:                       ; the A/C just switched: learn the free load aga
     mov #52,r0
     bra i_g
     fmov.s fr4,@(r0,r7)
+i_nc:                           ; clutch up or rolling: the free load may be another one by now (lights, rear heater, warmer), so
+{k('C_CLH', 'fr1')}
+    fcmp/gt fr1,fr5             ; it is learned fast for CLH s once the clutch is down (a longer A/C hold stays)
+    bt i_no
+    bra i_ar
+    nop
+i_ns:                           ; the engine stopped: the same for BACH s after the start
+{k('C_BACH', 'fr1')}
+i_ar:
+    mov #64,r0
+    fmov.s fr1,@(r0,r7)
 i_no:
     mov #0,r0
     mov.b r0,@(6,r7)
@@ -833,19 +853,19 @@ b_2:
 
 
 CONSTS = {'C_TICK': 2.5e-7, 'C_HALF': 0.5, 'C_400': 400.0, 'C_300': 300.0, 'C_600': 600.0, 'C_BV': BITE_V, 'C_BUP': BITE_UP,
-          'C_BDN': BITE_DN, 'C_BLM': BITE_LM, 'C_BLM2': BITE_LM / 2, 'C_BREL': BITE_REL, 'C_BFT': BITE_FT, 'C_BLT': BITE_LT, 'C_BACH': BITE_ACH, 'C_BLF': BITE_LF, 'C_1': 1.0, 'C_10': 10.5, 'C_M10': -10.5,
+          'C_BDN': BITE_DN, 'C_BLM': BITE_LM, 'C_BLM2': BITE_LM / 2, 'C_BREL': BITE_REL, 'C_BFT': BITE_FT, 'C_BLT': BITE_LT, 'C_BACH': BITE_ACH, 'C_CLH': BITE_CLH, 'C_BLF': BITE_LF, 'C_1': 1.0, 'C_10': 10.5, 'C_M10': -10.5,
           'C_100': 100.0, 'C_128': 128.0, 'C_255': 255.0}
 
 
 def _assemble(A):
     N = where(A)
-    sym = dict(S=S, TCNT0=TCNT0, STAMP=STAMP, INST=INST, PRE=PRE, PREV_VCT=PREV_VCT, PREV_SP=PREV_SP, PREV_IDLE=PREV_IDLE,
-               PREV_SUP=PREV_SUP, PREV_DATA=PREV_DATA, SPEED=A['speed'], PEDAL=A['pedal_in'], RPM=A['rpm'], IDLT=N.IDLT,
+    sym = dict(S=S, TCNT0=TCNT0, STAMP=N.STAMP, INST=N.INST, PRE=N.PRE, PREV_VCT=N.PREV_VCT, PREV_SP=N.PREV_SP, PREV_IDLE=N.PREV_IDLE,
+               PREV_SUP=N.PREV_SUP, PREV_DATA=N.PREV_DATA, SPEED=A['speed'], PEDAL=A['pedal_in'], RPM=A['rpm'], IDLT=N.IDLT,
                CLUTCH=A['clutch'], BRAKE=A['brake'], LOAD=__import__('shiftctl').ram(A)[0], ACREQ=N.ACREQ, ACCYC=N.ACCYC,
-               SH_S=SH_S, ARMT=ARM_TICKS, **{'T_' + k: a for k, a in TBL.items()})
+               SH_S=SH_S, ARMT=ARM_TICKS, **{'T_' + k: a for k, a in N.TBL.items()})
     consts = ''.join(f'{n}:\n    .long {u32(struct.pack(">f", v), 0):#x}\n' for n, v in CONSTS.items())
-    code, L = sh2text.assemble(LP._fpu(_src()) + '\n    .align 4\n' + consts, CODE, sym)
-    assert CODE + len(code) <= AREA_END, f'ghost cam code ends 0x{CODE + len(code):05X}'
+    code, L = sh2text.assemble(LP._fpu(_src()) + '\n    .align 4\n' + consts, N.CODE, sym)
+    assert N.CODE + len(code) <= N.AREA_END, f'ghost cam code ends 0x{N.CODE + len(code):05X}'
     return code, L
 
 
@@ -854,7 +874,8 @@ assemble = AD.by_extra('ghost', _assemble)
 
 # ---------------------------------------------------------------- install / remove
 def installed(rom, A=None):
-    return supported(A or AD.bundled(rom)) and u32(rom, VER) == VERSION
+    A = A or AD.bundled(rom)
+    return supported(A) and u32(rom, where(A).VER) == VERSION
 
 
 def _cap(rom, A):
@@ -865,11 +886,11 @@ def _cap(rom, A):
 
 def read_tables(rom):
     """-> {'levels': [(CAM, SWING, HZ) x 5], RAISE, PEDAL, BLEND, START}; anything not a number or out of its limits: the default"""
-    ok = lambda k, v: v == v and LIMITS[k][0] - 1e-6 <= v <= LIMITS[k][1] + 1e-6
-    out = {k: (f32(rom, a) if ok(k, f32(rom, a)) else DEFAULTS[k]) for k, a in TBL.items() if k in DEFAULTS}
+    ok = lambda k, v: v == v and LIMITS[k][0] - 1e-6 <= v <= LIMITS[k][1] + 1e-6; N = where(AD.bundled(rom))
+    out = {k: (f32(rom, a) if ok(k, f32(rom, a)) else DEFAULTS[k]) for k, a in N.TBL.items() if k in DEFAULTS}
     lv = []
     for i in range(NLEV):
-        t = struct.unpack_from('>3f', rom, PRE + 12 * i)
+        t = struct.unpack_from('>3f', rom, N.PRE + 12 * i)
         lv.append(tuple(t[j] if ok(n, t[j]) else LEVELS[i][j] for j, n in enumerate(('CAM', 'SWING', 'HZ'))))
     out['levels'] = lv
     return out
@@ -900,7 +921,7 @@ def check(vals):
 def stamp(rom):
     """a word that changes with the file (all but our own area and the checksum table): the switch's memory made for
     another file starts off"""
-    b = bytes(rom[:AREA]) + bytes(rom[AREA_END:0xFF650]) + bytes(rom[0xFF650 + 12 * 35:])
+    N = where(AD.bundled(rom)); b = bytes(rom[:N.AREA]) + bytes(rom[N.AREA_END:0xFF650]) + bytes(rom[0xFF650 + 12 * 35:])
     v = zlib.crc32(b)
     return v if v not in (0, 0xFFFFFFFF) else 0x47484331
 
@@ -914,7 +935,7 @@ def install(rom, A, vals=None):
     keep = read_tables(r) if installed(r, A) else None
     remove(r, A)
     v = check({**(keep or {}), **(vals or {})})
-    assert all(b == 0xFF for b in r[AREA:AREA_END]), f'flash 0x{AREA:05X}-0x{AREA_END - 1:05X} is not empty'
+    assert all(b == 0xFF for b in r[N.AREA:N.AREA_END]), f'flash 0x{N.AREA:05X}-0x{N.AREA_END - 1:05X} is not empty'
     assert u32(r, N.VCT_LIT) == N.VCT_FN, f'ghost cam: the VCT lookup literal 0x{N.VCT_LIT:X} holds 0x{u32(r, N.VCT_LIT):X}'
     assert u32(r, N.IDLE_LIT) == N.IDLE_FN, f'ghost cam: the idle-target task entry 0x{N.IDLE_LIT:X} holds 0x{u32(r, N.IDLE_LIT):X}'
     assert A['cal'] != 'LFJ1EE' or u32(r, OLD_LIT) == OLD_FN, f'ghost cam: the idle-target filter literal 0x{OLD_LIT:X} holds 0x{u32(r, OLD_LIT):X}'
@@ -924,16 +945,16 @@ def install(rom, A, vals=None):
     code, L = assemble(A)
     cap = _cap(r, A); st = stamp(r)
     inst = 1 if SH.installed(r, A) else 0
-    r[AREA:AREA + 36] = struct.pack('>9I', VERSION, N.VCT_FN, u32(r, sp), sp, N.IDLE_FN, *struct.unpack_from('>2I', r, OB.ORIG_SUP),
+    r[N.AREA:N.AREA + 36] = struct.pack('>9I', VERSION, N.VCT_FN, u32(r, sp), sp, N.IDLE_FN, *struct.unpack_from('>2I', r, OB.ORIG_SUP),
                                     inst, st)
     for i, t in enumerate(v['levels']):
-        r[PRE + 12 * i:PRE + 12 * i + 12] = struct.pack('>3f', min(t[0], cap), t[1], t[2])
-    for k in DEFAULTS: r[TBL[k]:TBL[k] + 4] = struct.pack('>f', v[k])
-    r[TBL['CAMMAX']:TBL['CAMMAX'] + 4] = struct.pack('>f', cap)
-    r[CODE:CODE + len(code)] = code
+        r[N.PRE + 12 * i:N.PRE + 12 * i + 12] = struct.pack('>3f', min(t[0], cap), t[1], t[2])
+    for k in DEFAULTS: r[N.TBL[k]:N.TBL[k] + 4] = struct.pack('>f', v[k])
+    r[N.TBL['CAMMAX']:N.TBL['CAMMAX'] + 4] = struct.pack('>f', cap)
+    r[N.CODE:N.CODE + len(code)] = code
     notes = []
     if inst and v['BITE'] > 400 and f32(r, SH.TBL['ASU']) != 0.0:     # the shift controller's own pull-away rise would fight it
-        r[OLD_ASU:OLD_ASU + 4] = r[SH.TBL['ASU']:SH.TBL['ASU'] + 4]
+        r[N.OLD_ASU:N.OLD_ASU + 4] = r[SH.TBL['ASU']:SH.TBL['ASU'] + 4]
         r[SH.TBL['ASU']:SH.TBL['ASU'] + 4] = struct.pack('>f', 0.0)
         notes.append('bite-point idle: the shift controller\'s "Pulling away: revs go up by" set to 0 (the factory idle control holds the bite)')
     r[N.VCT_LIT:N.VCT_LIT + 4] = struct.pack('>I', L['VCT'])
@@ -953,18 +974,18 @@ def remove(rom, A=None):
     A = A or AD.bundled(rom)
     if not installed(rom, A): return False
     N = where(A)
-    ours = lambda a: AREA <= u32(rom, a) < AREA_END      # (any build of it: an older one's code sits elsewhere in the area)
-    if ours(N.VCT_LIT): rom[N.VCT_LIT:N.VCT_LIT + 4] = rom[PREV_VCT:PREV_VCT + 4]
+    ours = lambda a: N.AREA <= u32(rom, a) < N.AREA_END      # (any build of it: an older one's code sits elsewhere in the area)
+    if ours(N.VCT_LIT): rom[N.VCT_LIT:N.VCT_LIT + 4] = rom[N.PREV_VCT:N.PREV_VCT + 4]
     if A['cal'] == 'LFJ1EE' and ours(OLD_LIT): rom[OLD_LIT:OLD_LIT + 4] = struct.pack('>I', OLD_FN)
     if ours(N.IDLE_LIT): rom[N.IDLE_LIT:N.IDLE_LIT + 4] = struct.pack('>I', N.IDLE_FN)
-    sp = u32(rom, AT_SP)
-    if sp < 0x100000 and ours(sp): rom[sp:sp + 4] = rom[PREV_SP:PREV_SP + 4]
-    if ours(OB.ORIG_SUP): rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[PREV_SUP:PREV_SUP + 8]
+    sp = u32(rom, N.AT_SP)
+    if sp < 0x100000 and ours(sp): rom[sp:sp + 4] = rom[N.PREV_SP:N.PREV_SP + 4]
+    if ours(OB.ORIG_SUP): rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = rom[N.PREV_SUP:N.PREV_SUP + 8]
     import shiftctl as SH
-    old = f32(rom, OLD_ASU)
+    old = f32(rom, N.OLD_ASU)
     if old == old and 0.0 < old <= 400.0 and SH.installed(rom, A) and f32(rom, SH.TBL['ASU']) == 0.0:
-        rom[SH.TBL['ASU']:SH.TBL['ASU'] + 4] = rom[OLD_ASU:OLD_ASU + 4]     # its "Pulling away" rise back as it was
-    rom[AREA:AREA_END] = b'\xFF' * (AREA_END - AREA)
+        rom[SH.TBL['ASU']:SH.TBL['ASU'] + 4] = rom[N.OLD_ASU:N.OLD_ASU + 4]     # its "Pulling away" rise back as it was
+    rom[N.AREA:N.AREA_END] = b'\xFF' * (N.AREA_END - N.AREA)
     return True
 
 
@@ -977,28 +998,16 @@ class Emu:
 
     def __init__(self, rom, A=None):
         import livesw
-        X0 = livesw._cpu()
-
-        class X(X0):
-            def decode(self, op):
-                n = (op >> 8) & 15
-                if op & 0xF0FF == 0x400B:                                   # jsr: the target is read before the slot
-                    def h(c, pc, slot): t = c.r[n]; c.PR = pc + 4; c.step(pc + 2, True); return t
-                    return h
-                if op & 0xF00F == 0x600E:                                   # exts.b
-                    m = (op >> 4) & 15
-                    def h(c, pc, slot): c.setr(n, c.sx8(c.r[m] & 0xFF)); return pc + 2
-                    return h
-                return super().decode(op)
-        self.X, self.A, self.ram = X, A or AD.bundled(rom), bytearray(0x10000)
-        self.N = where(self.A)
-        self.rom = bytearray(rom)
+        self.X, self.A, self.ram = livesw._cpu(), A or AD.bundled(rom), bytearray(0x10000)
+        self.N = N = where(self.A)
+        self.rom = self.X.Rom(rom)
+        self.stubs = {self.STUB: self._lookup, self.STUB + 4: self._idle, self.STUB + 8: self._sparks}
         self.L = assemble(self.A)[1]
         self.t, self.table, self.idle_out, self.idle_step, self.base = 0, 0.0, 800.0, 2.0, 10.0
-        self.rom[PREV_VCT:PREV_VCT + 4] = struct.pack('>I', self.STUB)
-        self.rom[PREV_IDLE:PREV_IDLE + 4] = struct.pack('>I', self.STUB + 4)
-        self.rom[PREV_SP:PREV_SP + 4] = struct.pack('>I', self.STUB + 8)
-        self.rom[PREV_SUP:PREV_SUP + 8] = struct.pack('>2I', self.STUB + 12, self.STUB + 16)
+        self.rom[N.PREV_VCT:N.PREV_VCT + 4] = struct.pack('>I', self.STUB)
+        self.rom[N.PREV_IDLE:N.PREV_IDLE + 4] = struct.pack('>I', self.STUB + 4)
+        self.rom[N.PREV_SP:N.PREV_SP + 4] = struct.pack('>I', self.STUB + 8)
+        self.rom[N.PREV_SUP:N.PREV_SUP + 8] = struct.pack('>2I', self.STUB + 12, self.STUB + 16)
         self.inputs(rpm=800.0, speed=0.0, pedal=0.0, idlt=800.0, clutch=0, brake=0, load=0.2)
 
     def rd(self, a, n=1): o = a - 0xFFFF0000; return bytes(self.ram[o:o + n])
@@ -1029,18 +1038,20 @@ class Emu:
         for k, v in regs.items():
             if k.startswith('fr'): c.fr[int(k[2:])] = v
             else: c.r[int(k[1:])] = v
-        n = 0
-        while pc != self.RET and pc not in stop:
-            if pc == self.STUB:                                             # the factory lookup
-                self.got = (c.r[4], c.fr[4], c.fr[5]); c.fr[0] = self.table; pc = c.PR; continue
-            if pc == self.STUB + 4:                                         # the target-idle task
-                p = self.rf(self.N.IDLT); self.f(self.N.IDLT, min(max(self.idle_out, p - self.idle_step), p + self.idle_step))
-                c.r[0:8] = [0x5A5A5A5A] * 8; c.fr[0:12] = [123.0] * 12; pc = c.PR; continue
-            if pc == self.STUB + 8: c.fr[1] = self.base; pc = c.PR; continue       # the spark hooks behind
-            pc = c.step(pc); n += 1
-            assert n < 5000, 'no end'
-        c.pc = pc
+        c.stubs = self.stubs
+        c.pc = c.run(pc, (self.RET, *stop), 5000)
         return c
+
+    def _lookup(self, c):                                                   # the factory lookup
+        self.got = (c.r[4], c.fr[4], c.fr[5]); c.fr[0] = self.table; return c.PR
+
+    def _idle(self, c):                                                     # the target-idle task
+        p = self.rf(self.N.IDLT); self.f(self.N.IDLT, min(max(self.idle_out, p - self.idle_step), p + self.idle_step))
+        c.r[0:8] = [0x5A5A5A5A] * 8
+        for i in range(12): c.fr[i] = 123.0
+        return c.PR
+
+    def _sparks(self, c): c.fr[1] = self.base; return c.PR                  # the spark hooks behind
 
     def vct(self, dt=0.01, desc=None, x=800.0, y=0.2):
         """one VCT Target lookup, dt s after the last -> the value the factory gets"""
@@ -1073,10 +1084,10 @@ class Emu:
             if mine: o = self.BUF - 0xFFFF0000; out += bytes([pid]) + bytes(self.ram[o:o + c.r[0]])
         return out
 
-    def secs(self, t, dt=0.01, **inp):
-        """t seconds of VCT lookups, every dt -> [(VCT value, spark, idle target)]"""
+    def secs(self, t, dt=DT, **inp):
+        """t seconds of VCT lookups, every dt (the factory's rate for these tasks) -> [(VCT value, spark, idle target)]"""
         out = []
-        for _ in range(round(t / dt)):
+        for _ in range(max(1, round(t / dt))):
             if inp: self.inputs(**inp)
             out.append((self.vct(dt), self.spark(), self.idle()))
         return out
@@ -1097,10 +1108,10 @@ def selftest(rom, A=None, full=False):
     N, out = where(A), []
     check = lambda what, ok, info='': out.append((bool(ok), what + (f' ({info})' if info and not ok else '')))
     near = lambda a, b, t=0.05: abs(a - b) < t
-    L = assemble(A)[1]; v = read_tables(rom); cap = f32(rom, TBL['CAMMAX'])
-    check('hooks in place', u32(rom, N.VCT_LIT) == L['VCT'] and u32(rom, N.IDLE_LIT) == L['IDLE'] and u32(rom, u32(rom, AT_SP)) == L['SPK']
-          and u32(rom, OB.ORIG_SUP) == L['SUP'] and u32(rom, OB.ORIG_SUP + 4) == L['DATA'] and u32(rom, PREV_VCT) == N.VCT_FN
-          and u32(rom, PREV_IDLE) == N.IDLE_FN)
+    L = assemble(A)[1]; v = read_tables(rom); cap = f32(rom, N.TBL['CAMMAX'])
+    check('hooks in place', u32(rom, N.VCT_LIT) == L['VCT'] and u32(rom, N.IDLE_LIT) == L['IDLE'] and u32(rom, u32(rom, N.AT_SP)) == L['SPK']
+          and u32(rom, OB.ORIG_SUP) == L['SUP'] and u32(rom, OB.ORIG_SUP + 4) == L['DATA'] and u32(rom, N.PREV_VCT) == N.VCT_FN
+          and u32(rom, N.PREV_IDLE) == N.IDLE_FN)
     for fill in (0x00, 0xFF, 0x5A, 0x47):
         e = Emu(rom, A); e.wr(S, bytes([fill]) * (S_END - S)); r = e.secs(0.5)
         check(f'memory left at {fill:02X}: off, the factory values', e.on == 0 and all(x == (0.0, 10.0, 800.0) for x in r)
@@ -1118,20 +1129,20 @@ def selftest(rom, A=None, full=False):
     e.request(bytes([1, PID_ST, 0x0C, PID_CMD]))
     check('another PID between: off', e.on == 0)
     r = e.request(bytes([1, PID_ST, PID_ST, PID_ST, PID_CMD]))
-    check('DB DB DB DC: on at chop 3', e.on == 1 and e.chop == 3 and r[-3] == 0x40 | 1 | (u32(rom, INST) & 1) << 2 and r[-2] == 3, r.hex())
+    check('DB DB DB DC: on at chop 3', e.on == 1 and e.chop == 3 and r[-3] == 0x40 | 1 | (u32(rom, N.INST) & 1) << 2 and r[-2] == 3, r.hex())
     # ---- warm idle, each chop level
     for n in range(1, NLEV + 1):
         e = Emu(rom, A); e.secs(0.05); e.request(bytes([1] + [PID_ST] * n + [PID_CMD]))
         cam, sw, hz = v['levels'][n - 1]; cam = min(cam, cap)
         t_in = cam / v['BLEND'] if cam >= 1 else 1 / v['BLEND']
         e.secs(t_in + 0.1); r = e.secs(2.0 / hz + 0.02)
-        vct = [x[0] for x in r]; spk = [x[1] - 10.0 for x in r]; idl = [x[2] for x in r]
+        vct = [x[0] for x in r]; spk = [x[1] - 10.0 for x in r]; idl = [x[2] for x in r]; ups = sum(1 for a, b in zip(spk, spk[1:]) if a < 0 <= b)
+        spk = [x[1] - 10.0 for x in e.secs(2.0 / hz + 0.02, 0.01)]       # (fine steps: the peaks are short)
         check(f'chop {n}: cam {cam:g} deg', all(near(x, max(cam, 0.0)) for x in vct))
         check(f'  swing +-{sw:g} deg', near(max(spk), sw, 0.1 + sw * 0.03) and near(min(spk), -sw, 0.1 + sw * 0.03))
-        ups = sum(1 for a, b in zip(spk, spk[1:]) if a < 0 <= b)
         check(f'  {hz:g} swings a second', sw == 0 or ups == 2, f'{ups}')
         check(f'  idle +{v["RAISE"]:g}', all(near(x, 800.0 + v['RAISE'], 0.1) for x in idl))
-        check('  status: on, idling with it, blend 100', e.request(bytes([1, PID_ST]))[2:5] == bytes([100, 0x43 | (u32(rom, INST) & 1) << 2, n]))
+        check('  status: on, idling with it, blend 100', e.request(bytes([1, PID_ST]))[2:5] == bytes([100, 0x43 | (u32(rom, N.INST) & 1) << 2, n]))
     e = Emu(rom, A); e.secs(0.05); e.request(bytes([1, PID_ST, PID_ST, PID_ST, PID_CMD]))
     e.table = 30.0; r = e.secs(1.5)
     check('the table already over CAM: left as it is', all(x[0] == 30.0 for x in r))
@@ -1150,7 +1161,7 @@ def selftest(rom, A=None, full=False):
     e = Emu(rom, A); e.inputs(idlt=1600.0, rpm=1600.0); e.idle_out = 1600.0; e.secs(0.05); e.request(bytes([1, PID_ST, PID_ST, PID_CMD]))
     r = e.secs(2.0)
     check('cold start (target idle 1600): on all the same', near(r[-1][0], min(v['levels'][1][0], cap)) and near(r[-1][2], 1600.0 + v['RAISE'], 0.1))
-    if u32(rom, INST) & 1:
+    if u32(rom, N.INST) & 1:
         for what, b in (('holding', (SH_STATE, 1)), ('catching a stall', (SH_ASON, 1))):
             e = going(); e.wr(SH_S, bytes([SH_MAGIC])); e.wr(SH_S + b[0], bytes([b[1]])); r = e.secs(cam3 / v['BLEND'] + 0.1)
             check(f'the shift controller {what}: it steps aside', near(r[-1][0], 0.0, 0.01))
@@ -1184,7 +1195,7 @@ def selftest(rom, A=None, full=False):
         r = held(e, 0.4, load=0.205); r += held(e, 0.4, load=0.215)
         check('  the load wandering a little: nothing', all(x[2] == 800.0 for x in r))
         r = held(e, 10.0, load=0.28)
-        up_ = next((i for i, x in enumerate(r) if x[2] > 800.0 + 0.9 * (bite - 800.0)), 9999) * 0.01
+        up_ = next((i for i, x in enumerate(r) if x[2] > 800.0 + 0.9 * (bite - 800.0)), 9999) * DT
         check(f'  the clutch bites (load +0.08): the target goes to {bite:g} within a second and stays', up_ < 1.0 and near(r[-1][2], bite, 0.5)
               and max(x[2] for x in r) <= bite + 0.5, f'{up_:.2f} s, {r[-1][2]}')
         r = held(e, 3.0, load=0.24); check('  the bite easing off a little (load +0.04): it holds', near(r[-1][2], bite, 0.5), f'{r[-1][2]}')
@@ -1209,12 +1220,21 @@ def selftest(rom, A=None, full=False):
         check('  the clutch bites with the A/C running: held', near(r[-1][2], bite, 0.5), f'{r[-1][2]}')
         r = held(e, 3.0, load=0.40, ac=(1, 0)); check('    the compressor cycling while biting: still held', near(r[-1][2], bite, 0.5), f'{r[-1][2]}')
         r = held(e, 4.0, load=0.20, ac=(1, 0)); check('    clutch down again: back to the factory target', r[-1][2] == 800.0, f'{r[-1][2]}')
+        e = Emu(rom, A); e.idle_step = 20.0; held(e, ac=(0, 0)); r = held(e, 0.4, load=0.26, ac=(0, 1)) + held(e, 4.0, load=0.27, ac=(1, 1))
+        check('  the A/C switch a moment before its relay, the load up at once: nothing', all(x[2] == 800.0 for x in r), f'{max(x[2] for x in r)}')
+        free = lambda what, r: check(f'  the free load higher than last time, {what}: learned, nothing', all(x[2] == 800.0 for x in r), f'{max(x[2] for x in r)}')
+        e = Emu(rom, A); e.idle_step = 20.0; held(e); e.secs(5.0, clutch=0, load=0.26); free('from while the clutch was up', held(e, 10.0, load=0.26))
+        e = Emu(rom, A); e.idle_step = 20.0; held(e); e.secs(1.0, clutch=1, rpm=0.0, load=0.9); free('after a new start', held(e, 10.0, rpm=800.0, load=0.26))
+        e = Emu(rom, A); e.idle_step = 20.0; held(e); e.secs(3.0, clutch=0, speed=30.0, load=0.26); e.secs(2.0, clutch=1, speed=15.0)
+        free('rolling to a stop', held(e, 5.0, load=0.26, speed=6.0) + held(e, 5.0, load=0.26, speed=0.0))
+        e = Emu(rom, A); e.idle_step = 20.0; held(e); e.secs(2.0, clutch=0); held(e, 0.8); r = held(e, 2.0, load=0.28)
+        check('  the clutch bites 0.8 s after it went down: held', near(r[-1][2], bite, 0.5), f'{r[-1][2]}')
         e = Emu(rom, A); e.idle_step = 20.0; held(e); r = held(e, 3.0, load=0.28, ac=(1, 1))
         check('  (known: a bite in the very moment the A/C switches is taken as the A/C\'s load; the anti-stall catch stays)', r[-1][2] == 800.0)
         e = Emu(rom, A); e.inputs(idlt=1400.0); e.idle_out = 1400.0; held(e); r = held(e, 3.0, load=0.28)
         check('  cold (factory target 1400 over it): left as it is', r[-1][2] == 1400.0, f'{r[-1][2]}')
         e = going(); held(e); r = held(e, 3.0, load=0.28); check('  with ghost cam on: the larger of the two', near(r[-1][2], max(bite, 800.0 + v['RAISE']), 0.5), f'{r[-1][2]}')
-        e = Emu(rom, A); e.f(TBL['BITE'], 0.0); held(e); r = held(e, 2.0, load=0.28); check('  BITE 0: off', r[-1][2] == 800.0)
+        e = Emu(rom, A); e.f(N.TBL['BITE'], 0.0); held(e); r = held(e, 2.0, load=0.28); check('  BITE 0: off', r[-1][2] == 800.0)
         for bad in (float('nan'), 1e30, -1e30):
             e = Emu(rom, A); held(e); held(e, 1.0, load=0.28)
             for o in (44, 52, 56, 60): e.f(S + o, bad)
@@ -1227,7 +1247,7 @@ def selftest(rom, A=None, full=False):
     check('the factory lookup gets its descriptor and inputs as they were', e.got == (N.VCT_DESC, 812.5, 0.1875), f'{e.got}')
     c = bytearray(rom); remove(c, A)
     check('removal puts every pointer back', u32(c, N.VCT_LIT) == N.VCT_FN and u32(c, N.IDLE_LIT) == N.IDLE_FN
-          and u32(c, u32(rom, AT_SP)) == u32(rom, PREV_SP) and all(b == 0xFF for b in c[AREA:AREA_END]) and not installed(c, A))
+          and u32(c, u32(rom, N.AT_SP)) == u32(rom, N.PREV_SP) and all(b == 0xFF for b in c[N.AREA:N.AREA_END]) and not installed(c, A))
     return out
 
 
@@ -1380,7 +1400,7 @@ def attach_core():
             res = _probe(pt); _HAVE['on'] = False
             if res[0] is not None:
                 try:
-                    r = pt.request(bytes([0x01, PID_ST]))
+                    r = LG.ask(pt, bytes([0x01, PID_ST]))
                     _HAVE['on'] = bool(r) and r[0] == 0x41 and PID_ST in LG._parse_patch(r)
                 except Exception:
                     pass
@@ -1515,3 +1535,6 @@ def attach(app):
 import descriptions as _descriptions                # what this patch does (patch tab, both apps)
 _descriptions.EXTRA['ghostcam'] = ('A lumpy, big-cam idle at a standstill: more intake cam advance, a slow spark swing and a '
                                    'little more idle. Switched on and off, and its chop (1-5) changed, on the Live tab.')
+
+
+_core.PL.wrap(globals())

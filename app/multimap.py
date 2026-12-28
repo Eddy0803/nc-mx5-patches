@@ -53,7 +53,7 @@ def supported(A):
 
 def _where(A):
     x = AD.extra(A, 'maps')
-    names = [(n, 'spark') for n in SPARK] + [(n, 'limit') for n in LIMIT] + [(n, 'fuel') for n in (FUEL4 if len(x['tables']) == 16 else FUEL6)]
+    names = [(SPARK[i], 'spark') for i in x.get('spark') or range(8)] + [(n, 'limit') for n in LIMIT] + [(n, 'fuel') for n in (FUEL4 if len(x['tables']) == 16 else FUEL6)]
     T = [Tab('99 octane | ' + n, g, desc, data, r * c, f'{data}_LAMBDA' if g == 'fuel' else str(data), r, c, ay, ax)
          for (n, g), (desc, data, r, c, ay, ax) in zip(names, x['tables'], strict=True)]
     alt, area = x['alt'], 0xFBC00
@@ -400,147 +400,12 @@ def remove(rom, A=None):
     return True
 
 
-def _cpu0():
-    """the SH-2E emulator with what the factory 3D lookup (0x20DC) and our code use"""
-    E = LS._load('tests/sh2emu.py', 'sh2emu')
-    CPU, f2b, b2f = E.CPU, E.f2b, E.b2f
-
-    class XCPU(CPU):
-        FPUL = 0
-        def step(self, pc, slot=False):
-            op = struct.unpack_from('>H', self.rom, pc)[0]; n, m = (op >> 8) & 15, (op >> 4) & 15
-            if op & 0xF0FF == 0x4022: self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', self.PR)); return pc + 2
-            if op & 0xF0FF == 0x4026: self.PR = struct.unpack('>I', self.mem(self.r[n], 4))[0]; self.setr(n, self.r[n] + 4); return pc + 2
-            if op & 0xF0FF == 0x400B: t = self.r[n]; self.PR = pc + 4; self.step(pc + 2, True); return t
-            if op >> 12 == 0xB:
-                d = op & 0xFFF; d = d - 4096 if d & 0x800 else d; self.PR = pc + 4; self.step(pc + 2, True); return pc + 4 + d * 2
-            if op >> 8 == 0xC8: self.T = int((self.r[0] & (op & 0xFF)) == 0); return pc + 2
-            if op >> 8 == 0xC9: self.setr(0, self.r[0] & (op & 0xFF)); return pc + 2
-            if op >> 8 == 0xCB: self.setr(0, self.r[0] | (op & 0xFF)); return pc + 2
-            if op & 0xF00F == 0xF004: self.T = int(self.fr[n] == self.fr[m]); return pc + 2
-            if op & 0xF0FF == 0x4011: self.T = int(self.s32(self.r[n]) >= 0); return pc + 2
-            if op & 0xF0FF == 0x4015: self.T = int(self.s32(self.r[n]) > 0); return pc + 2
-            if op >> 12 == 0x5: self.setr(n, struct.unpack('>I', self.mem(self.r[m] + (op & 15) * 4, 4))[0]); return pc + 2
-            if op >> 12 == 0x1: self.wmem(self.r[n] + (op & 15) * 4, struct.pack('>I', self.r[m])); return pc + 2
-            if op & 0xF00F == 0x2002: self.wmem(self.r[n], struct.pack('>I', self.r[m])); return pc + 2
-            if op & 0xF00F == 0x2006: v = self.r[m]; self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', v)); return pc + 2
-            if op & 0xF00F == 0x6006:
-                v = struct.unpack('>I', self.mem(self.r[m], 4))[0]
-                if n != m: self.setr(m, self.r[m] + 4)
-                self.setr(n, v); return pc + 2
-            if op >> 8 in (0x8D, 0x8F):
-                dd = op & 0xFF; dd = dd - 256 if dd & 0x80 else dd
-                take = self.T == (1 if op >> 8 == 0x8D else 0)
-                self.step(pc + 2, True); return pc + 4 + dd * 2 if take else pc + 4
-            if op & 0xF00F == 0xF00B: self.setr(n, self.r[n] - 4); self.wmem(self.r[n], f2b(self.fr[m])); return pc + 2
-            if op & 0xF00F == 0xF009: self.setf(n, b2f(self.mem(self.r[m], 4))); self.setr(m, self.r[m] + 4); return pc + 2
-            if op & 0xF00F == 0xF00E: self.setf(n, self.fr[n] + self.fr[0] * self.fr[m]); return pc + 2     # fmac
-            if op in (0x0018, 0x0008): self.T = int(op == 0x0018); return pc + 2
-            if op & 0xF00F == 0x3008: self.setr(n, self.r[n] - self.r[m]); return pc + 2
-            if op & 0xF0FF == 0xF04D: self.setf(n, -self.fr[n]); return pc + 2                          # fneg
-            if op & 0xF0FF == 0x4001: self.T = self.r[n] & 1; self.setr(n, self.r[n] >> 1); return pc + 2   # shlr
-            if op & 0xF0FF == 0x4000: self.T = self.r[n] >> 31; self.setr(n, self.r[n] << 1); return pc + 2  # shll
-            if op & 0xF0FF == 0x4009: self.setr(n, self.r[n] >> 2); return pc + 2                        # shlr2
-            if op & 0xF0FF == 0x4018: self.setr(n, self.r[n] << 8); return pc + 2                        # shll8
-            if op & 0xF0FF == 0x4028: self.setr(n, self.r[n] << 16); return pc + 2                       # shll16
-            if op & 0xF00F == 0x600E: self.setr(n, self.sx8(self.r[m] & 0xFF)); return pc + 2           # exts.b
-            if op & 0xF00F == 0x600F: w = self.r[m] & 0xFFFF; self.setr(n, w - 65536 if w & 0x8000 else w); return pc + 2
-            if op & 0xF00F == 0x200D: self.setr(n, ((self.r[n] >> 16) | (self.r[m] << 16)) & 0xFFFFFFFF); return pc + 2  # xtrct
-            if op & 0xF00F == 0x0007: self.MACL = (self.s32(self.r[n]) * self.s32(self.r[m])) & 0xFFFFFFFF; return pc + 2
-            if op & 0xF0FF == 0x001A: self.setr(n, getattr(self, 'MACL', 0)); return pc + 2
-            if op & 0xF00F == 0x300C: self.setr(n, self.r[n] + self.r[m]); return pc + 2
-            if op & 0xF00F == 0x200B: self.setr(n, self.r[n] | self.r[m]); return pc + 2
-            if op & 0xF00F == 0x200A: self.setr(n, self.r[n] ^ self.r[m]); return pc + 2
-            if op & 0xF00F == 0x6007: self.setr(n, ~self.r[m]); return pc + 2
-            if op & 0xF00F == 0x600B: self.setr(n, -self.r[m]); return pc + 2
-            if op & 0xF00F == 0x0004: self.wmem(self.r[0] + self.r[n], bytes([self.r[m] & 0xFF])); return pc + 2
-            if op & 0xF00F == 0x0005: self.wmem(self.r[0] + self.r[n], struct.pack('>H', self.r[m] & 0xFFFF)); return pc + 2
-            if op & 0xF00F == 0x0006: self.wmem(self.r[0] + self.r[n], struct.pack('>I', self.r[m])); return pc + 2
-            if op & 0xF00F == 0x000C: self.setr(n, self.sx8(self.mem(self.r[0] + self.r[m], 1)[0])); return pc + 2
-            if op & 0xF00F == 0x000D:
-                w = struct.unpack('>H', self.mem(self.r[0] + self.r[m], 2))[0]; self.setr(n, w - 65536 if w & 0x8000 else w); return pc + 2
-            if op & 0xF00F == 0x000E: self.setr(n, struct.unpack('>I', self.mem(self.r[0] + self.r[m], 4))[0]); return pc + 2
-            # integer division / carry ops used by the factory table lookups (0x20DC, 0x2068)
-            M32 = 0xFFFFFFFF
-            if op & 0xF00F == 0x2007:                                                                   # div0s
-                self.Q = self.r[n] >> 31; self.M = self.r[m] >> 31; self.T = int(self.Q != self.M); return pc + 2
-            if op == 0x0019: self.Q = self.M = self.T = 0; return pc + 2                                 # div0u
-            if op & 0xF00F == 0x3004:                                                                   # div1 Rm,Rn
-                oq = self.Q; self.Q = self.r[n] >> 31; rn = ((self.r[n] << 1) | self.T) & M32; rm = self.r[m]
-                if (oq == 0) == (self.M == 0):
-                    t0 = rn; rn = (rn - rm) & M32; t1 = int(rn > t0)
-                    self.Q = (t1 if self.Q == 0 else int(t1 == 0)) if self.M == 0 else (int(t1 == 0) if self.Q == 0 else t1)
-                else:
-                    t0 = rn; rn = (rn + rm) & M32; t1 = int(rn < t0)
-                    self.Q = (int(t1 == 0) if self.Q == 0 else t1) if self.M == 1 else (t1 if self.Q == 0 else int(t1 == 0))
-                self.setr(n, rn); self.T = int(self.Q == self.M); return pc + 2
-            if op & 0xF0FF == 0x4024: t = self.r[n] >> 31; self.setr(n, (self.r[n] << 1) | self.T); self.T = t; return pc + 2   # rotcl
-            if op & 0xF0FF == 0x4025: t = self.r[n] & 1; self.setr(n, (self.r[n] >> 1) | (self.T << 31)); self.T = t; return pc + 2  # rotcr
-            if op & 0xF00F == 0x300A:                                                                   # subc
-                v = self.r[n] - self.r[m] - self.T; self.T = int(v < 0); self.setr(n, v); return pc + 2
-            if op & 0xF00F == 0x300E:                                                                   # addc
-                v = self.r[n] + self.r[m] + self.T; self.T = int(v > M32); self.setr(n, v); return pc + 2
-            if op & 0xF0FF == 0x4012: self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', getattr(self, 'MACL', 0))); return pc + 2
-            if op & 0xF0FF == 0x4016: self.MACL = struct.unpack('>I', self.mem(self.r[n], 4))[0]; self.setr(n, self.r[n] + 4); return pc + 2
-            if op & 0xF0FF == 0x4002: self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', getattr(self, 'MACH', 0))); return pc + 2
-            if op & 0xF0FF == 0x4006: self.MACH = struct.unpack('>I', self.mem(self.r[n], 4))[0]; self.setr(n, self.r[n] + 4); return pc + 2
-            if op & 0xF0FF == 0x400A: self.MACH = self.r[n]; return pc + 2
-            if op & 0xF0FF == 0x401A: self.MACL = self.r[n]; return pc + 2
-            if op & 0xF0FF == 0x000A: self.setr(n, getattr(self, 'MACH', 0)); return pc + 2
-            s16 = lambda v: (v & 0xFFFF) - 0x10000 if v & 0x8000 else v & 0xFFFF
-            if op & 0xF00F == 0x200F: self.MACL = (s16(self.r[n]) * s16(self.r[m])) & M32; return pc + 2        # muls.w
-            if op & 0xF00F == 0x200E: self.MACL = ((self.r[n] & 0xFFFF) * (self.r[m] & 0xFFFF)) & M32; return pc + 2  # mulu.w
-            if op & 0xF00F == 0x300D:                                                                   # dmuls.l
-                v = self.s32(self.r[n]) * self.s32(self.r[m]); self.MACL = v & M32; self.MACH = (v >> 32) & M32; return pc + 2
-            if op & 0xF00F == 0x3005:                                                                   # dmulu.l
-                v = self.r[n] * self.r[m]; self.MACL = v & M32; self.MACH = (v >> 32) & M32; return pc + 2
-            if op & 0xF00F == 0x600A: v = 0 - self.r[m] - self.T; self.T = int(v < 0); self.setr(n, v); return pc + 2   # negc
-            if op & 0xF00F == 0x6009: v = self.r[m]; self.setr(n, ((v << 16) | (v >> 16)) & M32); return pc + 2      # swap.w
-            if op & 0xF00F == 0x6008: v = self.r[m]; self.setr(n, (v & 0xFFFF0000) | ((v & 0xFF) << 8) | ((v >> 8) & 0xFF)); return pc + 2
-            if op & 0xF0FF == 0x4021: self.T = self.r[n] & 1; self.setr(n, self.s32(self.r[n]) >> 1); return pc + 2  # shar
-            if op & 0xF0FF == 0x4020: self.T = self.r[n] >> 31; self.setr(n, self.r[n] << 1); return pc + 2         # shal
-            if op & 0xF0FF == 0x4010: self.setr(n, self.r[n] - 1); self.T = int(self.r[n] == 0); return pc + 2       # dt
-            if op & 0xF0FF == 0x4F5A or op & 0xF0FF == 0x405A: self.FPUL = self.r[n]; return pc + 2
-            if op & 0xF0FF == 0xF03D: self.FPUL = int(self.fr[n]) & M32; return pc + 2
-            if op & 0xF0FF == 0x005A: self.setr(n, self.FPUL); return pc + 2
-            if op & 0xF0FF == 0xF02D: self.setf(n, float(self.s32(self.FPUL))); return pc + 2
-            return super().step(pc, slot)
-        def call(self, a, stop_at=None):
-            self.PR = 0xDEAD0; pc = a; k = 0
-            if not hasattr(self, 'Q'): self.Q = self.M = 0
-            while pc != 0xDEAD0:
-                pc = self.step(pc); k += 1; assert k < 20000, 'runaway'
-            return self
-    return XCPU
-
-
-def _cpu():
-    """the emulator with what the factory lookup, live switches and our code use"""
-    X0 = _cpu0()
-
-    class X(X0):
-        Q = M = 0
-
-        def step(self, pc, slot=False):
-            op = struct.unpack_from('>H', self.rom, pc)[0]; n, m = (op >> 8) & 15, (op >> 4) & 15
-            if op & 0xF0FF == 0x0002: self.setr(n, getattr(self, 'SR', 0)); return pc + 2
-            if op & 0xF0FF == 0x400E: self.SR = self.r[n] & 0x3F3; return pc + 2
-            if op & 0xF00F == 0x6004:
-                self.setr(n, self.sx8(self.mem(self.r[m], 1)[0]))
-                if n != m: self.setr(m, self.r[m] + 1)
-                return pc + 2
-            if op & 0xF00F == 0xF003:
-                self.setf(n, self.fr[n] / self.fr[m] if self.fr[m] else float('inf')); return pc + 2
-            return super().step(pc, slot)
-    return X
-
-
 class EmuEcu:
     """an ECU running this file's task, mode $01 chain and table lookups. request() answers like the app's links."""
     BUF, SP, RET = 0xFFFFE100, 0xFFFFE000, 0xDEAD0
 
     def __init__(self, rom, A):
-        self.rom, self.A, self.X, self.N = bytearray(rom), A, _cpu(), where(A)
+        self.rom, self.A, self.X, self.N = bytearray(rom), A, LS._cpu(), where(A)
         self.ram = bytearray(0x10000); self.L = assemble(A)[1]
         self.sup, self.data = struct.unpack_from('>2I', self.rom, OB.ORIG_SUP)
         self.task_end = u32(self.rom, LS.where(A).PREV_TASK)              # rev-match: not run here
@@ -700,7 +565,7 @@ def _attach_log(core):
     def probe_patch(pt):
         res = _probe(pt); _HAVE['map'] = False
         if res[0] is not None:
-            try: _HAVE['map'] = MapClient(pt.request).status() is not None
+            try: _HAVE['map'] = MapClient(lambda p: LG.ask(pt, p)).status() is not None
             except Exception: pass
         return res
 
@@ -854,7 +719,8 @@ def attach(app):
 
     def save_patched():
         on = app.mm_on.get()
-        if not on and app.rom and app.A and supported(app.A) and installed(app.rom, app.A) and differs(app.rom, app.A):
+        keeps = getattr(app, 'keeps_unticked', lambda: False)()
+        if not on and not keeps and app.rom and app.A and supported(app.A) and installed(app.rom, app.A) and differs(app.rom, app.A):
             if not messagebox.askyesno('NC Patcher', 'Remove the 99 octane map? Its tune is deleted from the saved file.'): return
         st['want'] = bool(on) and not no()
         try:
@@ -896,3 +762,6 @@ def attach(app):
             ed.mm_bar.pack_forget()
         return r
     ed.fill_tree = fill_tree
+
+
+LS._core.PL.wrap(globals())

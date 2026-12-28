@@ -5,7 +5,7 @@ Tab 1: check my car - connect through a J2534 interface (read-only), identify th
 Tab 2: drop your ECU file, check the addresses, choose features and settings, save a patched file, then flash it (the Flash tab of the released program, or NC Flash).
 Top bar: report a problem or request a feature (to the project's Google Form, only when the user presses Submit).
 """
-import os, platform, queue, sys, threading, traceback
+import os, platform, queue, sys, threading, time, traceback
 
 if sys.stdout is None: sys.stdout = open(os.devnull, 'w')      # windowed .exe has no console
 if sys.stderr is None: sys.stderr = open(os.devnull, 'w')
@@ -49,7 +49,7 @@ except Exception:                 # non-Windows or no comctl32: browsing still w
     dragdrop = None
 
 APP = 'NC Patcher'
-VERSION = '2.3 beta'
+VERSION = '2.4 beta'
 PAD = {'padx': 8, 'pady': 4}
 
 
@@ -80,43 +80,40 @@ class DropZone(tk.Frame):
 
 
 def limits_text():
-    """plain-words explanation of the rev-match limits; numbers come from the patch builder so they always match the code"""
-    RV = core.RV; ms = RV.CALL_MS / 1000
-    d = RV.DEFAULTS
-    return f"""Rev-match opens the throttle without your foot on the pedal, so every way it can act is fenced in.
+    """plain-words explanation of the limits on rev-match and its shift controller; the numbers come from the code that builds them"""
+    RV = core.RV; d = RV.DEFAULTS; SC = __import__('shiftctl'); c = SC.DEFAULTS; hi = {k: v[1] for k, v in SC.LIMITS.items()}
+    cd = lambda calls: f'{round(calls * RV.CALL_MS, -1):.0f}'
+    return f"""Rev-match opens the throttle without your foot on the pedal, so every way it can act is fenced in. One controller does the upshift hold, the downshift blip and the anti-stall.
 
 TWO KINDS OF LIMIT
 - Hard limits in the ECU code. Editing a table can't get past them: a value beyond a limit is used as the limit. They stop a typo, a corrupted table or a value from another car from doing anything dangerous.
-- Settings with safe defaults. You can change these here or in NC Flash, within the hard limits.
+- Settings with safe defaults. You can change these here or in Edit tables, within the hard limits.
 
 HARD LIMITS (IN THE CODE)
 - Throttle it can add: {RV.CAP_PCT:.0f}% pedal.
-  A downshift blip needs much less (on the test car 15% pedal was plenty). {RV.CAP_PCT:.0f}% leaves room for quick blips on any NC while capping what a fault, like a wrong gear table or a stuck switch, could do.
+  Leaves room for quick blips on any NC while capping what a fault, like a wrong gear table or a stuck switch, could do.
 - Throttle anti-stall can add: {RV.CAP_AS:.0f}% pedal.
-  Enough to catch a dip at idle, never enough to pull the car along by itself.
-- Hold per clutch press: {RV.CAP_T} calls, about {RV.CAP_T * ms:.1f} s.
-  A downshift takes well under a second. If the clutch switch sticks or you sit with the clutch down, the revs drop back to idle instead of being held.
-- Clutch hold delay: {round(RV.CD_MIN * RV.CALL_MS, -1):.0f}-{round(RV.CD_MAX * RV.CALL_MS, -1):.0f} ms (0 = no delay). The slider here covers the recommended {round(RV.CD_REC_MIN * RV.CALL_MS, -1):.0f}-{round(RV.CD_REC_MAX * RV.CALL_MS, -1):.0f} ms; NC Flash accepts the full range.
-  The clutch switch closes near the top of the pedal travel. Under {round(RV.CD_REC_MIN * RV.CALL_MS, -1):.0f} ms is effectively no delay, so the throttle can open while the clutch still bites and the car jolts. Over {round(RV.CD_REC_MAX * RV.CALL_MS, -1):.0f} ms, on a quick shift the blip could start just as the clutch comes back up (a jolt at the other end), and the revs would be late. The code stops at {round(RV.CD_MAX * RV.CALL_MS, -1):.0f} ms, so a wrong or corrupted value can't delay it far beyond a normal shift.
-- On/off switch confirmation: at most {RV.CAP_FB_RPM:.0f} rpm for {RV.CAP_FB_T} calls (about {RV.CAP_FB_T * ms:.0f} s).
-  It revs a stationary engine with no load, so it's kept mild and short.
-- Gears: it only targets gears that exist in the RPM-per-km/h table (1st-6th, 0 = no gear), recognised within +-{RV.GEAR_TOL * 100:.0f}% above 10 km/h. Otherwise it stays off rather than guess. It never blips from 2nd to 1st.
-- Anti-stall only works with the engine running (above {RV.AS_RUNNING:.0f} rpm), never while cranking or after a stall.
-- The ECU's throttle plausibility check is relaxed only while rev-match is actually adding throttle, the same way the factory does it for cruise control.
+- Clutch hold delay: {cd(RV.CD_MIN)}-{cd(RV.CD_MAX)} ms (0 = no delay). The slider here covers the recommended {cd(RV.CD_REC_MIN)}-{cd(RV.CD_REC_MAX)} ms; Edit tables takes the full range.
+  The clutch switch closes near the top of the pedal travel. Under {cd(RV.CD_REC_MIN)} ms is effectively no delay, so the throttle can open while the clutch still bites and the car jolts. Over {cd(RV.CD_REC_MAX)} ms, on a quick shift the blip could start just as the clutch comes back up (a jolt at the other end), and the revs would be late.
+- Gears: it only targets gears that have a ratio in the gearing tables (1st-6th, 0 = no gear), recognised within +-{RV.GEAR_TOL * 100:.0f}% above 10 km/h. Otherwise it stays off rather than guess. It never blips from 2nd to 1st.
+- Anti-stall only works once the engine has run above its RPM for half a second, never while cranking or after a stall.
+- The ECU's throttle plausibility check is relaxed only while the controller is acting on the throttle, the same way the factory does it for cruise control.
 
 ALWAYS
-- Your foot always wins: the ECU uses whichever is higher, your pedal or rev-match's. Above the Max Real Pedal setting rev-match stops altogether.
-- It stops at once when you let the clutch up, release the brake on a downshift, drop below Min Speed or the hold time runs out.
-- It can only add throttle, never cut it.
+- Your foot always wins: the ECU uses whichever is higher, your pedal or the controller's.
+- It stops at once when you let the clutch up, release the brake on a downshift, drop below Min Speed or its time runs out.
+- It only adds throttle. The one exception is the flat-foot upshift option (off unless you turn it on), which shuts the throttle for {c['FTMAX']:g} s at most (up to {hi['FTMAX']:g} s if you change it).
 
 SETTINGS AND THEIR DEFAULTS
-- Max Output Pedal {d['MAXPCT']:.0f}% (limit {RV.CAP_PCT:.0f}): a crisp blip on the test car, with margin under the limit.
-- Max Real Pedal {d['PMAX']:.0f}%: just above foot-off, so any real throttle hands control back to you. Also keeps it out of flat-foot shifts.
+- Time limit per clutch press: {c['TU']:g} s for a hold, {c['TD']:g} s for a blip (at most {hi['TU']:g} s). If the clutch switch sticks or you sit with the clutch down, the revs drop back to idle instead of being held.
+- Most push: {c['PMU']:.0f} Nm in a hold, {c['PMD']:.0f} Nm in a blip, {c['PMR']:.0f} Nm once the revs were at the target. Keeps it from flaring over the target and catching the revs again.
+- Max Output Pedal {d['MAXPCT']:.0f}% (limit {RV.CAP_PCT:.0f}).
+- Max Real Pedal {d['PMAX']:.0f}%: just above foot-off, so any real throttle ends a blip. An upshift hold stays on under your own pedal up to {c['PTR']:.0f}%.
 - Min Speed {d['VMIN']:.0f} km/h: so it doesn't rev the engine while you brake to a stop with the clutch in.
-- Max Hold Time {d['MAXT']} calls, about {d['MAXT'] * ms:.1f} s (limit {RV.CAP_T * ms:.1f} s): a normal downshift with time to spare.
-- Clutch Hold Delay {round(d['CDLY'] * RV.CALL_MS, -1):.0f} ms (slider {round(RV.CD_REC_MIN * RV.CALL_MS, -1):.0f}-{round(RV.CD_REC_MAX * RV.CALL_MS, -1):.0f}, NC Flash {round(RV.CD_MIN * RV.CALL_MS, -1):.0f}-{round(RV.CD_MAX * RV.CALL_MS, -1):.0f}): past the biting point on a normal press, with the revs still up before you release. Raise it if the car jolts as you press the clutch; lower it if the revs are late on quick downshifts.
+- Clutch Hold Delay {cd(d['CDLY'])} ms (slider {cd(RV.CD_REC_MIN)}-{cd(RV.CD_REC_MAX)}, Edit tables {cd(RV.CD_MIN)}-{cd(RV.CD_MAX)}): past the biting point on a normal press, with the revs still up before you release. Raise it if the car jolts as you press the clutch; lower it if the revs are late on quick downshifts.
 - Max Target RPM {d['MAXRPM']:.0f}: stops it chasing very high revs, e.g. a downshift at too high a speed. Keep it below your rev limit.
-- Anti-stall: up to {d['ASMAX']:.0f}% pedal (limit {RV.CAP_AS:.0f}), below {d['ASRPM']:.0f} rpm (keep it under your idle), up to {d['ASVMAX']:.0f} km/h.
+- Anti-stall: up to {c['ASM']:.0f}% pedal (limit {RV.CAP_AS:.0f}), below {c['ASR']:.0f} rpm, up to {d['ASVMAX']:.0f} km/h. As the clutch bites it raises the revs by {c['ASU']:.0f} rpm, so the car can move without your foot on the accelerator; not with the brake on.
+- Idle creep in gear: at most {c['CMAX']:.0f}% pedal, up to {c['CVMAX']:.0f} km/h, clutch up.
 
 More detail: docs/rev-match.md, "Safety limits, and why they're set where they are"."""
 
@@ -206,7 +203,9 @@ class FeedbackDialog(tk.Toplevel):
         p = filedialog.asksaveasfilename(parent=self, title='Save', defaultextension='.md', initialfile=f'nc-patcher-{self.kind.get()}.md',
                                          filetypes=[('Markdown', '*.md'), ('Text', '*.txt')])
         if p:
-            open(p, 'w', encoding='utf-8').write(f'# {title}\n\n{body}\n')
+            try:
+                with open(p, 'w', encoding='utf-8') as f: f.write(f'# {title}\n\n{body}\n')
+            except OSError as e: messagebox.showerror(APP, f'Could not save it:\n\n{e}', parent=self); return
             self.status.config(text=f'Saved: {os.path.basename(p)}')
 
     def submit(self):
@@ -218,6 +217,7 @@ class FeedbackDialog(tk.Toplevel):
         self.app.work(core.submit_report, title, body, done=self.sent)
 
     def sent(self, r, err):
+        if not self.winfo_exists(): return                      # closed meanwhile
         ok, msg = (False, str(err)) if err else r
         self.status.config(text=msg)
         if ok:
@@ -393,19 +393,41 @@ class App(tk.Tk):
         self.open_ecu_file(files[0])
 
     def open_ecu_file(self, path):
-        """open an ECU file in tab 2 (from a drop anywhere on the window, or the command line / the exe's icon)"""
+        """open an ECU file in tab 2 (a drop, the browse button, the command line / the exe's icon)"""
+        if not self.lose_edits('Open another file and lose the changes?'): return
         self.nb.select(self.t1)
         self.load_rom(path)
+
+    def lose_edits(self, question):
+        """tables edited in tab 3 and not saved: ask first. -> go on?"""
+        n = len(self.editor.edited)
+        return not n or messagebox.askyesno(APP, ('1 edited table is' if n == 1 else f'{n} edited tables are') +
+                                            f' not saved yet ("Save edited file..." in tab 3).\n\n{question}')
+
+    def running(self):
+        """the ECU read or flash that is running now (its name), or None"""
+        of = getattr(self, 'ownflash', None)
+        return (getattr(of, 'cur_job', '') or 'a job') if getattr(of, 'busy', False) else None
 
     # ------------------------------------------------------------------ helpers
     def pump(self):
         try:
             while True:
                 fn, args = self.q.get_nowait()
-                fn(*args)
+                try: fn(*args)
+                except Exception: self.report_callback_exception(*sys.exc_info())       # the results after it still come
         except queue.Empty:
             pass
         self.after(100, self.pump)
+
+    def report_callback_exception(self, exc, val, tb):
+        """an error in a button or a background result: the EXE has no console, so say it (the same text once a minute)"""
+        traceback.print_exception(exc, val, tb)
+        text, now = f'{exc.__name__}: {val}', time.monotonic(); seen = self.__dict__.setdefault('_errs', {})
+        if now - seen.get(text, -99) < 60: return
+        seen[text] = now
+        try: messagebox.showerror(APP, f'That did not work:\n\n{val or exc.__name__}')
+        except tk.TclError: pass                                         # the window is closed
 
     def ui(self, fn, *args):
         self.q.put((fn, args))
@@ -424,7 +446,10 @@ class App(tk.Tk):
     def log_to(widget, text):
         widget.configure(state='normal'); widget.insert('end', text + '\n'); widget.see('end'); widget.configure(state='disabled')
 
-    def quit_app(self):
+    def quit_app(self, ask=True):
+        if self.running():
+            messagebox.showwarning(APP, f'Not now: {self.running()} is running on the ECU. Close NC Patcher when it says done.'); return
+        if ask and not self.lose_edits('Close NC Patcher and lose the changes?'): return
         try:
             if self.pt: self.pt.close()
         except Exception:
@@ -441,10 +466,10 @@ class App(tk.Tk):
         self.log1 = T.text(outer, height=5, state='disabled'); self.log1.pack(side='bottom', fill='x', padx=px(8), pady=(px(4), 0))
         self.scroll1 = ScrollArea(outer); self.scroll1.pack(fill='both', expand=True)
         t = self.scroll1.inner
-        top = ttk.Label(t, text='Drop your ECU file (a 1 MB .bin read with NC Flash) to add the patches to it. '
-                                'The file you drop is never changed; you save a new one.', wraplength=px(860))
+        top = ttk.Label(t, text='Drop your ECU file (the 1 MB .bin read from the ECU) to add the patches to it. '
+                                'You save the patched file under a name you choose; the old version of a file you save over goes to a backups folder.', wraplength=px(860))
         top.pack(anchor='w', **PAD); autowrap(top, t)
-        self.drop1 = DropZone(t, 'Drop your ECU file here  -  or click to browse', self.load_rom)
+        self.drop1 = DropZone(t, 'Drop your ECU file here  -  or click to browse', self.open_ecu_file)
         self.drop1.pack(fill='x', padx=px(8), pady=px(4))
         self.info1 = ttk.Label(t, text='', wraplength=px(860)); self.info1.pack(anchor='w', **PAD); autowrap(self.info1, t)
         # the ECU's RAM addresses the patches read: shown, and editable, before the patches are built
@@ -548,6 +573,7 @@ class App(tk.Tk):
                   command=self.decel_moved).pack(side='left', padx=px(4))
         ttk.Label(df, text=f'{self.DECEL_MAX:.0f} km/h/s', style='Hint.TLabel').pack(side='left')
         self.rv_decel_lbl = ttk.Label(df, text='', width=9); self.rv_decel_lbl.pack(side='left', padx=px(8))
+        for v in (self.rv_decel, self.rv_cd): v.trace_add('write', self.slider_labels)
         ttk.Label(g, text='How hard you must be braking for a downshift blip, so it fires on sporty driving but not gentle '
                           'town/city braking. 0 = blip on every braked downshift; higher needs firmer braking. Approximate - '
                           'tune it on the car.', style='Hint.TLabel', wraplength=px(350)).grid(row=10, column=0, columnspan=2, sticky='w', padx=px(6), pady=(0, px(2)))
@@ -634,7 +660,7 @@ class App(tk.Tk):
         self.tc_chk = stc.chk; c = stc.content
         if core.TC_ON:
             ttk.Checkbutton(c, text='Traction control on', variable=self.tc_en).grid(row=0, column=1, sticky='w', **PAD)
-            self.tc_tq_chk = ttk.Checkbutton(c, text='Throttle via the ECU torque limit (prototype, LFJ1EE)', variable=self.tc_tq)
+            self.tc_tq_chk = ttk.Checkbutton(c, text='Throttle via the ECU torque limit (prototype)', variable=self.tc_tq)
             self.tc_tq_chk.grid(row=0, column=2, columnspan=2, sticky='w', **PAD)
         for col, (k, label, tip) in enumerate((('SLIPPCT', 'Slip', '% of speed (5-20)'), ('SLIPKMH', 'plus floor', 'km/h'),
                                                ('PMIN', 'Only above pedal', '%')) if core.TC_ON else ()):
@@ -667,10 +693,11 @@ class App(tk.Tk):
         self.ob_note.grid(row=1, column=0, sticky='w', padx=px(6), pady=(0, px(6))); autowrap(self.ob_note, b)
         self.ob_note_default = ('The ECU also answers extra OBD-II PIDs (E1-E8, F1-FF): the four wheel speeds, the clutch and brake '
                                 'switches, throttle added by the patches, whether an auto-blip is allowed and the deceleration, the '
-                                'rev-match gear, TC level and cuts, overrun on / armed, and the ignition cut\'s mode and cut RPM. Log them with the datalogger in tab 3 or an OpenPort from its microSD '
+                                'rev-match gear, TC level and cuts, overrun on / armed, and the ignition cut\'s mode and cut RPM. Log them with the datalogger in tab 4 or an OpenPort from its microSD '
                                 'card - they work with the engine running. Only adds answers; it never changes how the engine runs.')
         self.ob_note.config(text=self.ob_note_default)
         self.rom = None; self.rom_path = None; self.A = None; self.tcs_file = None
+        self.cal = None                                       # the open file's calibration, also one that is not known (A None)
         self.current_file = None                              # the file last opened or saved, for every tab
         self.saved_paths = []          # every file opened or saved this session (their names are removed from reports)
         self.set_defaults()
@@ -684,18 +711,9 @@ class App(tk.Tk):
         self.rv_sw.set(bool(rv.get('TGEN', 0) > 0))
         self.rv_cs.set(bool(rv.get('CSEN', 0) > 0))
         cd = rv.get('CDLY', 0xFFFF)                                    # calls; 0xFFFF = older version without it
-        if cd == 0xFFFF:
-            self.cd_moved(self.CD_DEFAULT_MS)
-        else:
-            cd = max(core.RV.CD_MIN, min(core.RV.CD_MAX, cd))
-            if core.RV.CD_REC_MIN <= cd <= core.RV.CD_REC_MAX:
-                self.cd_moved(cd * core.RV.CALL_MS)
-            else:                                                      # set in NC Flash outside the slider's range: keep it
-                self.cd_custom = cd
-                self.cd_moved(cd * core.RV.CALL_MS, user=False)
-                self.rv_cd_lbl.config(text=f'{round(cd * core.RV.CALL_MS):.0f} ms*')
+        self.rv_cd.set(self.CD_DEFAULT_MS if cd == 0xFFFF else max(core.RV.CD_MIN, min(core.RV.CD_MAX, cd)) * core.RV.CALL_MS)
         md = rv.get('MINDEC', float('nan'))                           # km/h/s; NaN = older version without it -> default
-        self.decel_moved(core.RV.DEFAULTS['MINDEC'] if md != md else max(0.0, min(float(self.DECEL_MAX), md)))
+        self.rv_decel.set(core.RV.DEFAULTS['MINDEC'] if md != md else max(0.0, md))       # as in the file: the sliders only snap when moved
         ov = dict(core.OV.DEFAULTS); ov.update({k: v for k, v in ((st or {}).get('ov') or {}).items() if v == v})
         self.ov_on.set(core.OV_ON and bool((st or {}).get('overrun'))); self.ov_en.set(ov['EN'] > 0)
         self.ov_str.set(ov['STR']); self.ov_str_lbl.config(text=f"{ov['STR']:.0f}%"); self.ov_dur.set(f"{ov['DUR']:g}")
@@ -842,31 +860,64 @@ class App(tk.Tk):
             raise ValueError(f'overrun lambda must be between {lo:.2f} and {hi:.2f} (got {", ".join(f"{v:g}" for v in bad)})')
         return vals
 
-    # slider = the recommended range; NC Flash's table takes 0-500 ms (the code's own limits)
+    # slider = the recommended range; the table takes 0-500 ms (the code's own limits)
     CD_MIN_MS, CD_MAX_MS, CD_DEFAULT_MS = 50, 400, 150
     DECEL_MAX = 40                                               # slider top, km/h/s (0 = blip on every braked downshift)
 
     def decel_moved(self, v):
-        x = round(float(v)); self.rv_decel.set(x)
-        self.rv_decel_lbl.config(text='off (every)' if x == 0 else f'{x} km/h/s')
-    cd_custom = None          # calls, when the file holds a value outside the slider's range (kept unless the slider moves)
+        self.rv_decel.set(round(float(v)))
 
-    def cd_moved(self, v, user=True):
+    def cd_moved(self, v):
         """slider moved: snap to 10 ms"""
-        ms = min(self.CD_MAX_MS, max(self.CD_MIN_MS, round(float(v) / 10) * 10))
-        self.rv_cd.set(ms); self.rv_cd_lbl.config(text=f'{ms} ms')
-        if user: self.cd_custom = None
-        if hasattr(self, 'rv_cd_note'):
-            if self.cd_custom is None:
-                self.rv_cd_note.config(text=''); self.rv_cd_note.grid_remove()
-            else:
-                self.rv_cd_note.config(text=f'* {round(self.cd_custom * core.RV.CALL_MS):.0f} ms was set in NC Flash, outside the '
-                                            f'recommended 50-400 ms. It is kept as it is unless you move the slider.')
-                self.rv_cd_note.grid()
+        self.rv_cd.set(min(self.CD_MAX_MS, max(self.CD_MIN_MS, round(float(v) / 10) * 10)))
+
+    def slider_labels(self, *_):
+        x, ms, calls = float(self.rv_decel.get()), float(self.rv_cd.get()), self.cd_calls()
+        self.rv_decel_lbl.config(text='off (every)' if x == 0 else f'{round(x, 2):g} km/h/s')
+        snap = round(ms / 10) * 10                                     # what the slider was set to: the file counts in 5.5 ms calls
+        ms = snap if round(snap / core.RV.CALL_MS) == calls else round(ms)
+        odd = not core.RV.CD_REC_MIN <= calls <= core.RV.CD_REC_MAX    # set in the table, outside the slider's range
+        self.rv_cd_lbl.config(text=f'{ms} ms' + '*' * odd)
+        self.rv_cd_note.config(text=f'* {ms} ms was set in the table, outside the recommended {self.CD_MIN_MS}-{self.CD_MAX_MS} ms. '
+                                    'It is kept as it is unless you move the slider.' if odd else '')
+        if odd: self.rv_cd_note.grid()
+        else: self.rv_cd_note.grid_remove()
 
     def cd_calls(self):
-        if self.cd_custom is not None: return self.cd_custom
-        return max(core.RV.CD_REC_MIN, min(core.RV.CD_REC_MAX, round(float(self.rv_cd.get()) / core.RV.CALL_MS)))
+        return max(core.RV.CD_MIN, min(core.RV.CD_MAX, round(float(self.rv_cd.get()) / core.RV.CALL_MS)))
+
+    # the patch tab's settings and the file: tables of the patches can also be changed in tab 3
+    def tk_vars(self):
+        """every box, number and slider of the window: {Tcl name: value as text}"""
+        x = self.tk.splitlist(self.tk.eval('set r {}; foreach n [info globals PY_VAR*] {if {![array exists ::$n]} {lappend r $n [set ::$n]}}; set r'))
+        return dict(zip(map(str, x[::2]), map(str, x[1::2])))
+
+    def form_filled(self):
+        """the settings now show the open file"""
+        self.filled = bytes(self.rom), self.tk_vars()
+    filled = None
+
+    def follow_file(self):
+        """tables were changed since the settings were filled: show what the file has now, except where you changed the setting here"""
+        if not self.rom or not self.A or not self.filled or bytes(self.rom) == self.filled[0]: return
+        rom, shown = self.filled; now, groups = self.tk_vars(), self.grp_saved
+        def fill(b): self.set_defaults(core.state(bytearray(b), self.A)); return self.tk_vars()
+        old, new = fill(rom), fill(self.rom)
+        moved = {n: v for n, v in new.items() if old.get(n) != v}
+        want = {n: moved[n] if n in moved and v == shown.get(n) else v for n, v in now.items()}
+        for _ in range(8):                                             # more than once: a box can change others
+            off = {n: v for n, v in want.items() if self.tk.eval(f'set ::{n}') != v}
+            if not off: break
+            for n, v in off.items(): self.tk.globalsetvar(n, v)
+        self.grp_saved = groups; self.filled = bytes(self.rom), {**shown, **moved}
+        if hasattr(self, 'deps_apply'): self.deps_apply()
+
+    INSTALLED = (('live tuning', 'ltune'), ('ignition cut', 'igncut'), ('rev-match', 'revmatch'), ('overrun', 'overrun'),
+                 ('rotational idle', 'rotidle'), ('traction control', 'tc'), ('OBD live data', 'obdpid'), ('flat-shift extras', 'fsx'),
+                 ('launch pops', 'lcpop'), ('shift controller', 'shiftctl'), ('flames', 'flames'), ('heat guard', 'heatguard'),
+                 ('torque reserve', 'sparkres'), ('drive control', 'drivectl'), ('torque-demand pedal', 'tqd'), ('injector learning', 'injl'),
+                 ('live switches', 'livesw'), ('95 / 99 octane maps', 'multimap'), ('ghost cam', 'ghostcam'), ('fan override', 'fanctl'),
+                 ('fuel cutoff switch', 'crankcut'), ('engine care', 'enginecare'), ('temperature gauge', 'tempgauge'))      # name, key in core.state
 
     def load_rom(self, path):
         self.saved_paths.append(path)
@@ -875,7 +926,7 @@ class App(tk.Tk):
         except (OSError, ValueError) as e:
             self.drop1.show(str(e), ok=False); return
         cal, A = core.guess_cal(rom)
-        self.rom, self.rom_path, self.A = rom, path, A
+        self.rom, self.rom_path, self.A, self.cal = rom, path, A, cal
         self.current_file = path
         name = os.path.basename(path)
         gb = core.AD.gearbox(rom)
@@ -883,21 +934,17 @@ class App(tk.Tk):
             self.A = None; self.fill_addresses()
             self.drop1.show(f'{name}\nCalibration {cal}: this is an AUTOMATIC ({gb["name"]}). The patches are for manual gearboxes only.', ok=False)
             self.btn_save.config(state='disabled'); self.btn_defs.config(state='disabled'); self.info1.config(text='')
-            return
+            self.editor.rom_loaded(); return
         if not A:
             self.A = None; self.fill_addresses()
             self.drop1.show(f'{name}\nCalibration {cal or "unknown"} is not one of the {len(core.AD.known())} calibrations NC Patcher '
                             'knows. It can be ported with tools/port.py (see docs/porting.md).', ok=False)
             self.btn_save.config(state='disabled'); self.btn_defs.config(state='disabled'); self.info1.config(text='')
-            return
+            self.editor.rom_loaded(); return
         st = core.state(rom, A)
         self.drop1.show(f'{name}\nCalibration {cal}' + (f' - {gb["name"]}' if gb else '') +
                         ('' if A.get('verified_on_car') else '  (ported)'))
-        inst = [n for n, k in (('ignition cut', 'igncut'), ('rev-match', 'revmatch'), ('overrun', 'overrun'),
-                               ('rotational idle', 'rotidle'), ('traction control', 'tc'), ('OBD live data', 'obdpid'), ('flat-shift extras', 'fsx'),
-                               ('launch pops', 'lcpop'), ('shift controller', 'shiftctl'), ('flames', 'flames'), ('heat guard', 'heatguard'),
-                               ('live switches', 'livesw'), ('95 / 99 octane maps', 'multimap'), ('ghost cam', 'ghostcam'), ('fan override', 'fanctl'), ('engine care', 'enginecare'),
-                               ('temperature gauge', 'tempgauge')) if st.get(k)]
+        inst = [n for n, k in self.INSTALLED if st.get(k)]
         self.info1.config(text=('Already installed: ' + ', '.join(inst) + ' - current settings loaded below.') if inst
                           else 'No patches installed yet (a stock or tuned ROM).')
         self.set_defaults(st)
@@ -953,13 +1000,32 @@ class App(tk.Tk):
                             'OBD-II code is laid out differently from the ones NC Patcher knows.')
         self.btn_save.config(state='normal'); self.btn_defs.config(state='normal')
         self.log_to(self.log1, f'Loaded {name}: {cal}.')
-        self.editor.rom_loaded()
+        self.editor.rom_loaded(); self.form_filled()
+
+    def put_back(self, changes):
+        """{offset: byte} into the open file, as an edit that is not saved yet"""
+        if not changes: return
+        ed = self.editor
+        for i, b in changes.items(): self.rom[i] = b
+        ed.edited = {t.name for t in (ed.D.tables if ed.D else ()) if any(self.rom[s:e] != ed.base[s:e] for s, e in ed.spans(t))} or {'other data'}
+        ed.btn_save.config(state='normal'); ed.find_diffs(); ed.fill_tree(); ed.draw()
+
+    def reload_rom(self):
+        """the open file again (its addresses changed), with the table edits that are not saved yet"""
+        edits = {i: b for i, (a, b) in enumerate(zip(self.editor.base, self.rom)) if a != b} if self.editor.edited else {}
+        self.load_rom(self.rom_path); self.put_back(edits)
+
+    IG_NAMES = {'LAUNCH': 'Launch control RPM', 'FS': 'Flat-shift RPM', 'RET': 'Timing retard while cutting', 'OFS': 'Cut below RPM Fuel Cut by',
+                'FSAPP': 'Flat shift needs pedal above', 'VSPLIT': 'Launch / flat-shift split speed', 'HYST': 'Hysteresis'}
 
     def _ig_values(self):
-        try:
-            return {k: float(v.get()) for k, v in self.ig_vars.items()}
-        except ValueError:
-            raise ValueError('the ignition-cut settings must be numbers')
+        out = {}
+        for k, v in self.ig_vars.items():
+            lo, hi = {**core.IG.LIMITS, **core.IG.OH_LIMITS}[k]
+            try: out[k] = float(v.get().replace(',', '.'))
+            except ValueError: raise ValueError(f'ignition cut: "{self.IG_NAMES[k]}" must be a number')
+            if not lo <= out[k] <= hi: raise ValueError(f'ignition cut: "{self.IG_NAMES[k]}" must be {lo:g} to {hi:g}')
+        return patchrm.unrounded(out, core.state(self.rom, self.A).get('ig'))
 
     def save_patched(self):
         if not self.rom: return
@@ -970,7 +1036,7 @@ class App(tk.Tk):
             if self.rv_on.get():
                 rv = {'EN': 1.0 if self.rv_en.get() else 0.0, 'UPEN': 1.0 if self.rv_up.get() else 0.0, 'ASEN': 1.0 if self.rv_as.get() else 0.0,
                       'TGEN': 1.0 if self.rv_sw.get() else 0.0, 'CSEN': 1.0 if self.rv_cs.get() else 0.0, 'CDLY': self.cd_calls(), 'BRK': A['brake'],
-                      'MINDEC': max(0.0, min(float(self.DECEL_MAX), float(self.rv_decel.get())))}
+                      'MINDEC': max(0.0, float(self.rv_decel.get()))}
             ov = None
             if self.ov_on.get():
                 try:
@@ -1015,12 +1081,15 @@ class App(tk.Tk):
             rom = bytearray(self.rom)
             method = self.cut_method.get()
             s = core.settings(); s['cut_method'] = method; core.save_settings(s)
-            if hasattr(self, 'cutchain_st'): self.cutchain_st['want'] = method == 'chain'
+            if hasattr(self, 'cutchain_st'): self.cutchain_st['want'] = method == 'chain' if ig is not None or patchrm.removing() else None
+            if self.editor.edited: core.after_edit(rom, A)                             # tables changed in tab 3 and not saved there
             notes = core.patch(rom, A, ig, rv, ov, tc, rotidle=ri, obd=ob, cut='dwell' if method == 'dwell' else 'coil')
             if method == 'dwell' and A.get('coil_lit'): A = core.dwell_addrs(A)        # the emulators test that build
+            st = core.state(rom, A); rest = [n for n, k in self.INSTALLED if st.get(k) and k != 'ltune']
+            if st.get('ltune') is not None and rest: raise ValueError('live tuning is a tuning file on its own, and this file would also have: '
+                                                                      + ', '.join(rest) + '. Untick live tuning, or the other patches.')
         except Exception as e:
             messagebox.showerror(APP, f'Could not patch this file:\n\n{e}'); return
-        st = core.state(rom, A)
         asked = (('Brap / smart flat shift', st.get('fsx'), self.fsx_ben.get() or self.fsx_smen.get()), ('Launch pops', st.get('lcpop'), self.pop_on.get()),
                  ('Flames', st.get('flames'), self.fl_on.get()),
                  ('Live switches', st.get('livesw'), self.lsw_on.get()), ('95 / 99 octane maps', st.get('multimap'), self.mm_on.get()),
@@ -1043,32 +1112,38 @@ class App(tk.Tk):
                                                      f'Saving patched file: test {i + 1} of {n} ({t})' if t else
                                                      'Saving patched file: final checks')
         def done(res, err):
-            core.EMU_PROGRESS = None
+            core.EMU_PROGRESS = None; self.saving = False
             self.btn_save.config(state='normal', text='Save patched file...')
             if err or not all(v[0] == 'ALL PASS' for v in (res or {}).values()):
                 self.progress(None, 'Not saved: the emulator tests failed' if not err else 'Not saved')
             else:
                 self.progress(0.95, 'Tests passed: choose where to save')
             if err: messagebox.showerror(APP, f'The emulator tests could not run - the file was NOT saved:\n\n{err}'); return
-            self._finish_save(rom, A, tcs, res)
+            self._finish_save(rom, A, tcs, res, opened, start, path)
+        opened, start, path = self.rom, bytes(self.rom), self.rom_path       # what this save is for: the tests take a while
+        self.saving = True
         self.work(core.emulate, bytes(rom), A, tests, done=done)
+    saving = False                                             # the tests before a save are running
 
-    def _finish_save(self, rom, A, tcs, res):
+    def _finish_save(self, rom, A, tcs, res, opened, start, path):
         for t, (last, fails) in res.items(): self.log_to(self.log1, f'  {t}: {last}' + (f'  {fails[:3]}' if fails else ''))
         if not all(v[0] == 'ALL PASS' for v in res.values()):
             messagebox.showerror(APP, 'The emulator tests failed - the file was NOT saved.'); return
-        stem, ext = os.path.splitext(self.rom_path)
         p = filedialog.asksaveasfilename(title='Save patched ECU file (the open file\'s name saves over it)',
-                                         initialfile=os.path.basename(self.rom_path),
-                                         initialdir=os.path.dirname(self.rom_path), defaultextension='.bin', filetypes=[('ECU files', '*.bin')])
+                                         initialfile=os.path.basename(path),
+                                         initialdir=os.path.dirname(path), defaultextension='.bin', filetypes=[('ECU files', '*.bin')])
         if not p: self.progress(None, 'Not saved'); return
-        over = os.path.abspath(p) == os.path.abspath(self.rom_path)
-        if over and os.path.exists(p):                                   # the old file goes into backups
-            b = core.backup(p)
-            self.log_to(self.log1, f'Old version kept as {b}')
-        open(p, 'wb').write(rom); self.saved_paths.append(p); self.current_file = p
+        try:
+            b = core.save_rom(p, rom)
+        except OSError as e:
+            self.progress(None, 'Not saved'); messagebox.showerror(APP, f'Could not save the file:\n\n{e}'); return
+        if b: self.log_to(self.log1, f'Old version kept as {b}')
+        self.saved_paths.append(p)
         self.log_to(self.log1, f'Saved {p}'); self.progress(1.0, f'Saved {os.path.basename(p)}')
-        self.load_rom(p)        # the patched file is now the open one: a table edit saved later keeps the patches
+        if self.rom is opened:  # the patched file is now the open one: a table edit saved later keeps the patches
+            late = {i: b for i, (a, b) in enumerate(zip(start, self.rom)) if a != b}           # edited while the tests ran
+            self.load_rom(p); self.put_back(late)
+        elif os.path.abspath(p) == os.path.abspath(self.rom_path) and not self.editor.edited: self.load_rom(p)
         self.remember_entered(A, tcs)
         messagebox.showinfo(APP, f'Saved:\n{p}\n\nNext: flash it in the Flash tab, or with NC Flash:\n1. Click "Show the new tables in NC Flash" (once).\n'
                                  '2. Open the file in NC Flash, check the settings, and do a FULL flash the first time.\n'
@@ -1162,8 +1237,10 @@ class App(tk.Tk):
         if step == 'start':
             mem = core.settings().get('switches') or {}
             if mem:
-                done = '; '.join(f'{c}: clutch {v["clutch"]}, brake {v["brake"]} ({v.get("checked", "")})' for c, v in mem.items())
-                text = (f'Already checked on your car - {done}. Go to tab 2 to patch your ECU file, or follow the steps '
+                done = lambda own: '; '.join(f'{c}: clutch {v["clutch"]}, brake {v["brake"]} ({v.get("checked", "")})' for c, v in mem.items()
+                                             if (v.get('source') == 'entered') == own)
+                text = '. '.join(t + done(own) for t, own in (('Already checked on your car - ', False), ('Entered by hand, not checked on the car - ', True)) if done(own))
+                text = (f'{text}. Go to tab 2 to patch your ECU file, or follow the steps '
                         'again to re-check.\n\n' + self.GUIDE['connect'])
                 self.guide_target = self.t1; self.guide_next.config(text='Go to tab 2')
                 self.guide_next.pack(side='right', padx=px(8), pady=px(8))
@@ -1231,7 +1308,7 @@ class App(tk.Tk):
         heatguard.attach(self)
         cutchain.attach(self)                                  # before livesw
         sparkres.attach(self)                                  # torque reserve and fast spark (after cutchain)
-        try:                                                   # drive control (Ford burble, anti-jerk, fuel-cut return)
+        try:                                                   # drive control (Ford burble, pedal smoothing, fuel-cut return)
             import drivectl
             drivectl.attach(self)
         except ImportError:
@@ -1249,11 +1326,16 @@ class App(tk.Tk):
         fanctl.attach(self); fanctl.attach_live(self)          # after ghost cam
         enginecare.attach(self)                                # round every other fuel hook and PID
         tempgauge.attach(self)
+        core.PL.attach_core(core)                              # last: outermost
         self.patch_notes()
         _sd = self.set_defaults                                # every add-on wraps it: the five patches' boxes follow
         def set_defaults(st=None):                             # their options after all of them
             self.grp_saved = {}; _sd(st); self.sync_groups()
         self.set_defaults = set_defaults
+        _save = self.save_patched
+        def save_patched(): self.follow_file(); _save()        # tables changed in tab 3 since the file was opened
+        self.save_patched = save_patched; self.btn_save.config(command=save_patched)
+        nb.bind('<<NotebookTabChanged>>', lambda e: nb.select() == str(self.t1) and self.follow_file(), add='+')
         for g in self.groups:
             for sec in self.group_members(g): sec.var.trace_add('write', lambda *_: self.sync_groups())
         self.sync_groups()
@@ -1403,6 +1485,7 @@ class App(tk.Tk):
         elif not self.dev_box.winfo_ismapped():
             self.dev_box.pack(side='left', before=self.btn_conn); self.btn_refresh.pack(side='left', padx=(px(6), 0), before=self.btn_conn)
         self.btn_refresh.state(['disabled'] if state == 'busy' else ['!disabled'])
+        if hasattr(self, 'ownflash'): self.ownflash.refresh()
 
     def progress(self, frac, text=''):
         """the bottom progress bar (UI thread; from a worker use self.ui(self.progress, f, text)). frac None = idle"""
@@ -1433,12 +1516,14 @@ class App(tk.Tk):
         if not self.devs: self.log_to(self.log3, 'No interfaces found. Install your interface\'s driver, or plug in your ELM327 adapter.')
 
     def connect(self):
+        if self.pt and self.running():
+            messagebox.showwarning(APP, f'Not now: {self.running()} is running on the ECU. Disconnect when it says done.'); return
         if self.pt:
             with self.lock:
                 try: self.pt.close()
                 except Exception: pass
             self.pt = self.ecu = None
-            self.conn_lbl.config(text='Not connected'); self.btn_conn.config(text='Connect'); self._enable3(False)
+            self.conn_lbl.config(text='Not connected'); self._enable3(False)
             self._conn_state(None)
             self.guide('connect'); return
         i = self.dev_box.current()
@@ -1452,9 +1537,9 @@ class App(tk.Tk):
         log = lambda s: self.ui(self.log_to, self.log3, s)
 
         def go():
-            pt = j2534.PassThru(d['dll']); pt.open()
+            pt = j2534.PassThru(d['dll'])
             try:
-                v = pt.version(); pt.connect_iso15765()
+                pt.open(); v = pt.version(); pt.connect_iso15765()
                 e = ECU.Ecu(pt, log)
                 try:
                     cal = e.probe()
@@ -1482,7 +1567,9 @@ class App(tk.Tk):
                         e = None
                 return pt, e, cal, v
             except Exception:
-                pt.close(); raise
+                try: pt.close()                        # also when open() failed: it can hold the COM port already
+                except Exception: pass
+                raise
         self.work(go, done=self.connected)
 
     def connected(self, r, err):
@@ -1502,7 +1589,7 @@ class App(tk.Tk):
             self.conn_lbl.config(text=f'Connected ({v}). The ECU is in its boot loader (recovery): its program is not complete. '
                                       'Flash your file again in the Flash tab to restore it.')
             self.log_to(self.log3, 'The ECU is in its boot loader (recovery). Flash your file again in the Flash tab.')
-            self.btn_conn.config(text='Disconnect'); self._conn_state('on', cal=None, note='recovery: flash again')
+            self._conn_state('on', cal=None, note='recovery: flash again')
             messagebox.showinfo(APP, 'The ECU is in its boot loader (recovery): its program is not complete, so the car will '
                                      'not start yet.\n\nOpen your file in tab 2, then flash it again in the Flash tab.')
             return
@@ -1510,7 +1597,7 @@ class App(tk.Tk):
             self.ecu_cal = cal
             self.conn_lbl.config(text=f'Connected ({v}). ECU calibration: {cal or "unknown"}. This ECU doesn\'t answer memory '
                                       'reads, so the pedal / TCS checks can\'t run; tab 4 can still log standard OBD-II values.')
-            self.btn_conn.config(text='Disconnect'); self._conn_state('on', cal=cal, note='no memory reads')
+            self._conn_state('on', cal=cal, note='no memory reads')
             messagebox.showinfo('NC Patcher - memory reads',
                                 'The ECU refused memory (RAM) reads.\n\n'
                                 'The NC only allows them with the engine OFF. To read RAM:\n\n'
@@ -1524,7 +1611,7 @@ class App(tk.Tk):
         if cal and getattr(self.ecu, 'fmt', None):
             core.remember_read_format(cal, self.ecu.fmt, self.ecu.skip)        # for the OpenPort SD-card logging file (tab 4)
         self.conn_lbl.config(text=f'Connected ({v}). ECU calibration: {cal}' + ('' if self.A3 else ' - not one NC Patcher knows (see docs/porting.md)'))
-        self.btn_conn.config(text='Disconnect'); self._enable3(True); self._conn_state('on', cal=cal)
+        self._enable3(True); self._conn_state('on', cal=cal)
         self.snaps = {}; self.found = {}; self.found_lbl.config(text='')
         for k, b in self.snap_btns.items(): b.config(text=b['text'].split('  ')[0])
         self.tcs_snaps = {'tcs_on': [], 'tcs_off': []}; self.tcs_seq = []; self.tcs_found = None
@@ -1532,7 +1619,7 @@ class App(tk.Tk):
         self.btn_tcs_find.config(state='disabled'); self.btn_tcs_use.config(state='disabled')
         tc = core.remembered_tcs(cal)
         self.tcs_lbl.config(text=(f'Already found for {cal}: TCS byte 0x{tc["addr"]:08X}, mask 0x{tc["mask"]:02X} = 0x{tc["val"]:02X} '
-                                  f'when off ({tc["checked"]}). Turn on Live values to watch it follow the button.') if tc else '',
+                                  f'when off ({tc["checked"]}).') if tc else '',
                             foreground=T.OK)
         self.guide_next_capture()
 
@@ -1624,7 +1711,7 @@ class App(tk.Tk):
         if self.A3: core.confirm_switches(self.A3, c, b)            # ported calibrations: also recorded in addresses.json
         self.log_to(self.log3, f'Remembered for {self.ecu_cal}: clutch 0x{c:08X}, brake 0x{b:08X}.')
         if self.rom_path and self.A and self.A['cal'].upper() == self.ecu_cal.upper():
-            self.load_rom(self.rom_path)                             # the file already in tab 2 picks them up
+            self.reload_rom()                                        # the file already in tab 2 picks them up
         self.guide('done')
 
     TCS_MIN = 3                    # captures of each TCS state needed (alternating), so chance matches are very unlikely
@@ -1665,11 +1752,9 @@ class App(tk.Tk):
             return
         core.remember_tcs(self.ecu_cal, a, mask, val)
         self.log_to(self.log3, f'Remembered for {self.ecu_cal}: TCS byte 0x{a:08X}, mask 0x{mask:02X}, off = 0x{val:02X}.')
-        self.tcs_lbl.config(text=f'Remembered: TCS byte 0x{a:08X}. Now CHECK it: turn on Live values and press the DSC button a '
-                                 'few times - TCS must show OFF exactly when the TCS OFF light is on. If it does not, capture '
-                                 'again. Then use overrun "sport mode" in tab 2.', foreground=T.OK)
+        self.tcs_lbl.config(text=f'Remembered: TCS byte 0x{a:08X}.', foreground=T.OK)
         if self.rom_path and self.A and self.A['cal'].upper() == self.ecu_cal.upper():
-            self.load_rom(self.rom_path)                             # the file already in tab 2 picks it up
+            self.reload_rom()                                        # the file already in tab 2 picks it up
 
 
 if __name__ == '__main__':

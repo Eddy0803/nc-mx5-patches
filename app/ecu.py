@@ -56,6 +56,14 @@ OBD_PIDS = {
 }
 
 
+def ask(pt, payload, tries=3, **kw):
+    """a request that changes nothing: a lost answer is asked for again"""
+    for _ in range(tries):
+        r = pt.request(payload, **kw)
+        if r: break
+    return r
+
+
 class Obd:
     """mode $01 PIDs over the same ISO 15765 connection (read-only, standard requests)"""
     def __init__(self, pt):
@@ -65,7 +73,7 @@ class Obd:
         """the PIDs this ECU says it supports (bitmaps at 00, 20, 40), limited to the ones in OBD_PIDS"""
         sup = set()
         for base in (0x00, 0x20, 0x40):
-            r = self.pt.request(bytes([0x01, base]))
+            r = ask(self.pt, bytes([0x01, base]))
             if not r or r[0] != 0x41 or len(r) < 6 or r[1] != base: break
             bits = int.from_bytes(r[2:6], 'big')
             sup |= {base + i + 1 for i in range(32) if bits >> (31 - i) & 1}
@@ -97,10 +105,11 @@ class Ecu:
         self.pt, self.log = passthru, log
         self.fmt = None; self.skip = 0; self.chunk = 0x40; self.cal = None
         self._extended = False; self._last_session = 0.0
+        self._late = False                   # a read got no answer: it may still come
 
     def _read_raw(self, kind, addr, n):
         r = self.pt.request(_fmt(kind, addr, n))
-        if r is None: return None, 'no reply'
+        if r is None: self._late = True; return None, 'no reply'
         if r[0] == 0x7F: return None, f'refused ({nrc_text(r[2]) if len(r) > 2 else "?"})'
         if r[0] != 0x63: return None, f'unexpected reply {r[:8].hex()}'
         return r[1:], None
@@ -152,13 +161,13 @@ class Ecu:
 
     def probe(self):
         """find the read format by reading the calibration ID from ROM; returns the calibration ID"""
-        last = {}
+        last, heard = {}, False
         for attempt in range(4):
             for kind in FORMATS:
                 for off in ID_OFFSETS:
                     data, err = self._read_raw(kind, off, 6)
                     if err:
-                        last[kind] = err; continue
+                        last[kind] = err; heard = heard or err != 'no reply'; continue
                     m = ID_RE.search(data)
                     if m and m.start() + 6 <= len(data):
                         self.fmt, self.skip = kind, m.start()          # some replies echo the address first
@@ -166,7 +175,10 @@ class Ecu:
                         self.log(f'read format {kind} works: calibration {self.cal} at 0x{off:X}')
                         self._find_chunk()
                         return self.cal
-                    last[kind] = f'reply did not contain a calibration ID ({data[:12].hex()})'
+                    last[kind] = f'reply did not contain a calibration ID ({data[:12].hex()})'; heard = True
+                if not heard and not ask(self.pt, b'\x01\x00', timeout_ms=1000):
+                    raise EcuError('no answer at all. Is the ignition ON?')
+                heard = True
             if attempt == 0:                                      # open the memory-read gate (engine must be OFF)
                 self._enter_extended()
             elif attempt == 1:                                     # still refused: try standard diagnostic sessions
@@ -213,6 +225,13 @@ class Ecu:
                 self.chunk = n; self.log(f'reading {n} bytes per request'); return
         self.chunk = 0x08
 
+    def _settled(self):
+        """the answer to a read carries no address, so a late one could pass for the next read's: ask something else first.
+        Its answer comes after all the older ones"""
+        r = self.pt.request(b'\x3E\x01', timeout_ms=1000)
+        self._late = not (r and r[0] in (0x7E, 0x7F))
+        return not self._late
+
     def read(self, addr, n):
         if not self.fmt: raise EcuError('not probed yet')
         self._maybe_reauth()
@@ -220,6 +239,7 @@ class Ecu:
         while len(out) < n:
             k = min(self.chunk, n - len(out))
             for tries in range(3):
+                if self._late and not self._settled(): err = 'no reply'; continue
                 data, err = self._read_raw(self.fmt, addr + len(out), k)
                 if not err: break
                 if 'conditions not correct' in (err or '') and tries == 0:

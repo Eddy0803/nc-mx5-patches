@@ -86,10 +86,12 @@ def samples(rows, cfg=None, gearing=None, ychan='Load %', settle=0.3, minkmh=8.0
         kk = rpm_per_kmh(grs[g - 1], radius)
         spd = [(p[3] if fronts else p[1] / kk) for p in s]
         me = m * (1 + cfg['rot_a'] + cfg['rot_b'] * Gt ** 2)
-        t0 = s[0][0]
+        t0 = s[0][0]; lo = hi = 0                                    # the window's first sample, the one after its last
         for i, p in enumerate(s):
             if p[0] - t0 < settle: continue
-            js = [j for j in range(len(s)) if abs(s[j][0] - p[0]) <= W]
+            while p[0] - s[lo][0] > W: lo += 1
+            while hi < len(s) and s[hi][0] - p[0] <= W: hi += 1
+            js = range(lo, hi)
             if len(js) < 4: continue
             ys = [s[j][2] for j in js]
             if max(ys) - min(ys) > maxdy: continue                       # load changing: not steady, torque smeared

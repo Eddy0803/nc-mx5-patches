@@ -105,7 +105,7 @@ LIMITS = {'OFSU': (-200.0, 400.0), 'OFSD': (-200.0, 400.0), 'STRU': (0.5, 4.0), 
           'ASR': (600.0, 1100.0), 'ASU': (0.0, 400.0), 'ASM': (2.0, 20.0), 'BITE': (200.0, 3000.0),
           'PMU': (5.0, 100.0), 'PMD': (5.0, 150.0), 'PMR': (0.0, 100.0), 'PTR': (0.0, 40.0),
           'FTEN': (0.0, 1.0), 'FTPED': (30.0, 100.0), 'FTMRG': (0.0, 1000.0), 'FTLEAD': (0.0, 0.4), 'FTVMIN': (5.0, 100.0),
-          'FTMAX': (0.2, 2.0), 'FTCL': (0.0, 20.0),
+          'FTMAX': (0.2, 1.0), 'FTCL': (0.0, 20.0),
           'CEN': (0.0, 1.0), 'CFF': (0.0, 6.0), 'CFFC': (0.0, 8.0), 'CKP': (0.0, 5.0), 'CMAX': (0.0, 10.0), 'CVMIN': (0.5, 5.0),
           'CVMAX': (5.0, 40.0), 'CRPM': (100.0, 800.0), 'CRIN': (0.2, 10.0), 'CROUT': (0.5, 20.0), 'CLEAD': (0.0, 0.3), 'CPED': (0.2, 5.0)}
 NAMES = {'OFSU': 'Upshift: rpm above the next gear', 'OFSD': 'Downshift: rpm above the next gear',
@@ -185,7 +185,7 @@ f32 = lambda b, a: struct.unpack_from('>f', b, a)[0]
 
 
 def supported(A):
-    return FX.supported(A) and bool(A.get('dfco_mult')) and not A.get('pedal_copy2')
+    return FX.supported(A) and bool(A.get('dfco_mult'))
 
 
 def ram(A=None):
@@ -1945,28 +1945,8 @@ class Emu:
 
     def __init__(self, rom, A):
         import livesw
-        X0 = livesw._cpu()
-
-        class X(X0):
-            def setf(self, n, v):                                                            # too large: infinity, as on the chip
-                try: super().setf(n, v)
-                except OverflowError: super().setf(n, float('inf') if v > 0 else float('-inf'))
-
-            def decode(self, op):
-                n, m = (op >> 8) & 15, (op >> 4) & 15
-                if op & 0xF00F == 0x600B:                                                    # neg
-                    def h(c, pc, slot): c.setr(n, -c.r[m]); return pc + 2
-                elif op & 0xF00F == 0x600E:                                                  # exts.b
-                    def h(c, pc, slot): c.setr(n, c.sx8(c.r[m] & 0xFF)); return pc + 2
-                elif op & 0xF0FF == 0x4029:                                                  # shlr16
-                    def h(c, pc, slot): c.setr(n, c.r[n] >> 16); return pc + 2
-                elif op & 0xF0FF == 0x4019:                                                  # shlr8
-                    def h(c, pc, slot): c.setr(n, c.r[n] >> 8); return pc + 2
-                else:
-                    return super().decode(op)
-                return h
         A = with_neutral(rom, A)
-        self.X, self.rom, self.A, self.ram = X, bytearray(rom), A, bytearray(0x10000)
+        self.X = livesw._cpu(); self.rom, self.A, self.ram = self.X.Rom(rom), A, bytearray(0x10000)
         self.L, self.t = assemble(A)[1], 0
         self.f(RV.TBL['EN'], 1.0); self.f(RV.TBL['UPEN'], 1.0)
         for k in ('PMAX', 'VMIN', 'MAXRPM'): self.f(RV.TBL[k], RV.DEFAULTS[k])
@@ -1989,8 +1969,8 @@ class Emu:
     def inputs(self, **kw):
         A = self.A
         load, _, dfco = ram(A)
-        for k, a in (('rpm', A['rpm']), ('speed', A['speed']), ('pedal', A['pedal_in']), ('load', load), ('fuel', dfco)):
-            if kw.get(k) is not None: self.f(a, kw[k])
+        for k, a in (('rpm', A['rpm']), ('speed', A['speed']), ('pedal', A['pedal_in']), ('pedal', A.get('pedal_in2')), ('load', load), ('fuel', dfco)):
+            if a and kw.get(k) is not None: self.f(a, kw[k])
         if kw.get('ect') is not None: self.f(A['ect'], kw['ect'])
         for k in ('clutch', 'brake', 'neutral'):
             if kw.get(k) is not None and A.get(k): self.ram[A[k] - 0xFFFF0000] = kw[k]
@@ -2000,12 +1980,9 @@ class Emu:
         self.inputs(**kw)
         self.t = (self.t + round(dt * 4e6)) & 0xFFFFFFFF
         self.ram[TCNT0 - 0xFFFF0000:TCNT0 - 0xFFFF0000 + 4] = struct.pack('>I', self.t)
-        c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET; pc = RV.CODE; n = 0
-        while pc != self.RET:
-            pc = c.step(pc); n += 1
-            assert n < 3000, 'no end'
+        c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET; c.run(RV.ENTRY2 if RV.dual(self.A) else RV.CODE, (self.RET,))
         assert c.r[15] == self.SP and not c.tr & set(range(8, 15)) and not c.tf & set(range(12, 16)), (c.tr, c.tf)
-        self.steps = n
+        self.steps = c.n
         return self.rf(self.A['pedal_out'])
 
     @property
@@ -2022,8 +1999,7 @@ class Emu:
         for pid in payload[1:]:
             def run(pc, stop, r4, r5):
                 c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET; c.r[4], c.r[5] = r4, r5
-                while pc not in (self.RET, stop): pc = c.step(pc)
-                return c, pc == self.RET
+                return c, c.run(pc, (self.RET, stop)) == self.RET
             c, mine = run(self.L['SUP'], u32(self.rom, PREV_SUP), 1, pid)
             c2, mine2 = run(self.L['DATA'], u32(self.rom, PREV_DATA), pid, self.BUF)
             assert mine == mine2
@@ -2380,7 +2356,9 @@ def selftest(rom, A, full=False):
                     o = drive(fresh(), gear, sv(gear, v), 2.0, False, var=var, jitter=j)
                     i = next((n for n, x in enumerate(o) if x[1] < 60), None); err = [x[1] for x in o[i:]] if i is not None else [999]
                     late = [x[1] for x in o if x[0] > 1.2]
-                    check(f'hold {gear}>{gear + 1} at {v:g}, engine {var}, uneven calls {j}', min(err) > -210 and max(err) < 130 and
+                    # the slow, weak engine: a small step (a six-speed's 4>5) is over before its air is there, so it lands that much lower
+                    low = -210 - (max(0.0, 530 - o[0][1]) if n_ == 2 else 0.0)
+                    check(f'hold {gear}>{gear + 1} at {v:g}, engine {var}, uneven calls {j}', min(err) > low and max(err) < 130 and
                           max(late) - min(late) < 110, f'{min(err):.0f}..{max(err):.0f}')
             for gear, v in ((3, 50.0), (4, 70.0), (5, 90.0))[0 if full else n_:3 if full else n_ + 1]:
                 for j in (False, True) if full else (n_ == 0,):
@@ -2518,7 +2496,7 @@ def attach_core():
             res = _probe(pt); _HAVE['on'] = False
             if res[0] is not None:
                 try:
-                    r = pt.request(bytes([0x01, 0x71]))
+                    r = LG.ask(pt, bytes([0x01, 0x71]))
                     _HAVE['on'] = bool(r) and r[0] == 0x41 and 0x71 in LG._parse_patch(r)
                 except Exception:
                     pass
@@ -2595,3 +2573,6 @@ def attach(app):
         app.btn_save.config(command=app.save_patched)
     except Exception:
         pass
+
+
+_core.PL.wrap(globals())

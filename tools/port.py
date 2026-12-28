@@ -24,6 +24,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, '..'))
 
 
+_CPU = None                     # tests/sh2emu.py, when something of the factory's is run
+
+
+def _emulator():
+    global _CPU
+    if _CPU is None:
+        s = importlib.util.spec_from_file_location('sh2emu', os.path.join(REPO, 'tests', 'sh2emu.py'))
+        _CPU = importlib.util.module_from_spec(s); s.loader.exec_module(_CPU)
+    return _CPU
+
+
 def _load(name):
     s = importlib.util.spec_from_file_location(name, os.path.join(REPO, 'scripts', name + '.py'))
     m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m
@@ -31,6 +42,7 @@ def _load(name):
 
 AD = _load('addrs')
 LY = _load('layout')
+PL = _load('placing')
 REF = AD.LFJ1EE
 u16 = lambda b, a: struct.unpack_from('>H', b, a)[0]
 u32 = lambda b, a: struct.unpack_from('>I', b, a)[0]
@@ -42,7 +54,7 @@ WINDOWS = [(16, 16), (12, 12), (8, 12), (12, 8), (8, 8), (6, 6), (4, 8), (8, 4),
            (0, 16), (0, 12), (0, 8), (16, 1), (12, 1), (8, 1)]          # centred, then starting / ending at the site
 MIN_SHARE, MIN_AGREE = 0.75, 2
 # every patch's flash (scripts/layout.py), except the overrun's (checked on its own: it's optional) and TC's
-# torque-limit prototype (LFJ1EE only)
+# torque-limit prototype (only used where it's empty)
 PATCH_AREAS = sorted(v for k, v in LY.FLASH.items() if k not in ('OVERRUN', 'TC_TORQUE'))
 
 
@@ -281,11 +293,23 @@ def _refs_lit(rom, start, n, value):
     return any(u16(rom, pc) >> 12 == 0xD and lit_of(rom, pc)[1] == value for pc in range(start, start + n, 2))
 
 
+def find_sched(tgt):
+    """the coil scheduler where its instructions are in another order than on LFJ1EE: it stores the charge time in the coil
+    table, sets two flags beside it and calls the charge routine with the cylinder. -> its addresses"""
+    out = []
+    for a in range(0x7000, 0xD000, 2):
+        if {u16(tgt, a), u16(tgt, a + 2)} == {0xE000, 0xF43A} and [u16(tgt, a + i) for i in (4, 6, 8)] == [0x8045, 0xE002, 0x8044] and u16(tgt, a + 10) >> 12 == 0xB:
+            s = a
+            while u16(tgt, s) != 0x4F22 and s > a - 0x100: s -= 2
+            while u16(tgt, s - 4) != 0x000B and u16(tgt, s - 4) & 0xF0FF != 0x402B and s > a - 0x40: s -= 2
+            out.append(s)
+    return out
+
+
 def port_ford(ref, tgt, A, log, W):
     """find what the Ford-derived extras need; fills A (the FORD_KEYS of scripts/addrs.py, and cutchain_org when it is
     not 0xFB400), returns None or the reason they can't be built"""
     if not (A.get('coil_sched') and A.get('coil_lit')): return 'no COP coil hook addresses (coil_sched / coil_lit)'
-    if A.get('pedal_copy2'): return 'two-path throttle software (the shift controller takes over one pedal path only)'
     if A.get('dfco_mult') is None or A.get('spark2_term') is None: return 'the overrun addresses were not found'
     got = {}
     for k in FORD_RAM:
@@ -303,14 +327,19 @@ def port_ford(ref, tgt, A, log, W):
     if not _refs_lit(tgt, A['dwell_site'], 0x60, got['dwell_ram'][0]):
         return f'the coil charge time 0x{got["dwell_ram"][0]:08X} is not written next to the dwell site'
     for k in ('sched', 'fuel_fn'):
-        a = map_addr(ref, tgt, REF[k])
+        a = map_addr(ref, tgt, REF[k]); calls = lambda a: [x for x in range(0, len(tgt), 4) if u32(tgt, x) == a]
+        if k == 'sched' and (a is None or len(calls(a)) != 1): a = (find_sched(tgt) + [None])[0] if len(find_sched(tgt)) == 1 else None
         if a is None: return f'{k}: the routine (LFJ1EE 0x{REF[k]:X}) was not found'
-        lits = [x for x in range(0, len(tgt), 4) if u32(tgt, x) == a]
+        lits = calls(a)
         if len(lits) != 1: return f'{k} at 0x{a:05X} is called from {len(lits)} literals (LFJ1EE: 1)'
         got[k], got[k + '_lit'] = a, lits[0]
     if not _refs_lit(tgt, got['fuel_fn'], 0x40, got['fuel_gmul'][0]):
         return f'the fuel loop routine 0x{got["fuel_fn"]:05X} does not set the fuel multiplier 0x{got["fuel_gmul"][0]:08X}'
     # (0xE0000-0xF3FFF is inside the factory checksum: NC Patcher corrects the checksums when it saves)
+    try: moved = PL.find(tgt)
+    except ValueError as e: return str(e)
+    A['extras'] = {**{k: v for k, v in (A.get('extras') or {}).items() if k != 'moved'}, **({'moved': moved} if moved else {})}
+    tgt = PL.view(tgt, A)                              # from here on: as the add-ons see it
     for a, b in FORD_AREAS:
         if not all(x == 0xFF for x in tgt[a:b]): return f'flash 0x{a:05X}-0x{b - 1:05X} is not empty'
     org = next((o for o in CUTCHAIN_ORGS if all(x == 0xFF for x in tgt[o:o + 0x80])), None)
@@ -319,7 +348,7 @@ def port_ford(ref, tgt, A, log, W):
     if hits: return 'their RAM is used by the factory code: ' + ', '.join(f'0x{a:08X} (literal at 0x{p:05X})' for a, p, _ in hits[:4])
     for k in FORD_RAM: A[k] = got[k][0]
     A['sched'], A['sched_lit'], A['fuel_fn'], A['fuel_lit'] = got['sched'], got['sched_lit'], got['fuel_fn'], got['fuel_fn_lit']
-    if org != CUTCHAIN_ORGS[0]: A['cutchain_org'] = org
+    if org != CUTCHAIN_ORGS[0]: A['cutchain_org'] = PL.real(A, org)
     log('Ford extras: ' + ', '.join(f'{k} 0x{A[k]:X}' for k in AD.FORD_KEYS) + f', dwell cut at 0x{org:05X}')
     return None
 
@@ -329,7 +358,11 @@ X = REF['extras']
 KAM_END = 0xFFFF3FD0                        # the factory's own marks start here
 TUNE_RAM_MIN, TUNE_RAM_END = 0xFFFF1700, 0xFFFF1FF4
 SPARE = {'gauge': 0xF1000, 'care': 0xF1400, 'fan': 0xF1C00, 'switches': 0xF2000, 'tune': 0xF2800}     # flash for a patch whose usual place is taken
-ROOM = {'gauge': 0x400, 'care': 0x800, 'fan': 0x400, 'switches': 0x780, 'tune': 0xC00, 'ghost': 0x800}
+MORE = {'ghost': (0xE2C00, 0xEC800, 0xEC000, 0xBF000), 'maps': (0xE8000, 0xB0A00),        # places for these, the first that is free
+        'cutoff': (0xE3400, 0xBF800, 0xB7400), 'inject': (0xFB000, 0xB7000, 0xBFC00, 0xB5C00)}
+ROOM = {'gauge': 0x400, 'care': 0x800, 'fan': 0x400, 'switches': 0x780, 'tune': 0xC00, 'ghost': 0x800, 'smooth': 0x1200, 'cutoff': 0x400, 'inject': 0x400}
+CRANKING = 0x93B7C                          # LFJ1EE: the table descriptor of IPW Cranking
+DAMPING = 0x93864                           # LFJ1EE: a table of the driveline damping, only read by the torque chain's last routine
 
 
 def _find_lit(ref, tgt, la):
@@ -378,10 +411,80 @@ def _kam_top(tgt):
     return top
 
 
+def spark_tables(rom, la, lookup):
+    """run the factory's own choice of the spark tables, next to the literal `la` that holds the table look-up
+    -> {(high fuel demand, High Det): [descriptor of the IMRC table, of the normal one]}"""
+    _emulator()
+    load = lambda pc: u16(rom, pc) >> 12 == 0xD
+    at = [pc for pc in range((la - 0x400) & ~1, la, 2) if load(pc) and lit_of(rom, pc)[0] == la]
+    if len(at) != 1: raise Fail(f'the spark table look-up 0x{la:X} is loaded in {len(at)} places')
+    q = next((pc for pc in range(at[0] + 2, at[0] + 12, 2) if load(pc)), None)
+    d = q and next((pc for pc in range(q + 2, q + 40, 2) if load(pc) and u16(rom, pc) >> 8 & 15 == 4), None)
+    demand, det = (lit_of(rom, pc)[1] if pc else 0 for pc in (q, d))
+    if min(demand, det) < 0xFFFF0000: raise Fail('the choice between the spark tables is not the expected code')
+    out = {}
+    for f in (1, 0):
+        for h in (1, 0):
+            ram = bytearray(0x10000); ram[demand - 0xFFFF0000], ram[det - 0xFFFF0000] = f, h
+            c = _CPU.CPU(_CPU.Rom(rom), ram); c.r[15] = 0xFFFFE000; c.fr[14], c.fr[15] = 5000.0, 0.9
+            got = out[f, h] = []; pc = at[0]
+            try:
+                for _ in range(400):
+                    if pc == lookup: got.append(c.r[4]); c.fr[0] = 1.0; pc = c.PR
+                    if len(got) == 2: break
+                    pc = c.step(pc)
+            except (AssertionError, NotImplementedError, struct.error): pass
+            if len(got) != 2: raise Fail('the choice between the spark tables did not run')
+    return out
+
+
+def _start(rom, pc):
+    """the start of the routine around pc: after the last return and its delay slot"""
+    a = pc
+    while a > 0x400 and u16(rom, a - 4) != 0x000B and u16(rom, a - 4) & 0xF0FF != 0x402B: a -= 2
+    while u16(rom, a) & 0xF00F not in (0x2006, 0xF00B, 0x4002): a += 2          # (past constants: it saves registers first)
+    return a
+
+
+def trims(tgt, closed, stft):
+    """the short and long term fuel trims (f32, %), from the factory's own answers to PIDs 06 and 07. Newer software works 06 out
+    from lambda: then `stft` must be written by the routine that works with the same values"""
+    E, OB = _emulator(), _load('build_obdpid')
+    data, rom = u32(tgt, OB.find_sites(tgt)[1]), E.Rom(tgt)
+
+    def ask(pid, at=None):
+        """-> (the answer, the numbers read for it), with this one at 10 and all others 0"""
+        ram = bytearray(0x10000); ram[closed - 0xFFFF0000] = 1; read = set()
+        if at: struct.pack_into('>f', ram, at - 0xFFFF0000, 10.0)
+        c = E.CPU(rom, ram); c.r[15], c.PR, c.r[4], c.r[5] = 0xFFFFE000, 0xDEAD0, pid, 0xFFFF9000; pc = data
+        for _ in range(3000):
+            if pc == 0xDEAD0: return bytes(ram[0x9000:0x9000 + c.r[0]]), read
+            w = u16(tgt, pc); slot = w == 0x000B or w & 0xF0FF in (0x400B, 0x402B) or w >> 12 in (0xA, 0xB)
+            for w in (w, u16(tgt, pc + 2))[:1 + slot]:
+                if w & 0xF00F == 0xF008 and c.r[w >> 4 & 15] >= 0xFFFF0000: read.add(c.r[w >> 4 & 15])
+            pc = c.step(pc)
+        raise Fail(f'PID {pid:02X}: no answer')
+
+    def source(pid):
+        read = ask(pid)[1]; got = [a for a in read if ask(pid)[0] == b'\x80' and ask(pid, a)[0] == b'\x8D']
+        return got[0] if len(got) == 1 else None, read
+
+    (long, _), (short, terms) = source(7), source(6)
+    if long is None: raise Fail('the long term fuel trim was not found')
+    if short is None:
+        at = [_start(tgt, pc) for pc in users(tgt, stft) if _writes(tgt, pc, 2, stft)]
+        if len(terms) < 2 or not any(all(_refs_lit(tgt, a, 0x80, v) for v in terms) for a in at): raise Fail('the short term fuel trim was not found')
+        short = stft
+    if not 0 < long - short <= 0x20: raise Fail('the fuel trims are not next to each other')
+    return short, long
+
+
 def port_extras(ref, tgt, A, log):
     """-> (A['extras'], {feature: why it can't be had})"""
-    out, no = {}, {}
-    free = lambda a, n: all(x == 0xFF for x in tgt[a:a + n])
+    out, no = {k: v for k, v in (A.get('extras') or {}).items() if k == 'moved'}, {}
+    kept = [(p, p + n) for _, p, n in (out.get('moved') or {}).get('flash', ())]                 # the moved add-ons' (scripts/placing.py)
+    if vote(ref, tgt, DAMPING)[0]: kept.append((X['smooth']['area'], X['smooth']['area'] + ROOM['smooth']))
+    free = lambda a, n, own=False: all(x == 0xFF for x in tgt[a:a + n]) and (own or not any(a < e and s < a + n for s, e in kept))
     f32 = lambda a: struct.unpack_from('>f', tgt, a)[0]
     top = _kam_top(tgt)
 
@@ -396,16 +499,16 @@ def port_extras(ref, tgt, A, log):
         if want is not None and u32(tgt, got) != want: raise Fail(f'0x{got:X} holds 0x{u32(tgt, got):X}, not 0x{want:X}')
         return got
 
-    def task(fn, same=0.9):
+    def task(fn, same=0.9, calls=1, n=0x80):
         got = map_addr(ref, tgt, fn)
-        if got is None or _alike(ref, tgt, fn, got) < same: raise Fail(f'the routine 0x{fn:X} was not found')
+        if got is None or _alike(ref, tgt, fn, got, n) < same: raise Fail(f'the routine 0x{fn:X} was not found')
         lits = [x for x in range(0, len(tgt), 4) if u32(tgt, x) == got]
-        if len(lits) != 1: raise Fail(f'the routine 0x{got:X} is called from {len(lits)} places')
-        return lits[0], got
+        if len(lits) != calls: raise Fail(f'the routine 0x{got:X} is called from {len(lits)} places')
+        return lits[0] if calls == 1 else lits, got
 
     def place(k, at):
         for a in (at, SPARE.get(k)):
-            if a and free(a, ROOM[k]): return a
+            if a and free(a, ROOM[k], own=k == 'smooth'): return a
         raise Fail('no free flash')
 
     def table(d, rows, cols):
@@ -470,29 +573,47 @@ def port_extras(ref, tgt, A, log):
         if not AD.ford_ok(A): raise Fail('live switches are not available')
         if not free(0xFBC00, 0x400): raise Fail('no free flash')
         t = [table(value(d[0]), (8,) if d[2] == 8 else (13, 14, 15), (15,)) for d in x['tables'][:12]] + fuel_tables()[0]
+        lits = [lit(v, fn) for v in x['lits']]; use = spark_tables(tgt, lits[2], fn)
+        spark = [d for k in ((1, 1), (0, 1), (1, 0), (0, 0)) for d in use[k]]            # what each one is for, in the names' order
+        if sorted(spark) != sorted(d[0] for d in t[:8]): raise Fail('the spark tables found are not the ones the factory\'s code chooses from')
         n = 20 * len(t) + 4 * sum(r[2] * r[3] for r in t)
-        if not free(x['alt'], n): raise Fail('no free flash for the second set')
-        return {'lookup': fn, 'lits': [lit(v, fn) for v in x['lits']], 'alt': x['alt'], 'tables': t}
+        alt = next((a for a in MORE['maps'] if free(a, n)), None)
+        if alt is None: raise Fail('no free flash for the second set')
+        return {'lookup': fn, 'lits': lits, 'alt': alt, 'tables': t, 'spark': [spark.index(d[0]) for d in t[:8]]}
 
     def switches():
         if not AD.ford_ok(A): raise Fail('rev-match and the shift controller are not available')
         return {'area': place('switches', X['switches']['area'])}
 
+    def idle_task():
+        """the literal that calls the target-idle task, and the task: of the routines that write the target idle, the last"""
+        at = max((pc for pc in users(tgt, A['idle_target'], 10**6) if _writes(tgt, pc, 2, A['idle_target'])), default=0)
+        calls = {v: a for a in range(0x10000, 0x30000, 4) for v in (u32(tgt, a),) if at - 0x400 < v <= at and v % 2 == 0 and u16(tgt, v - 4) == 0x000B}
+        if not calls: raise Fail('the target-idle task was not found')
+        lits = [a for a in range(0, len(tgt), 4) if u32(tgt, a) == max(calls)]
+        if len(lits) != 1: raise Fail(f'the target-idle task is called from {len(lits)} places')
+        return lits[0], max(calls)
+
     def ghost():
         x = X['ghost']
         if not AD.ford_ok(A): raise Fail('the shift controller is not available')
-        if not free(0xE2C00, ROOM['ghost']): raise Fail('no free flash')
-        fn, d = value(x['vct_fn']), table(value(x['vct_desc']), (13, 14, 15), (15,)); la, idle = task(x['idle_fn'], 0.2)      # (the versions differ inside: check what it does instead)
-        if u16(tgt, idle - 4) != 0x000B or not _writes(tgt, idle, 0x400, A['idle_target']): raise Fail('the target-idle task does not write the target idle')
-        return {'vct_lit': lit(x['vct_lit'], fn), 'vct_fn': fn, 'vct_desc': d[0], 'vct_data': d[1], 'vct_cells': d[2] * d[3], 'idle_lit': la, 'idle_fn': idle,
+        area = next((a for a in MORE['ghost'] if free(a, ROOM['ghost'])), None)
+        if area is None: raise Fail('no free flash')
+        fn, d = value(x['vct_fn']), table(value(x['vct_desc']), (13, 14, 15), (15,)); la, idle = idle_task()
+        return {'area': area, 'vct_lit': lit(x['vct_lit'], fn), 'vct_fn': fn, 'vct_desc': d[0], 'vct_data': d[1], 'vct_cells': d[2] * d[3], 'idle_lit': la, 'idle_fn': idle,
                 'acreq': value(x['acreq']), 'accyc': value(x['accyc'])}
 
     def tune():
         x = X['tune']; fn = value(x['lookup']); o = {'lookup': fn}
         ft, flit = fuel_tables(); wot = ft[1] if flit is None else ft[2]
         for k, d, la in (('vct', value(x['vct'][1]), None), ('spark', value(x['spark'][1]), None), ('fuel', wot[0], flit)):
+            look = lit(x[k][5], fn)
+            if k == 'spark':                                    # full load, low det (the four look the same: ask the factory's code)
+                d = spark_tables(tgt, look, fn)[1, 0][1]
+                la = next((a for a in range(look - 0x100, look + 0x100, 4) if u32(tgt, a) == d), None)
+                if la is None: raise Fail('the code that reads the full-load spark table was not found')
             t = table(d, (13, 14, 15), (8, 15)); la = la or lit(x[k][2], d)
-            o[k] = [t[1], d, la, t[2], t[3], lit(x[k][5], fn)]
+            o[k] = [t[1], d, la, t[2], t[3], look]
         n = sum(4 * o[k][3] * o[k][4] for k in ('vct', 'spark', 'fuel'))
         o['area'] = place('tune', x['area'])
         o['ram'] = next(r for r in (x['ram'], TUNE_RAM_MIN) if r + n <= TUNE_RAM_END)
@@ -515,7 +636,76 @@ def port_extras(ref, tgt, A, log):
         if sum(u16(tgt, p) >> 12 == 0xD and lit_of(tgt, p)[0] == la for p in range(la - 1022, la, 2)) != 1: raise Fail(f'0x{la:X} is used more than once')
         return {'lit': la, 'fn': fn, 'area': place('gauge', X['gauge']['area'])}
 
-    for k, f in (('fan', fan), ('care', care), ('maps', maps), ('switches', switches), ('ghost', ghost), ('tune', tune), ('gauge', gauge)):
+    def torque():
+        x = X['torque']; o = {k: value(x[k]) for k in ('actual', 'limit', 'helper')}
+        last = max(users(tgt, o['limit'])); reg = next((u16(tgt, pc) & 0xF00 for pc in range(last, last + 30, 2) if u16(tgt, pc) & 0xF0FF == 0x400B), None)
+        far = next((lit_of(tgt, pc) for pc in range(last, last - 0x1800, -2) if u16(tgt, pc) & 0xFF00 == 0xD000 | (reg or 0)), None)
+        if reg is None or far is None or far[1] != o['helper'] or last < 0x90000: raise Fail('the throttle module does not read the torque limit as expected')
+        return {**o, 'sites': [lit(x['sites'][0], o['helper']), far[0]]}
+
+    def demand():
+        x = X['demand']; o = {k: value(x[k], n) for k, n in (('look3', 2), ('look2', 2), ('gear', 2), ('out', 2), ('most', 1))}
+        if 'torque' not in out: raise Fail('the torque limit was not found')
+        n, z, ax, data = struct.unpack_from('>2H2I', tgt, o['most'])
+        if (n, z) != (18, 0) or not all(f32(ax + 4 * i) < f32(ax + 4 * i + 4) for i in range(17)): raise Fail('the table of the most throttle for a pedal is not the expected kind')
+        reads = lambda a, v: any(u16(tgt, pc) >> 12 == 0xD and lit_of(tgt, pc)[1] == v for pc in range(a, a + 0x20, 2))
+        fns = [a for pc in users(tgt, o['gear']) for a in (_start(tgt, pc),) if reads(a, o['gear']) and reads(a, A['pedal_out']) and reads(a, o['out'])]
+        if len(set(fns)) != 1: raise Fail(f'the pedal map routine was found {len(set(fns))} times')
+        fn = fns[0]; end = next(pc for pc in range(fn, fn + 0x200, 2) if u16(tgt, pc) == 0x000B) + 4
+        for k in ('3', '2'):
+            got = {lit_of(tgt, pc)[0] for pc in range(fn, end, 2) if u16(tgt, pc) >> 12 == 0xD and lit_of(tgt, pc)[1] == o['look' + k]}
+            if len(got) != 1: raise Fail('the pedal map routine is not as expected')
+            o['lit' + k] = got.pop()
+            if any(u16(tgt, pc) >> 12 == 0xD and lit_of(tgt, pc)[0] == o['lit' + k] for pc in range(end, o['lit' + k], 2)): raise Fail('another routine uses its lookup')
+        return {'fn': fn, **o}
+
+    def cutoff():
+        x = X['cutoff']; lits, fn = task(x['fn'], calls=3, n=64); la, init = task(x['init_fn'], n=64)
+        o = {k: value(x[k], 2) for k in ('all', 'any', 'ign', 'off', 'bitmap', 'immo')}
+        if not all(_refs_lit(tgt, fn, 0x120, o[k]) for k in ('all', 'any', 'off')): raise Fail(f'the fuel cut routine 0x{fn:X} is not as expected')
+        area = next((a for a in MORE['cutoff'] if free(a, ROOM['cutoff'])), None)
+        if area is None: raise Fail('no free flash')
+        return {'fn': fn, 'lits': lits, 'init_fn': init, 'init_lit': la, **o, 'area': area}
+
+    def inject():
+        x = X['inject']; la, fn = task(x['fn'], n=40)
+        o = {'closed': value(x['closed']), 'press': value(x['press'], 2), 'volts': value(x['volts']), 'least': value(x['least'], 2),
+             'pw': value(x['pw'] - 4, 2) + 4, 'ipw': value(x['ipw'])}
+        o['stft'], o['ltft'] = trims(tgt, o['closed'], vote(ref, tgt, x['stft'])[0])
+        at = users(tgt, o['pw']); base = u32(tgt, la - 4); reg = u16(tgt, at[0]) & 0xF00 if len(at) == 1 else 0
+        loop = [u16(tgt, at[0] + i) for i in range(2, 0x50, 2)] if len(at) == 1 else []          # a cylinder's written, then the next one's
+        if 0x7004 | reg not in loop or not any(w & 0xFF0F == 0xF00A | reg for w in loop): raise Fail('the pulse length is not where the factory writes it')
+        if not _refs_lit(tgt, base, 0x40, o['ipw']) or not all(_refs_lit(tgt, fn, 0x60, o[k]) for k in ('press', 'volts')): raise Fail('the injector routines read something else')
+        if o['least'] < 0x100000 and not 0.3 < f32(o['least']) < 1.5 or not 5 < f32(o['ipw']) < 25: raise Fail('the injector data is not where expected')
+        d = {v for pc in range(fn, fn + 0x60, 2) if u16(tgt, pc) >> 12 == 0xD for v in (lit_of(tgt, pc)[1],) if v < len(tgt) - 20 and struct.unpack_from('>2H', tgt, v) == (16, 9)}
+        if len(d) != 1: raise Fail('the dead time table was not found')
+        _, o['batt'], r, c, o['batt_pax'], o['batt_vax'] = table(d.pop(), (16,), (9,))
+        n, z, ax, o['crank'] = struct.unpack_from('>2H2I', tgt, value(CRANKING))
+        if (n, z) != (15, 0) or not all(0 <= f32(o['crank'] + 4 * i) < 200 for i in range(15)): raise Fail('the cranking table is not the expected kind')
+        area = next((a for a in MORE['inject'] if free(a, ROOM['inject'])), None)
+        if area is None: raise Fail('no free flash')
+        return {'lit': la, 'fn': fn, **o, 'area': area}
+
+    def smooth():
+        x = X['smooth']
+        d = vote(ref, tgt, DAMPING)[0]
+        if not d: raise Fail('the factory\'s own software smooths the pedal')
+        o = {k: value(x[k]) for k in ('want', 'rpm', 'thr', 'add', 'map', 'gear', 'dec', 'ivs', 'ac', 'look2', 'look3')}
+        r, c, _, _, data, z = struct.unpack_from('>2H4I', tgt, o['map'])
+        if r not in (16, 18) or (c, z) != (30, 0) or not all(f32(data + 4 * (r * j + i)) <= f32(data + 4 * (r * j + r + i)) for j in range(c - 1) for i in range(r)):
+            raise Fail('the throttle to torque map is not the expected kind')
+        # the chain's last shaping routine is the one that reads the damping tables: the nearest called address before that
+        at = min(users(tgt, d)); calls = {v: a for a in range(at - 0x2000 & ~3, at, 4) for v in (u32(tgt, a),) if at - 0x100 < v <= at and v % 2 == 0}
+        if not calls: raise Fail('the last shaping routine of the torque chain was not found')
+        fn = max(calls); go = lambda pc: any(u16(tgt, pc + i) in (0x400B | r, 0x402B | r) for r in (u16(tgt, pc) & 0xF00,) for i in range(2, 14, 2))
+        lits = sorted({lit_of(tgt, pc)[0] for pc in users(tgt, fn) if go(pc)})
+        if len(lits) != 1 or not _refs_lit(tgt, fn, 0x1B0, o['want']): raise Fail(f'the last shaping routine 0x{fn:X} is not as expected ({len(lits)} calls)')
+        ram = x['ram'] if top <= x['ram'] else 0xFFFF1640              # (ordinary RAM will do: it sets itself up)
+        if _ram_used(tgt, ram, ram + 0x40): raise Fail('its RAM is used by the factory code')
+        return {'lit': lits[0], 'fn': fn, **o, 'area': place('smooth', x['area']), 'ram': ram}
+
+    for k, f in (('fan', fan), ('care', care), ('maps', maps), ('switches', switches), ('ghost', ghost), ('tune', tune), ('gauge', gauge), ('smooth', smooth),
+                 ('torque', torque), ('demand', demand), ('cutoff', cutoff), ('inject', inject)):
         try: out[k] = f()
         except Fail as ex: no[k] = str(ex)
     if 'switches' not in out: out.pop('maps', None)
@@ -852,6 +1042,8 @@ def run_port(ref_path, rom_path, cal, out=None, clutch=None, brake=None, allow_c
         txt = '\n'.join(l for l in txt.splitlines() if 'Overrun - ' not in l)
     if not build_tc:
         txt = '\n'.join(l for l in txt.splitlines() if 'Traction Control - ' not in l)
+    if 'torque' not in A['extras']:                  # traction control's torque-limit prototype
+        txt = '\n'.join(l for l in txt.splitlines() if 'address="fd0f0"' not in l and 'name="tc_tqen"' not in l)
     if not A.get('wheel_speeds'):                    # clutch-slip protection needs the wheel speeds: not installed
         txt = '\n'.join(l for l in txt.splitlines() if 'Clutch Slip' not in l)
     open(defs, 'w', encoding='utf-8').write(txt)
@@ -950,7 +1142,7 @@ def update_ford(ref_path, rom_path, folder, log=print):
             text = head.rstrip('\n') + '\n' + (rest[nxt:] if nxt >= 0 else '\n')
         sec = [FORD_SECTION, '']
         if why:
-            sec.append(f'**Not available**: {why}. The shift controller, drive control (Ford burble, anti-jerk, fuel-cut return), '
+            sec.append(f'**Not available**: {why}. The shift controller, drive control (Ford burble, pedal smoothing, fuel-cut return), '
                        'launch pops, flames, heat guard and the per-firing dwell cut are not offered for this calibration. '
                        'Neither is rev-match (downshift blip, upshift hold, anti-stall): it runs only with the shift controller.')
         else:
@@ -966,7 +1158,9 @@ def update_ford(ref_path, rom_path, folder, log=print):
 
 
 EXTRA_NAMES = {'fan': 'radiator fan override', 'care': 'engine care', 'maps': '95 / 99 octane maps', 'switches': 'live switches',
-               'ghost': 'ghost cam', 'tune': 'live tuning', 'gauge': 'temperature gauge scale'}
+               'ghost': 'ghost cam', 'tune': 'live tuning', 'gauge': 'temperature gauge scale', 'smooth': 'pedal smoothing (in drive control)',
+               'torque': "torque reserve and fast spark, ECU torque in the datalog, traction control through the ECU's torque limit",
+               'demand': 'torque-demand pedal', 'cutoff': 'fuel cutoff switch', 'inject': 'injector learning'}
 EXTRA_SECTION = '## Live tab features, engine care and live tuning'
 
 
@@ -1069,7 +1263,7 @@ def main():
     ap.add_argument('--ford-only', action='store_true',
                     help='only add the Ford-derived extras\' addresses to an existing port (keeps the rest of addresses.json)')
     ap.add_argument('--extras-only', action='store_true',
-                    help='only add the fan / engine care / octane map / live switch / ghost cam / live tuning / gauge scale addresses to an existing port')
+                    help='only add the fan / engine care / octane map / live switch / ghost cam / live tuning / gauge scale / pedal smoothing addresses to an existing port')
     a = ap.parse_args()
     cal = a.cal.upper()
     if a.extras_only:

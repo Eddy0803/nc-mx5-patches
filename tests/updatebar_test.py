@@ -36,7 +36,7 @@ def main():
         app = ncpatcher.App(); app.withdraw()
         assert not os.path.exists(os.path.join(inst, 'NCPatcher.old.exe')), 'old exe not cleaned up'
         quit_called = []
-        app.quit_app = lambda: quit_called.append(1)
+        app.quit_app = lambda ask=True: quit_called.append(ask)
         U = app.updates
         app.geometry('+4000+4000'); app.deiconify(); app.update()   # shown, but off the screen
         assert U.bar.winfo_manager() and not U.btn_go.winfo_manager(), 'the strip is there, Update is not offered yet'
@@ -65,10 +65,27 @@ def main():
         assert open(exe, 'rb').read() == NEW and not started and not quit_called, 'no restart while connected to the car'
         assert 'next time' in shown[-1][1], shown[-1]
         print('ok connected during the download: in place, no restart')
-        updater.download = real_download; app.pt = None
+        for what in ('edit', 'save'):                              # the same for a table edited, or a save started, while it downloads
+            def slow(*a, **k):
+                r = real_download(*a, **k)
+                if what == 'edit': app.rom = bytearray(b'edited'); app.editor.edited.add('a table')
+                else: app.saving = True
+                return r
+            updater.download = slow; app.pt = None; open(exe, 'wb').write(b'old exe'); shown.clear()
+            U.up = updater.find_update(U.channel, 'pc', log=print); U.update(); wait(app, lambda: not U.busy); app.update()
+            assert open(exe, 'rb').read() == NEW and not started and not quit_called and 'next time' in shown[-1][1], (what, shown)
+            app.rom = None; app.editor.edited.clear(); app.saving = False
+        print('ok edited or saving during the download: in place, no restart')
+        updater.download = real_download
+        def refused(*a, **k): raise OSError(22, 'virus', None, 225)
+        works, updatebar.subprocess.Popen = updatebar.subprocess.Popen, refused; open(exe, 'wb').write(b'old exe'); shown.clear()
+        U.up = updater.find_update(U.channel, 'pc', log=print); U.update(); wait(app, lambda: not U.busy); app.update()
+        assert open(exe, 'rb').read() == b'old exe' and shown and not quit_called and U.btn_go.winfo_manager(), (shown, quit_called)
+        assert os.listdir(inst) == ['NCPatcher.exe'], os.listdir(inst)
+        print('ok the new exe does not start: said, the old one is back'); updatebar.subprocess.Popen = works
         open(exe, 'wb').write(b'old exe')
         U.up = updater.find_update(U.channel, 'pc', log=print); U.update()
-        wait(app, lambda: quit_called)
+        wait(app, lambda: quit_called); assert quit_called == [False], 'asked again before the restart'
         assert open(exe, 'rb').read() == NEW and len(started) == 1 and started[0][0] == [exe]
         assert started[0][1]['env'].get('PYINSTALLER_RESET_ENVIRONMENT') == '1', 'the new exe would run out of the old one\'s temp folder'
         print('ok swapped, new exe started with a clean environment, app closing')

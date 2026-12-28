@@ -1,7 +1,7 @@
 """Remove the patches you untick.
 
 With "Remove the patches I untick" on (tab 2, default on), saving takes out every patch whose box is unticked. Off: an
-unticked patch stays as it is in the file. Removal goes in an order that keeps the
+unticked patch stays as it is in the file (nothing ticked at all: a clean file, on or off). Removal goes in an order that keeps the
 shared hooks right:
   traction control -> overrun -> OBD live data -> ignition cut -> rotational idle -> rev-match
 (TC's timing hook sits in front of the ignition cut; the ignition cut, TC and rotational idle share the COP coil hook,
@@ -13,7 +13,7 @@ The add-ons follow what they need: each one takes itself out when that is gone.
 How: this wraps core.patch innermost (attached before the other add-ons), so it runs after they have taken
 themselves out and before the installers run.
 """
-import struct
+import struct, sys
 import core
 
 _ST = {'remove': None, 'notes': []}
@@ -117,6 +117,54 @@ def strip(rom, A, keys, state):
     return notes
 
 
+def removing():
+    """this save takes out what is not ticked"""
+    return _ST['remove'] is not None
+
+
+# the add-ons: their key in core.state -> their module (its _CORE_ST['want']: None = keep what the file has, False = take it out)
+ADDONS = {'fsx': 'fsplus', 'tcp': 'tcprof', 'tqd': 'tqdemand', 'injl': 'injlearn', 'ltune': 'livetune',
+          **{k: k for k in ('tqlog', 'lcpop', 'shiftctl', 'flames', 'heatguard', 'sparkres', 'drivectl', 'livesw', 'multimap', 'crankcut',
+                            'ghostcam', 'fanctl', 'enginecare', 'tempgauge')}}
+
+
+def addons():
+    """(key, module, its _CORE_ST) of every add-on that is attached"""
+    for key, name in ADDONS.items():
+        m = sys.modules.get(name); st = getattr(m, '_CORE_ST', None)
+        if st is not None: yield key, m, st
+
+
+def keep_unticked():
+    """removal is off: an add-on that is not ticked stays as it is in the file (not live tuning: it can't be in a file with other patches)"""
+    for key, _, st in addons():
+        if key == 'ltune' or not (st.get('want') is False or st.get('drop')): continue
+        st['want'] = None
+        if 'drop' in st: st['drop'] = False
+
+
+def unrounded(new, file, show=lambda x: float(f'{x:g}')):
+    """settings from a form, where the numbers are shown rounded: one that is still what the form shows for the file's value (show)
+    is the file's own value again"""
+    if isinstance(new, dict): return {k: unrounded(v, file[k], show) if k in (file or {}) else v for k, v in new.items()}
+    if isinstance(new, (list, tuple)): return type(new)(unrounded(a, b, show) for a, b in zip(new, file)) if len(new) == len(file) else new
+    return file if isinstance(file, float) and isinstance(new, (int, float)) and new == show(file) else new
+
+
+def keep_exact(rom, A):
+    """the same for every add-on's settings, just before core.patch"""
+    file = core.state(rom, A)
+    for key, m, st in addons():
+        have = file.get(key)
+        if not (isinstance(have, dict) and isinstance(st.get('want'), dict)): continue
+        if hasattr(m, 'form_of'):                             # its form shows other numbers than its tables hold
+            same = m.check_form(m.form_of(have))
+            st['want'] = {k: have[k] if k in have and v == same.get(k) else v for k, v in st['want'].items()}
+        else:
+            r3 = key in ('shiftctl', 'heatguard', 'sparkres', 'enginecare')              # shown with 3 decimals
+            st['want'] = unrounded(st['want'], have, (lambda x: float(f'{round(x, 3):g}')) if r3 else lambda x: float(f'{x:g}'))
+
+
 def attach_core():
     if getattr(core, '_patchrm', False): return _ST
     core._patchrm = True
@@ -167,14 +215,16 @@ def attach(app):
         pass
     _save = app.save_patched
 
+    def ticked(): return [k for k, s in app.sections.items() if s.var is not None and s.var.get() and (k != 'tqlog' or app.ob_on.get())]
+    app.keeps_unticked = lambda: not app.rm_untick.get() and bool(ticked())        # nothing ticked: a clean file (factory code + romdrop)
+
     def save_patched():
         boxes = {'igncut': 'ig_on', 'revmatch': 'rv_on', 'overrun': 'ov_on', 'rotidle': 'ri_on', 'tc': 'tc_on', 'obdpid': 'ob_on'}
         off = {k for k, v in boxes.items() if hasattr(app, v) and not getattr(app, v).get()}
-        if app.rm_untick.get() or len(off) == len([v for v in boxes.values() if hasattr(app, v)]):
-            _ST['remove'] = off           # nothing ticked: a clean file (factory code + romdrop), even with the box off
-        else:
-            _ST['remove'] = None
         try:
+            if app.keeps_unticked(): _ST['remove'] = None; keep_unticked()
+            else: _ST['remove'] = off
+            if app.rom and app.A: keep_exact(app.rom, app.A)
             _save()
         finally:
             _ST['remove'] = None
@@ -223,24 +273,21 @@ def deps_ui(app):
             r = _load(*a, **kw)
         except Exception:
             loading[0] = False; raise
-        # the app keeps the ignition cut / rev-match boxes across opens; with removal on that would take a patch out of
-        # the next file: show what this file has (no patches at all: every box unticked, so saving adds nothing)
+        # the app keeps the ignition cut / rev-match boxes across opens, so a save would put them into the next file, or
+        # with removal on take them out of it: show what this file has
         try:
             if app.rom and app.A:
                 st = core.state(bytearray(app.rom), app.A)
-                if not any(st.values()):
-                    app.ig_on.set(False)
-                    if str(app.rv_chk.cget('state')) != 'disabled': app.rv_on.set(False)
-                    if hasattr(app, 'heg_on'): app.heg_on.set(False)
-                elif app.rm_untick.get() and any(st.get(k) for k in ('igncut', 'revmatch', 'overrun', 'tc', 'rotidle', 'obdpid')):
-                    app.ig_on.set(bool(st.get('igncut')))
-                    if str(app.rv_chk.cget('state')) != 'disabled': app.rv_on.set(bool(st.get('revmatch')))
+                app.ig_on.set(bool(st.get('igncut')))
+                if str(app.rv_chk.cget('state')) != 'disabled': app.rv_on.set(bool(st.get('revmatch')))
         except Exception:
             pass
-        loading[0] = False; apply(); return r
+        loading[0] = False; apply()
+        if app.rom and app.A: app.form_filled()
+        return r
     app.load_rom = load_rom
     try:
-        app.drop1.on_file = load_rom                         # the drop zone / browse button
+        app.drop1.on_file = app.open_ecu_file                # the drop zone / browse button
     except Exception:
         pass
     app.deps_apply = apply

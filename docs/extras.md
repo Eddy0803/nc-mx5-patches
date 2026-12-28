@@ -1,9 +1,6 @@
 # Extra features
 
-These build on the main patches. Tick them in tab 2, inside the patch they belong to. NC Patcher only shows the ones your calibration can take, and [calibrations.md](calibrations.md#manual-calibrations) shows which it gets:
-- **44 calibrations (LFJ1EE and 43 others):** per-firing dwell cut, shift controller, drive control, launch pops, brap and smart flat shift, heat guard, exhaust flames, live switches, 95 / 99 octane maps, ghost cam.
-- **76 calibrations (those and 32 others):** engine care, radiator fan override, temperature gauge scale, live tuning.
-- **LFJ1EE only:** the ones marked so below.
+These build on the main patches. Tick them in tab 2, inside the patch they belong to. They go into the 76 calibrations there is a stock ROM of, from the first NC to the last; [calibrations.md](calibrations.md#manual-calibrations) lists them. NC Patcher only shows what your calibration can take.
 
 > Every file is run through emulator tests before NC Patcher saves it, but that isn't the same as driving. Test one feature at a time, somewhere safe, with a datalog running.
 
@@ -18,19 +15,19 @@ These build on the main patches. Tick them in tab 2, inside the patch they belon
 | [Heat guard](#heat-guard) | rev-match |
 | [95 / 99 octane maps](#95--99-octane-maps) | live switches |
 | [Exhaust flames](#exhaust-flames) | a car with **no catalytic converter**; rev-match and the shift controller for standing flames; per-firing dwell cut for long orange; OBD live data for the Live card |
-| [Torque reserve and fast spark](#torque-reserve-and-fast-spark) | the ignition cut and the shift controller (LFJ1EE only) |
+| [Torque reserve and fast spark](#torque-reserve-and-fast-spark) | the ignition cut and the shift controller |
 | [Engine care](#engine-care) | nothing (OBD live data for its log values) |
-| [Fuel cutoff switch](#fuel-cutoff-switch) | OBD live data; per-firing dwell cut to cut the spark too (LFJ1EE only) |
+| [Fuel cutoff switch](#fuel-cutoff-switch) | OBD live data; per-firing dwell cut to cut the spark too |
 | [Ghost cam](#ghost-cam) | OBD live data |
 | [Radiator fan override](#radiator-fan-override) | OBD live data |
 | [Temperature gauge scale](#temperature-gauge-scale) | nothing |
 | [Live tuning](#live-tuning) | a tuning file on its own, with no other patch (Windows program) |
-| [Injector learning](#injector-learning) | OBD live data (LFJ1EE only) |
-| [ECU torque in the datalog](#ecu-torque-in-the-datalog) | OBD live data (LFJ1EE only) |
-| [TC launch profile](#tc-launch-profile) | traction control (LFJ1EE only) |
-| [Torque-demand pedal](#torque-demand-pedal) | LFJ1EE only. A prototype, off by default |
+| [Injector learning](#injector-learning) | OBD live data |
+| [ECU torque in the datalog](#ecu-torque-in-the-datalog) | OBD live data |
+| [TC launch profile](#tc-launch-profile) | traction control |
+| [Torque-demand pedal](#torque-demand-pedal) | nothing. A prototype, off by default |
 
-**romdrop files:** most of these go in. The 95 / 99 octane maps, ghost cam, the temperature gauge scale and live tuning don't: see [romdrop.md](romdrop.md). If something you ticked can't go into your file, NC Patcher says so.
+**romdrop files:** most of these go in. The 95 / 99 octane maps, ghost cam, the temperature gauge scale and live tuning don't, and on some of the newest calibrations romdrop takes the place of more of them: see [romdrop.md](romdrop.md). If something you ticked can't go into your file, NC Patcher says so.
 
 ## Per-firing dwell cut
 Choose **Per-firing dwell** under **Cut method** in the ignition cut's section. The plain *Dwell* method shortens the coil charge time for all cylinders together. This one decides again for every firing, so single sparks can be dropped. Brap and launch pops need it.
@@ -38,7 +35,7 @@ Choose **Per-firing dwell** under **Cut method** in the ignition cut's section. 
 ## Live switches
 Adds a **Live switches** tab. The tab shows only what the file in the car has. With the car connected and the engine running you can:
 - switch autoblip, smart flat shift and launch control on and off;
-- set the launch RPM;
+- set the launch RPM (2000 rpm or more);
 - set how hard you must be braking for a downshift blip: 0-15 km/h/s, 0 = every braked downshift. It changes at once. Lower it if a blip is missing, raise it if it blips in gentle traffic braking.
 
 The ECU remembers the choice when you switch the ignition off. A battery disconnect or a flash goes back to the settings in the file. Amber means the change waits until that feature is idle; autoblip changes when the clutch is up.
@@ -54,7 +51,7 @@ One engine speed controller, after Ford's, for the upshift hold, the downshift b
 - **Flat-foot upshift (off by default):** foot flat as you press the clutch, brake off, at least 20 km/h: the throttle shuts so the revs fall to the next gear about 2-3 times faster than with the spark cut alone, and opens again just before they get there. Once per clutch press, at most 1 second. A blip after the clutch is in, or the brake on (heel and toe), never shuts it. The flat-shift ignition cut keeps working. The ECU's throttle cross-check is relaxed while it is shut, as for a blip. Try it somewhere safe first.
 
 ## Drive control
-Goes in with the shift controller. Four things taken from a Ford Fiesta ST's ECU, with Ford's own numbers where it has them. Each can be switched off.
+Goes in with the shift controller. Three things from a Ford Fiesta ST's ECU and one from Mazda's own later software, with their own numbers. Each can be switched off.
 - **Burble:** a fast lift off the accelerator keeps the fuel on for a moment, with very late spark, so it burns into the exhaust. Then the factory fuel cut takes over. At most 0.5 s (0.25 s at 6000 rpm), at lambda 0.92 up to 3500 rpm and 1.0 from 4000. It needs a warm engine (70 °C).
 
   | Mode | It arms above |
@@ -64,15 +61,15 @@ Goes in with the shift controller. Four things taken from a Ford Fiesta ST's ECU
   | Sport (to start with) | 2000 rpm and 30 % pedal |
   | Track | 3000 rpm and 30 % pedal |
 
-- **Anti-jerk:** after a fast pedal move the driveline winds up and bounces. This feels the bounce in the engine speed and holds back a little spark (8° at most) each time the revs swing up.
+- **Pedal smoothing:** Mazda's own from the last NCs (2010 on), with Mazda's numbers for your gearbox. When you press the accelerator the throttle first opens only as far as it takes to close the slack in the gearbox, shafts and diff, then the torque rises to what the pedal asks for. So the driveline doesn't clunk and shake. The full power arrives a little later (most in the low gears); the pedal never gives more than you ask for, and lifting off works at once. Clutch down or in neutral it does nothing, so blips go straight through. *Strength* sets how much: 1 = as Mazda's, lower = quicker. It takes the place of the anti-jerk of version 2.3 and older. Calibrations whose factory software already smooths the pedal don't get it.
 - **Smooth fuel-cut return:** when the fuel comes back after coasting, the spark starts 10° late and comes back over 0.3 s, so the torque arrives as a ramp and not a step. Less in the higher gears.
 - **Flat shift and launch spark targets:** while the ignition cut holds a flat shift, the spark goes to 25° after top dead centre. In a launch it slides there over the last 1000 rpm below the launch RPM.
 
-The factory never lets the spark go below −13.5°. Drive control lowers that limit to −20°, as Ford's, for the **whole engine**, and puts Mazda's back when you take it out.
+The factory never lets the spark go below −13.5°. Drive control lowers that limit for the **whole engine**: to −20°, as Ford's, or to −25° while its flat shift or launch target is on (both are to start with). Taking it out puts Mazda's back. Standing still, the factory has another limit of −10°. That one stays, so a launch gets there and no later.
 
 Late spark makes the exhaust hotter. The [heat guard](#heat-guard) counts the burble and stops it when the allowance is used up. **Check your local laws:** some places treat a deliberate burble as an illegal modification.
 
-The mode, anti-jerk and fuel-cut return can also be changed on the Live switches tab. Log 61 (spark held back) and 62 (what is acting).
+The mode, pedal smoothing and fuel-cut return can also be changed on the Live switches tab. The ECU keeps your choice until a battery disconnect or a file with other drive control settings. Log 61 (spark held back) and 62 (what is acting).
 
 ## Launch pops
 Holds the launch RPM by firing some cylinders and skipping others, 8 to 25 times a second, with late sparks. The unburnt fuel goes off in the exhaust, like the launch control of a tuned VW or Audi. Low numbers sound like a machine gun, high ones like popcorn. It stops after 5 seconds (adjustable) until you release the clutch, and then the plain launch cut takes over.
@@ -131,14 +128,14 @@ Log the shift controller PIDs (71-75) with 78 (spark held back) and 79 (reserve 
 ## Engine care
 Three things a modern ECU does that this one doesn't. Each has its own tick box.
 - **Knock control at high revs:** the factory only pulls timing for knock up to 5250 rpm; above that the step is zero. This raises the limit (7000 rpm to start with) and limits the retard from 5500 rpm up to 5° (the factory table says 8°), because valve noise can pass for knock at high revs. The switch to the High Det maps and the fixed retard for a broken knock sensor stay as the factory has them. Log **Knock retard deg**: if it shows retard at the same revs on every pull with good fuel and safe timing, it is noise, so lower the rpm limit.
-- **Full-throttle fuel trim:** at full throttle the factory doesn't use the lambda sensor. This corrects the fuel to the ECU's own target (+10 % / -5 % at most) and remembers the trim at six engine speeds between 2000 and 7000 rpm. It learns after about a second at full throttle, and not with the clutch down, during a fuel cut, while sparks are being skipped, with a cold or faulty sensor, or when the target is richer than the sensor can read (11.4:1). Saving the patches after changing the injector, MAF or fuel tables starts the trims at zero again. On LFGKEC, LFGMEC, LFGNEC, LFLME0, LFLMEA, LFLMEC, LFLMED, LFLNEC, LFLPE0, LFLPEA, LFLPEB, LFLPEC, LFLPED and LFLREA the memory that survives key-off is full, so there it learns from zero at every start. A trim that sits at a limit means the MAF or injector data needs fixing.
+- **Full-throttle fuel trim:** at full throttle the factory doesn't use the lambda sensor. This corrects the fuel to the ECU's own target (+10 % / -5 % at most) and remembers the trim at six engine speeds between 2000 and 7000 rpm. It learns after about a second at full throttle, and not with the clutch down, during a fuel cut, while sparks are being skipped, with a cold or faulty sensor, or when the target is richer than the sensor can read (11.4:1). Changing the injector, MAF or fuel tables starts the trims at zero again. On LFGKEC, LFGMEC, LFGNEC, LFLME0, LFLMEA, LFLMEC, LFLMED, LFLNEC, LFLPE0, LFLPEA, LFLPEB, LFLPEC, LFLPED and LFLREA the memory that survives key-off is full, so there it learns from zero at every start. A trim that sits at a limit means the MAF or injector data needs fixing.
 - **Smart alternator:** above 70 % pedal the charging voltage is lowered by 1.5 V (never under 13 V) for 15 s at most, then it charges normally for 30 s.
 
 Log values: 63 (**Full-throttle fuel trim %**) and 64 (**ECU lambda aim**, the ECU's real target; the standard "Commanded lambda" stays at 1.00 at full throttle).
 
 ## Fuel cutoff switch
 A switch on the Live tab that lets the engine crank without starting: for oil priming after an oil change, a compression test or checking the starter. It cuts every injector the way the factory's own fuel cuts do. With the per-firing dwell cut in the file the spark is cut too. The fuel pump keeps running.
-- It only switches on with the engine stopped (under 400 rpm), and it is **off at every key-on**.
+- It only switches on with the engine stopped (under 400 rpm), and it **goes off with the ignition**. It stays on between cranks, so switch it off (or the ignition) when you are done.
 - On needs two PIDs in one request, so a scan tool reading PIDs can't switch it on by accident.
 
 ## Ghost cam
@@ -163,14 +160,14 @@ The factory needle hardly moves between about 69 and 110 °C. With this it moves
 Change three tables while the engine runs: **VCT Target**, **Spark Target (High Fuel Demand, Low Det)** and the **full-throttle Fuel Target (Low Det)**. It is a **tuning file of its own**: ticking it unticks every other patch. Use it to find your values, then put them in your normal file.
 1. Tick **Live tuning** in the patch tab, set the limits, save and flash the file.
 2. Connect in tab 1. In **3. Edit tables**, open a table under "Live tuning parameters" and tick **Live**. Every edit goes to the car, and the cell the ECU is using is outlined.
-3. **Save edited file** keeps your values. The car goes back to the flashed tables at every key-off.
+3. **Save edited file** keeps your values. The car goes back to the flashed tables at every key-off; NC Patcher notices it and offers to send your values again. Flash the saved file to keep them in the car.
 
 - The ECU checks every value against the limits you set and refuses the rest. **Inside those limits you can still damage an engine:** watch knock retard and lambda, and change a little at a time.
 - When it hears knock the ECU can switch to its High Det tables. Live changes to spark and fuel do nothing there.
 - Have a second person drive or use a dyno. Don't edit tables while driving.
 
 ## Injector learning
-For new injectors. While you drive in closed loop, the ECU learns how far the injector flow (IPW Base) and dead time (Injector Battery Offset) are off. It learns from how the fuel trims change with the pulse width. NC Patcher reads what it learned over OBD, with the engine running or not, and writes corrected values into your file. It learns only when warm (70 °C), between 800 and 5000 rpm, at 12-15.5 V: ten samples a second, and it needs a minute or so in a pressure band before it offers a change (an hour of mixed driving is better). The ECU never makes a pulse shorter than the file's minimum (IPW Min), so nothing is learned from pulses held there: with big injectors, lower IPW Min if idle stays rich. In files saved with 2.2.1 or older it never learned anything: save and flash the file again. A fuelling error that is the same at every pulse width (MAF scaling after an intake change, too) lands in IPW Base.
+For new injectors. While you drive in closed loop, the ECU learns how far the injector flow (IPW Base) and dead time (Injector Battery Offset) are off. It learns from how the fuel trims change with the pulse width. NC Patcher reads what it learned over OBD, with the engine running or not, and writes corrected values into your file. It learns only when warm (70 °C), between 800 and 5000 rpm, at 12-15.5 V: ten samples a second, and it needs 5 to 10 minutes of mixed driving before it offers a change. It is best read with the key on and the engine off. The ECU never makes a pulse shorter than the file's minimum (IPW Min), so nothing is learned from pulses held there: with big injectors, lower IPW Min if idle stays rich. In files saved with 2.2.1 or older it never learned anything, and 2.3 read injectors as smaller than they are (too much fuel): save and flash the file again before you use it. NC Patcher refuses what those versions learned. A fuelling error that is the same at every pulse width (MAF scaling after an intake change, too) lands in IPW Base.
 
 ## ECU torque in the datalog
 Three more OBD PIDs for the datalogger: E9 the engine torque the ECU calculates, EA the torque limit (DSC, traction control), EB the torque-demand pedal's target. It only adds answers. Tab 4 can put logged torque on an rpm × load map (**Torque map**), next to what the ECU calculates.
@@ -183,11 +180,11 @@ For the first seconds after a launch-control launch, the slip traction control a
 
 ## Also in NC Patcher
 - **Remove the patches I untick** (tab 2, next to Save): unticking a patch takes it out of the file. Switch the box off to leave unticked patches as they are. With **nothing ticked**, saving always takes every patch out (even with the box off): you get the factory code back, with romdrop and your table edits kept.
-- **Virtual dyno** (tab 4): works out torque and power from a full-throttle pull in one gear. The shape is good. The level depends on the weight, drag and losses you type in.
+- **Virtual dyno** (tab 4): works out torque and power from a full-throttle pull in one gear. The shape is good. The level depends on the weight, drag and losses you type in. The gearing comes from the file open in tab 2. Without the pedal in the log it takes 85 % throttle as wide open.
 - **More adapters:** OBDX Pro over WiFi or Bluetooth, and ELM327-compatible adapters over USB or Bluetooth. They read, flash and log too, but more slowly.
 
 ## Addresses
-These are LFJ1EE's. The other calibrations use the same places, except where their factory software is in the way: `patches/<cal>/addresses.json` has those (`extras`).
+These are LFJ1EE's. The other calibrations use the same places, except where their factory software is in the way: `patches/<cal>/addresses.json` has those (`extras`). `moved` there lists blocks as [usual address, real address, length]: 28 newer calibrations have most of `E3800`–`E7FFF` and RAM `FFFF3C00`–`3E9F` somewhere else ([placing.py](../scripts/placing.py)).
 
 | Feature | Flash | RAM | OBD PIDs (mode $01) |
 |---|---|---|---|
@@ -197,6 +194,7 @@ These are LFJ1EE's. The other calibrations use the same places, except where the
 | Launch pops | `E7800`–`E7FFF` | `FFFF3C50`–`3C6F` | `9C`–`9F` `B6` `BF` `EE`–`F0` |
 | Shift controller | `E6A00`–`E77FF`, `E3800`–`E3BFF` (flat-foot upshift), `E3C80`–`E3FFF` (idle creep) | `FFFF3C70`–`3CCF`, `FFFF3DF8`–`3DFF` | `71`–`75` |
 | Drive control | `E4000`–`E4FFF` | `FFFF3D40`–`3D9F` | `61`–`6E` (`63` `64` are engine care's) |
+| Pedal smoothing (drive control) | `EC000`–`ED1FF` | `FFFF3EA0`–`3EDF` | |
 | Heat guard | `E6600`–`E69FF` | `FFFF3CD0`–`3CDF` | `76` `77` |
 | Brap, smart flat shift | `FD400`–`FD7FF` | `FFFFAC90`–`AC99` | |
 | Exhaust flames | `E5000`–`E5BFF` | `FFFF3D00`–`3D3F` | `7A`–`7D` |
@@ -207,9 +205,9 @@ These are LFJ1EE's. The other calibrations use the same places, except where the
 | Radiator fan override | `E2800`–`E2BFF` | `FFFF3DE8`–`3DF7` | `7F` |
 | Temperature gauge scale | `E1000`–`E13FF`, or `F1000`–`F13FF` where the factory uses that | | |
 | Live tuning (its own file) | `FB400`–`FBFFF` | `FFFF1800`–`1FF3`, `FFFFAC40`–`AC6F` | `B7`–`BE` `CE` `D0`–`D7` `DA`–`DD` `DF` |
-| Injector learning | `FB000`–`FB3FF` | `FFFFAC9F`, `FFFF3E40`–`3E97` | `EC` `ED` |
+| Injector learning | `FB000`–`FB3FF` | `FFFFAC9F`, `FFFF3E40`–`3E9B` | `EC` `ED` |
 | ECU torque in the datalog | `FD020`–`FD0EF` | | `E9`–`EB` |
 | TC launch profile | `FCC00`–`FCFFF` | `FFFFAC9A`–`AC9D`, `ACF4`–`ACFF` | |
 | Torque-demand pedal | `FCB00`–`FCBFF`, `FDE00`–`FDFFF` | `FFFFAC9E`, `ACE4`–`ACE7` | |
 
-The code and its self-tests are in `app/` (`cutchain.py`, `livesw.py`, `multimap.py`, `lcpop.py`, `shiftctl.py`, `drivectl.py`, `heatguard.py`, `fsplus.py`, `flames.py`, `sparkres.py`, `enginecare.py`, `tempgauge.py`, `ghostcam.py`, `fanctl.py`, `livetune.py`, `crankcut.py`, `injlearn.py`, `tqlog.py`, `tqmap.py`, `tcprof.py`, `tqdemand.py`). `python tests/addons.py stock.bin` builds every combination and tests it; `python tests/addons_extra.py stock.bin` does the same for the extras after them.
+The code and its self-tests are in `app/` (`cutchain.py`, `livesw.py`, `multimap.py`, `lcpop.py`, `shiftctl.py`, `drivectl.py`, `pedalsm.py`, `heatguard.py`, `fsplus.py`, `flames.py`, `sparkres.py`, `enginecare.py`, `tempgauge.py`, `ghostcam.py`, `fanctl.py`, `livetune.py`, `crankcut.py`, `injlearn.py`, `tqlog.py`, `tqmap.py`, `tcprof.py`, `tqdemand.py`). `python tests/addons.py stock.bin` builds every combination and tests it; `python tests/addons_extra.py stock.bin` does the same for the extras after them.

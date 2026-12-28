@@ -76,8 +76,12 @@ def compile_math(expr):
             raise ValueError('only abs, min, max, round, sqrt, log and exp can be called')
         if isinstance(node, ast.Constant) and (isinstance(node.value, bool) or not isinstance(node.value, (int, float))):
             raise ValueError('only numbers are allowed as constants')
+    digits = set()                                     # the 1 in round(x, 1) stays a whole number
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and n.func.id == 'round' and len(n.args) == 2:
+            d = n.args[1]; digits.add(d.operand if isinstance(d, ast.UnaryOp) else d)
     for node in ast.walk(tree):                        # all-float maths: a huge power overflows instead of hanging
-        if isinstance(node, ast.Constant): node.value = float(node.value)
+        if isinstance(node, ast.Constant) and node not in digits: node.value = float(node.value)
     code = compile(tree, '<formula>', 'eval')
 
     def fn(row):
@@ -255,7 +259,8 @@ class Dashboard:
         return unit_label(n, k[0], k[1]) if k else n
 
     def drng(self, n, data=None):
-        """the display range in the shown unit; a converted default range is widened to round numbers"""
+        """the display range in the shown unit; a converted default range is widened to round numbers. data: gives the logged
+        values, asked only for a channel without a range of its own"""
         lo, hi = self.rng(n, data); k = self.conv(n)
         if not k or (k[2] == 1 and k[3] == 0): return lo, hi
         lo, hi = lo * k[2] + k[3], hi * k[2] + k[3]
@@ -291,7 +296,7 @@ class Dashboard:
         if r: return r
         if name in RANGES: return RANGES[name]
         if name in LG.FLAGS: return FLAG_RANGE
-        vals = [v for v in (data or []) if isinstance(v, (int, float))]
+        vals = [v for v in (data() if data else []) if isinstance(v, (int, float))]
         if vals:
             lo, hi = min(vals), max(vals)
             if hi - lo < 1e-9: lo, hi = lo - 1, hi + 1
@@ -415,7 +420,7 @@ class Dashboard:
         m.tk_popup(e.x_root, e.y_root)
 
     def set_range(self, n):
-        lo, hi = self.drng(n, self.column(n))
+        lo, hi = self.drng(n, lambda: self.column(n))
         s = ask_text(self.app, f'Range for {self.label(n)}', 'Lowest and highest value (e.g. 0, 8000). Empty = automatic.', f'{lo:g}, {hi:g}')
         if s is None: return
         if not s.strip(): self.cfg['ranges'].pop(n, None)
@@ -468,6 +473,7 @@ class Dashboard:
         app = self.app
         if not app.pt:
             messagebox.showinfo('NC Patcher', 'Connect to the car in tab 1 first (a J2534 interface, an OBDX or an ELM327 adapter).'); return
+        if app.running(): messagebox.showinfo('NC Patcher', f'Not now, {app.running()} is running on the ECU. Start the log when it is done.'); return
         import ecu as ECU
         try:
             with app.lock:
@@ -512,7 +518,9 @@ class Dashboard:
             p = filedialog.asksaveasfilename(title='Save datalog as', defaultextension='.csv', filetypes=[('CSV', '*.csv')],
                                              initialfile=time.strftime(f'{app.ecu_cal or "NC"} log %Y-%m-%d %H%M%S.csv'))
             if not p: return
-            self.path = p; self.f = open(p, 'w', newline='', encoding='utf-8'); self.w = csv.writer(self.f)
+            try: self.f = open(p, 'w', newline='', encoding='utf-8')
+            except OSError as e: messagebox.showerror('NC Patcher', f'Can\'t write {os.path.basename(p)} (is it open in another program?):\n\n{e}'); return
+            self.path = p; self.w = csv.writer(self.f)
             self.w.writerow(['time_s'] + logged)
         self.rows, self.ts = [], []; self.reset_hist(quiet=True)
         self.mode, self.cursor, self.n, self.err = 'live', None, 0, None
@@ -535,6 +543,7 @@ class Dashboard:
             if self.m6 and time.monotonic() - self.m6t >= MODE06_EVERY:   # slow-changing: once a second, then held
                 self.m6row = LG.mode06_row(LG.read_mode06(pt, self.m6), self.m6n); self.m6t = time.monotonic()
             return row
+        core.keep_awake()
         try:
             while alive():
                 row = LG.steady(read, lambda: self.app.pt, alive, self.app.lock, self.say)
@@ -550,9 +559,13 @@ class Dashboard:
                 self.rows.append((t, row)); self.ts.append(t)
         except Exception as e:
             self.err = e
+        f, self.f, self.w = self.f, None, None
+        try:
+            if f: f.close()
+        except OSError as e:                                   # a full disk: the last lines did not fit
+            self.err = self.err or e
         self.why = 'Stop was pressed' if not self.running and not self.err else 'disconnected' if not self.err else f'error: {self.err!r}'
         self.running = False
-        if self.f: self.f.close(); self.f = self.w = None
         self.app.ui(self.stopped)
 
     def say(self, state, line):
@@ -653,7 +666,7 @@ class Dashboard:
         c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=FACE, outline=RIM, width=max(2, r * 0.05))
         if not name:
             c.create_text(cx, cy, text='click to\nchoose', fill='#5C6E8F', font=('Segoe UI', max(7, int(r * 0.12))), justify='center'); return
-        lo, hi = self.drng(name, self.column(name))
+        lo, hi = self.drng(name, lambda: self.column(name))
         a0, sweep = 225.0, 270.0
         for k in range(11):
             a = math.radians(a0 - sweep * k / 10)
@@ -683,7 +696,7 @@ class Dashboard:
         c.create_rectangle(x0, y0 + 14, x1, y1, fill=FACE, outline=RIM)
         if not name:
             c.create_text((x0 + x1) / 2, (y0 + y1) / 2, text='+', fill='#5C6E8F', font=('Segoe UI', 12)); return
-        lo, hi = self.drng(name, self.column(name)); lb = self.label(name)
+        lo, hi = self.drng(name, lambda: self.column(name)); lb = self.label(name)
         room = max(3, int((x1 - x0) * 2.2 / 6))                         # the label may use the bar's slot, not its neighbours'
         c.create_text((x0 + x1) / 2, y0 + 5, text=lb if len(lb) <= room else lb[:room - 1] + '.', fill=TICK, font=('Segoe UI', 7))
         v = self.dv(name, row.get(name, ''))
@@ -761,7 +774,7 @@ class Dashboard:
                 c.create_text(LW + 10, (y0 + y1) / 2, anchor='w', fill='#5C6E8F', text='Right-click to add channels to this pane')
             for k, n in enumerate(names):
                 col = PALETTE[k % len(PALETTE)]
-                lo, hi = self.drng(n, [r.get(n, '') for _, r in rows]); lb = self.label(n)
+                lo, hi = self.drng(n, lambda: [r.get(n, '') for _, r in rows]); lb = self.label(n)
                 ly = y0 + 8 + k * 16
                 if ly < y1 - 8:
                     c.create_text(6, ly, anchor='w', fill=col, text=lb if len(lb) <= 17 else lb[:16] + '.', font=('Segoe UI', 9))
@@ -842,13 +855,15 @@ class Dashboard:
         self.cfg['hists'].pop(i); self.save_cfg(); self.fill_hlist()
 
     def reset_hist(self, quiet=False):
-        self.hacc = [{} for _ in self.cfg['hists']]; self.hdone = 0
+        self.hacc = [{} for _ in self.cfg['hists']]
+        self.hdone = 0 if quiet or self.mode == 'log' else len(self.rows)       # Reset while logging: from now on
         if not quiet: self.draw_hist()
 
     def accumulate(self):
         if self.hdone > len(self.rows): self.hdone = 0
-        rows = self.rows[self.hdone:]; self.hdone = len(self.rows)
-        if len(self.hacc) != len(self.cfg['hists']): self.hacc = [{} for _ in self.cfg['hists']]; rows = self.rows
+        n = len(self.rows)                                     # the logging thread adds rows meanwhile
+        if len(self.hacc) != len(self.cfg['hists']): self.hacc = [{} for _ in self.cfg['hists']]; self.hdone = 0
+        rows = self.rows[self.hdone:n]; self.hdone = n
         for h, acc in zip(self.cfg['hists'], self.hacc):
             for _, r in rows:
                 x, y, v = r.get(h['x'], ''), r.get(h['y'], ''), r.get(h['v'], '')
@@ -959,13 +974,15 @@ def map_aliases(names):
 def read_csv_log(path):
     """a CSV log (NC Patcher's, or another program's with a header row and the time in the first column; comma,
     semicolon or tab separated; decimal commas; time in s or ms) -> ([(t, row)], channel names, {NC name: source column})"""
-    with open(path, newline='', encoding='utf-8-sig', errors='replace') as f:
-        text = f.read()
+    with open(path, 'rb') as f: raw = f.read()
+    try: text = raw.decode('utf-8-sig')
+    except UnicodeDecodeError: text = raw.decode('cp1252', errors='replace')       # Windows' own code page: ° stays °
+    if not text.strip(): raise ValueError('it is empty')
     first = text.split('\n', 1)[0]
     delim = max((',', ';', '\t'), key=first.count)
     rd = csv.reader(text.splitlines(), delimiter=delim); head = next(rd)
     names = [h.strip() for h in head[1:]]
-    tscale = 0.001 if re.search(r'\(ms\)|\bms\b|millisec', head[0].lower()) else 1.0
+    tscale = 0.001 if re.search(r'\bms(ec)?\b|millisec', head[0].lower()) else 1.0
     num = (lambda s: float(s.replace(',', '.'))) if delim != ',' else float
     alias = map_aliases(names)
     rows, last = [], None
@@ -1020,7 +1037,7 @@ class MathDialog(tk.Toplevel):
         ttk.Label(f, style='Hint.TLabel', wraplength=520, justify='left',
                   text='Channels go in {braces}. Use + - * / ** ( ), comparisons, "a if condition else b", and abs, min, max, '
                        'round, sqrt, log, exp. Examples: {RPM} * {Load %} / 100   ·   {Rear left km/h} - {Front left km/h}   ·   '
-                       '1 if {Throttle %} > 90 else 0').grid(row=3, column=0, columnspan=2, sticky='w', pady=(6, 2))
+                       '1 if {Throttle %} > 85 else 0').grid(row=3, column=0, columnspan=2, sticky='w', pady=(6, 2))
         self.res = ttk.Label(f, text='', style='Hint.TLabel'); self.res.grid(row=4, column=0, columnspan=2, sticky='w')
         self.ev.trace_add('write', lambda *a: self.test())
         b = ttk.Frame(f); b.grid(row=5, column=0, columnspan=2, sticky='e', pady=(10, 0))
@@ -1056,6 +1073,10 @@ class MathDialog(tk.Toplevel):
                 ren = lambda x: name if x == self.old else x
                 d.cfg['checked'] = [ren(x) for x in d.cfg['checked']]; d.cfg['dials'] = [ren(x) for x in d.cfg['dials']]
                 d.cfg['bars'] = [ren(x) for x in d.cfg['bars']]; d.cfg['panes'] = [[ren(x) for x in p] for p in d.cfg['panes']]
+                d.cfg['hists'] = [{k: ren(v) if k in 'vxy' else v for k, v in h.items()} for h in d.cfg['hists']]
+                for own in (d.cfg['ranges'], d.cfg['units']):
+                    if self.old in own: own[name] = own.pop(self.old)
+                for m in d.cfg['math']: m['expr'] = re.sub(r'\{\s*' + re.escape(self.old) + r'\s*\}', lambda _: '{' + name + '}', m['expr'])
         else:
             d.cfg['math'].append(entry); d.use(name)
         d.rebuild_catalog(keep_avail=True)

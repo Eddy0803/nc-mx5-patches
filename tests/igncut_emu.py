@@ -12,42 +12,7 @@ import sys, struct, os
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.normpath(os.path.join(here, '..'))
 sys.path.insert(0, here)
-from sh2emu import f2b, b2f, CPU, load
-
-
-class ICPU(CPU):
-    def step(self, pc, slot=False):
-        op = struct.unpack_from('>H', self.rom, pc)[0]; n = (op >> 8) & 15; m = (op >> 4) & 15
-        if op & 0xF0FF == 0x4022:                                     # sts.l pr,@-rn
-            self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', self.PR)); return pc + 2
-        if op & 0xF0FF == 0x4026:                                     # lds.l @rn+,pr
-            self.PR = struct.unpack('>I', self.mem(self.r[n], 4))[0]; self.setr(n, self.r[n] + 4); return pc + 2
-        if op >> 12 == 0xB:                                           # bsr
-            assert not slot; d = op & 0xFFF; d = d - 4096 if d & 0x800 else d
-            self.PR = pc + 4; self.step(pc + 2, True); return pc + 4 + d * 2
-        if op >> 8 == 0xC8: self.T = int((self.r[0] & (op & 0xFF)) == 0); return pc + 2   # tst #imm,r0
-        if op == 0x0018: self.T = 1; return pc + 2                     # sett
-        if op == 0x0008: self.T = 0; return pc + 2                     # clrt
-        if op & 0xF0FF == 0x400B:                                     # jsr @rn
-            assert not slot; t = self.r[n]; self.PR = pc + 4; self.step(pc + 2, True); return t
-        if op & 0xF00F == 0xF00B:                                     # fmov.s frm,@-rn
-            m = (op >> 4) & 15; self.setr(n, self.r[n] - 4); self.wmem(self.r[n], f2b(self.fr[m])); return pc + 2
-        if op & 0xF0FF == 0xF09D: self.setf(n, 1.0); return pc + 2     # fldi1
-        if op >> 8 == 0x81:
-            self.wmem(self.r[(op >> 4) & 15] + (op & 15) * 2, struct.pack('>H', self.r[0] & 0xFFFF)); return pc + 2
-        if op >> 8 == 0x85:
-            w = struct.unpack('>H', self.mem(self.r[(op >> 4) & 15] + (op & 15) * 2, 2))[0]
-            self.setr(0, w - 65536 if w & 0x8000 else w); return pc + 2
-        if op & 0xF00F == 0x2006:                                     # mov.l rm,@-rn
-            self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', self.r[m])); return pc + 2
-        if op & 0xF00F == 0x6006:                                     # mov.l @rm+,rn
-            self.setr(n, struct.unpack('>I', self.mem(self.r[m], 4))[0]); self.setr(m, self.r[m] + 4); return pc + 2
-        if op & 0xF00F == 0x2009: self.setr(n, self.r[n] & self.r[m]); return pc + 2
-        if op & 0xF00F == 0x600C: self.setr(n, self.r[m] & 0xFF); return pc + 2
-        if op & 0xF0FF == 0x0029: self.setr(n, self.T); return pc + 2
-        return super().step(pc, slot)
-
-
+from sh2emu import f2b, b2f, CPU, Rom, load
 
 
 AD, IG, RI = (load(n) for n in ('addrs', 'build_igncut', 'build_rotidle'))
@@ -57,7 +22,7 @@ LATCH = IG.RAM_LATCH
 
 def make_synthetic():
     A = dict(AD.LFJ1EE)
-    rom = bytearray(b'\xFF' * 0x100000)
+    rom = Rom(b'\xFF' * 0x100000)
     rom[A['id_offset']:A['id_offset'] + 6] = b'LFJ1EE'
     rom[0xB8000:0xB8006] = b'LFJ1EE'
     rom[A['dwell_site']:A['dwell_site'] + 26] = bytes.fromhex(A['dwell_orig'])
@@ -75,7 +40,7 @@ def make_synthetic():
 
 
 if len(sys.argv) >= 2 and not sys.argv[1].startswith('-'):
-    rom = bytearray(open(sys.argv[1], 'rb').read())
+    with open(sys.argv[1], 'rb') as f: rom = Rom(f.read())
     if len(sys.argv) >= 3:
         A = AD.from_json(open(sys.argv[2], encoding='utf-8').read())
     else:
@@ -115,21 +80,18 @@ def run(entry, rpm, vss=0.0, clutch=0, pedal=0.0, flag=0, term=0.0, tcflag=0, ec
     if latch is not None: S(LATCH, bytes([latch]))
     if A.get('ect'): S(A['ect'], f2b(ect))
     S(A['rpm'], f2b(rpm)); S(A['speed'], f2b(vss)); S(A.get('igncut_pedal') or A['pedal_in'], f2b(pedal)); S(A['clutch'], bytes([clutch]))
-    S(A['dwell_flag'], bytes([flag])); S(A['spark_term'], f2b(term)); S(0xFFFFAC4B, bytes([tcflag]))
-    c = ICPU(rom, ram); c.r[15] = 0xFFFFE000
+    S(A['dwell_flag'], bytes([flag])); S(A['spark_term'], f2b(term)); S(IG.LY.TC_PEND, bytes([128 * tcflag, 128]))
+    c = CPU(rom, ram); c.r[15] = 0xFFFFE000
     for k in (2, 4, 13, 14): c.fr[k] = 111.0 + k
-    c.r[4] = 0x1234; c.call(entry)
+    c.r[4], c.r[2] = 0x1234, 0x2222; c.call(entry)
     assert c.r[15] == 0xFFFFE000, 'stack not balanced'
-    assert c.tr <= {0, 1, 15} and c.tf <= {0, 1, 2, 3, 5}, (c.tr, c.tf)
+    assert c.r[2] == 0x2222 and c.tr <= {0, 1, 2, 15} and c.tf <= {0, 1, 2, 3, 5}, (c.tr, c.tf)
     return c
 
 
 def fire(cyl=0):
-    c = ICPU(rom, ram); c.r[15] = 0xFFFFE000; c.r[4] = cyl; c.PR = 0xDEAD0
-    pc = RI.COIL; k = 0
-    while pc not in (0xDEAD0, FACT) and k < 400:
-        pc = c.step(pc); k += 1
-    return pc == 0xDEAD0, c  # True = skipped (hard cut)
+    c = CPU(rom, ram); c.r[15] = 0xFFFFE000; c.r[4] = cyl; c.PR = 0xDEAD0
+    return c.run(RI.COIL, (0xDEAD0, FACT)) == 0xDEAD0, c  # True = skipped (hard cut)
 
 
 ok = True
@@ -169,14 +131,15 @@ c = run(D, 5400, vss=60.0, clutch=0, pedal=100.0, fs=5300); check('clutch up at 
 c = run(D, 5400, vss=60.0, clutch=1, pedal=100.0, fs=0.0); check('flat shift off (0) -> no cut', RB(LATCH, 1)[0] == 0)
 c = run(D, 4600, vss=60.0, clutch=1, pedal=100.0, launch=4500, fs=0.0); check('launch RPM not used when moving', RB(LATCH, 1)[0] == 0)
 c = run(D, 5400, vss=5.0, clutch=1, pedal=100.0, fs=5300); check('flat shift RPM not used when stationary', RB(LATCH, 1)[0] == 0)
-# TC spark drops: with COP they are coil skips (pending AC4E), so AC4B doesn't cut here; without coil addresses
-# AC4B cuts through shared dwell
-c = run(D, 2500, tcflag=1, tc=None); check('TC flag ignored when TC tables erased', c.T == 0)
-c = run(D, 2500, tcflag=0, tc=1.0); check('TC Enable on, flag clear: no cut', c.T == 0)
+# TC spark drops (its share of the sparks, AC4E, half added up in AC4F: this is the spark to drop): coil skips with COP,
+# the shared dwell without coil addresses
+c = run(D, 2500, tcflag=1, tc=None); check('TC share ignored when TC tables erased', c.T == 0)
+c = run(D, 2500, tcflag=0, tc=1.0); check('TC Enable on, share 0: no cut', c.T == 0)
 if IG.coil_available(A):
-    c = run(D, 2500, tcflag=1, tc=1.0); check('COP: TC AC4B does not shorten dwell (the coil hook cuts instead)', c.T == 0)
+    c = run(D, 2500, tcflag=1, tc=1.0); check('COP: TC does not shorten dwell (the coil hook cuts instead)', c.T == 0)
 else:
-    c = run(D, 2500, tcflag=1, tc=1.0); check('no coil addresses: TC AC4B cuts (shared dwell, as up to 0.9.65)', c.T == 1)
+    c = run(D, 2500, tcflag=1, tc=1.0); check('no coil addresses: TC drops this spark (shared dwell)', c.T == 1)
+    c = run(R, 2500, tc=1.0, latch=None, keep=True, term=0.0, ret=5.0); check('  and the timing sum of the same spark does not count it again', RB(IG.LY.TC_PEND + 1, 1)[0] == 128)
 # retard (unchanged path)
 c = run(R, 1000, term=2.5); check('retard: not cutting -> term unchanged', abs(c.fr[1] - 2.5) < 1e-6, f'fr1={c.fr[1]}')
 c = run(R, 6750, term=0.0, ret=5.0); check('retard: cutting -> +5 (the term is a retard)', abs(c.fr[1] - 5.0) < 1e-6, f'fr1={c.fr[1]}')

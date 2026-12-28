@@ -119,14 +119,14 @@ GROUPS = {'igncut': ('Engine Limiter - RPM Ignition Cut', 'Engine Limiter - Over
           'tc': ('Traction Control - Spark Cut',)}
 
 
-def for_calibration(cal, rev=True, ov=True, tc=True, source=SOURCE):
+def for_calibration(cal, rev=True, ov=True, tc=True, source=SOURCE, tq=False):
     """the patch table definitions for another calibration: the LFJ1EE ones (the patch areas are at the same addresses on
     every calibration), without the tables of patches that calibration can't have. Built from the current file every
     time, so a ported calibration gets every table the LFJ1EE one has."""
     txt = open(source, encoding='utf-8-sig').read().replace('(NC Flash / EcuFlash metadata format, LFJ1EE)',
                                                              f'(NC Flash / EcuFlash metadata format, {cal})')
     drop = [k for k, on in (('DBW - ', rev), ('Overrun - ', ov), ('Traction Control - ', tc)) if not on]
-    if cal.upper() != 'LFJ1EE': drop += ['address="fd0f0"', 'name="tc_tqen"']   # the torque-limit prototype is LFJ1EE only
+    if not tq: drop += ['address="fd0f0"', 'name="tc_tqen"']                     # traction control's torque-limit prototype
     return '\n'.join(l for l in txt.splitlines() if not any(d in l for d in drop)) + '\n'
 
 

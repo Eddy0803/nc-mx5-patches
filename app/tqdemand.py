@@ -1,4 +1,4 @@
-"""Torque-demand pedal (prototype, LFJ1EE only). Off by default.
+"""Torque-demand pedal (prototype). Off by default. The addresses below are LFJ1EE's; where(A) has each calibration's.
 
 Stock LFJ1EE is pedal -> throttle angle: the routine at 0x4057A picks a per-gear "APP to TP Desired" map (pedal x rpm)
 and writes the desired throttle to FFFF7234; later code clamps it between the "APP to TP Desired - Max / Min" maps
@@ -30,6 +30,7 @@ tests/addons.py checks no other patch uses them, none are referenced by LFJ1EE f
 FFFF7024 is in the torque model's Nm: the factory compares it with the actual torque FFFF7018 as it is (0x3D2E4).
 """
 import os, struct
+from types import SimpleNamespace
 
 import core as _core
 
@@ -38,6 +39,7 @@ _load = _core._load          # scripts/, tools/ and tests/ modules by file: one 
 
 
 SA = _load('scripts/sh_asm.py', 'sh_asm')
+AD = _load('scripts/addrs.py', 'addrs')
 TC = _load('scripts/build_tc.py', 'build_tc')
 LY = _load('scripts/layout.py', 'layout')
 
@@ -49,10 +51,6 @@ TBL = {'EN': 0xFDE00, 'PACT': 0xFDE04, 'RPMMIN': 0xFDE08, 'VER': 0xFDE0C,
        'APP': 0xFDE24, 'RPM': 0xFDE24 + 4 * NA, 'DEM': 0xFDE24 + 4 * (NA + NR)}
 PREV = TBL['DEM'] + 4 * NA * NR           # 4 x u32: what the four literal slots held
 VERSION = 1
-SITES = {'I3D': 0x406BC, 'I2D': 0x406FC, 'RD1': 0x3CF38, 'RD2': 0x97370}
-STOCK = {'I3D': 0x20DC, 'I2D': 0x2068, 'RD1': 0x1B984, 'RD2': 0x1B984}
-TPMAX_DESC = 0x93920                      # "APP to TP Desired - Max" (2D, pedal)
-LIMIT, ACTUAL = 0xFFFF7024, 0xFFFF7018
 RAM_ACT, RAM_DEM = 0xFFFFAC9E, 0xFFFFACE4
 DEM_CAP = 400.0
 assert PREV + 16 <= TAREA_END
@@ -75,12 +73,22 @@ for r in (RAM_ACT, RAM_DEM):
 
 
 def supported(A):
-    return bool(A) and A.get('cal') == 'LFJ1EE'
+    return AD.extra(A, 'demand') is not None and AD.extra(A, 'torque') is not None
+
+
+def _where(A):
+    x, t = AD.extra(A, 'demand'), AD.extra(A, 'torque'); h = t['helper']
+    return SimpleNamespace(SITES={'I3D': x['lit3'], 'I2D': x['lit2'], 'RD1': t['sites'][0], 'RD2': t['sites'][1]},
+                           STOCK={'I3D': x['look3'], 'I2D': x['look2'], 'RD1': h, 'RD2': h}, LIMIT=t['limit'], ACTUAL=t['actual'],
+                           TPMAX_DESC=x['most'], FN=x['fn'], GEAR=x['gear'], TPD=x['out'])       # (most throttle for a pedal: a table over pedal)
+
+
+where = AD.by_extra('demand', _where)
 
 
 # ---------------------------------------------------------------- code
 def assemble(A):
-    a = SA.Asm(CODE); W = a.w
+    a = SA.Asm(CODE); W = a.w; N = where(A)
     # ===== CEIL: in place of the factory 3D lookup in the per-gear pedal map routine. r4 = descriptor, fr4 = pedal,
     # fr5 = rpm; returns fr0. Caller-saved registers (r0-r7, fr0-fr11) are free, as for the routine it replaces.
     a.L('CEIL')
@@ -122,24 +130,24 @@ def assemble(A):
     a.L('WP'); W(0xF1F9)                                                 # pop fr1
     a.L('WX'); W(0x60F6); W(0x8801); W(0x61F6); W(0x60F6); W(0x4F26); W(0x000B); W(0x0009)   # pop T, r1, r0, pr ; rts
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
-    a.pool([('P_I3D', P(STOCK['I3D'])), ('P_I2D', P(STOCK['I2D'])), ('P_ACT', P(RAM_ACT)), ('P_EN', P(TBL['EN'])),
+    a.pool([('P_I3D', P(N.STOCK['I3D'])), ('P_I2D', P(N.STOCK['I2D'])), ('P_ACT', P(RAM_ACT)), ('P_EN', P(TBL['EN'])),
             ('P_POUT', P(A['pedal_out'])), ('P_PACT', P(TBL['PACT'])), ('P_RPM', P(A['rpm'])), ('P_RMIN', P(TBL['RPMMIN'])),
-            ('P_DESC', P(TBL['DESC'])), ('C_CAP', F(DEM_CAP)), ('P_DEM', P(RAM_DEM)), ('P_TPMAX', P(TPMAX_DESC)),
-            ('P_PRD', P(PREV + 8)), ('P_LIM', P(LIMIT))])
+            ('P_DESC', P(TBL['DESC'])), ('C_CAP', F(DEM_CAP)), ('P_DEM', P(RAM_DEM)), ('P_TPMAX', P(N.TPMAX_DESC)),
+            ('P_PRD', P(PREV + 8)), ('P_LIM', P(N.LIMIT))])
     code = a.assemble()
     assert CODE + len(code) <= CODE_END, f'torque-demand code too long (ends 0x{CODE + len(code):05X})'
     return code, a.labels
 
 
 # ---------------------------------------------------------------- install / remove
-def _lits(rom):
-    return {k: struct.unpack_from('>I', rom, a)[0] for k, a in SITES.items()}
+def _lits(rom, A):
+    return {k: struct.unpack_from('>I', rom, a)[0] for k, a in where(A).SITES.items()}
 
 
 def installed(rom, A):
     if not supported(A): return False
     L = assemble(A)[1]
-    return _lits(rom)['I3D'] == L['CEIL']
+    return _lits(rom, A)['I3D'] == L['CEIL']
 
 
 def read_tables(rom):
@@ -171,8 +179,8 @@ def write_tables(rom, v):
 
 def remove(rom, A, keep_tables=True):
     if not installed(rom, A): return False
-    prev = struct.unpack_from('>4I', rom, PREV)
-    for k, p in zip(('I3D', 'I2D', 'RD1', 'RD2'), prev): rom[SITES[k]:SITES[k] + 4] = struct.pack('>I', p)
+    prev = struct.unpack_from('>4I', rom, PREV); S = where(A).SITES
+    for k, p in zip(('I3D', 'I2D', 'RD1', 'RD2'), prev): rom[S[k]:S[k] + 4] = struct.pack('>I', p)
     rom[CODE:CODE_END] = b'\xFF' * (CODE_END - CODE)
     rom[PREV:TAREA_END] = b'\xFF' * (TAREA_END - PREV)
     if not keep_tables: rom[TAREA:PREV] = b'\xFF' * (PREV - TAREA)
@@ -180,12 +188,12 @@ def remove(rom, A, keep_tables=True):
 
 
 def install(rom, A, vals=None):
-    assert supported(A), 'the torque-demand pedal needs LFJ1EE'
+    assert supported(A), 'torque-demand pedal: not ported to this calibration'
     remove(rom, A)
-    cur = _lits(rom)
-    assert cur['I3D'] == STOCK['I3D'] and cur['I2D'] == STOCK['I2D'], 'the pedal map routine is not stock - refusing'
+    cur = _lits(rom, A); N = where(A)
+    assert cur['I3D'] == N.STOCK['I3D'] and cur['I2D'] == N.STOCK['I2D'], 'the pedal map routine is not stock - refusing'
     for k in ('RD1', 'RD2'):
-        assert cur[k] in (STOCK[k], TC.TQ_CODE + TC.TQ_WRAP_OFS), f'0x{SITES[k]:05X} holds 0x{cur[k]:X}: unknown - refusing'
+        assert cur[k] in (N.STOCK[k], TC.TQ_CODE + TC.TQ_WRAP_OFS), f'0x{N.SITES[k]:05X} holds 0x{cur[k]:X}: unknown - refusing'
     assert cur['RD1'] == cur['RD2'], 'the two torque-limit read sites differ - refusing'
     assert all(b == 0xFF for b in rom[CODE:CODE_END]) and all(b == 0xFF for b in rom[PREV:TAREA_END]), \
         'torque-demand flash is not empty'
@@ -197,7 +205,7 @@ def install(rom, A, vals=None):
     rom[CODE:CODE + len(code)] = code
     rom[PREV:PREV + 16] = struct.pack('>4I', cur['I3D'], cur['I2D'], cur['RD1'], cur['RD2'])
     for k, lab in (('I3D', 'CEIL'), ('I2D', 'T2D'), ('RD1', 'DEMWRAP'), ('RD2', 'DEMWRAP')):
-        rom[SITES[k]:SITES[k] + 4] = struct.pack('>I', L[lab])
+        rom[N.SITES[k]:N.SITES[k] + 4] = struct.pack('>I', L[lab])
     return [f'torque-demand pedal (prototype): {"on" if v["EN"] > 0 else "off"}; active above '
             f'{v["PACT"]:g}% pedal and {v["RPMMIN"]:g} rpm']
 
@@ -206,29 +214,26 @@ def install(rom, A, vals=None):
 def selftest(rom, A):
     """-> (last line, [FAIL lines]). Runs the factory pedal map routine (0x4057A) and the factory torque-limit
     read (0x3CCF4) with the hooks in place."""
-    import multimap
-    E = _load('tests/sh2emu.py', 'sh2emu'); f2b, b2f = E.f2b, E.b2f
-    XCPU = multimap._cpu0()            # the emulator with what the factory 3D lookup (0x20DC) and our code use
-
-    rom = bytearray(rom); ram = bytearray(0x10000)
+    E = _load('tests/sh2emu.py', 'sh2emu'); f2b, b2f, XCPU = E.f2b, E.b2f, E.CPU
+    rom = E.Rom(rom); ram = bytearray(0x10000)
     S = lambda a, d: ram.__setitem__(slice(a - 0xFFFF0000, a - 0xFFFF0000 + len(d)), d)
     R = lambda a, k: bytes(ram[a - 0xFFFF0000:a - 0xFFFF0000 + k])
     fails = []
     def check(name, cond, info=''):
         if not cond: fails.append(f'FAIL  {name} {info}')
     code, L = assemble(A)
-    check('hooks in place', installed(rom, A) and _lits(rom)['RD1'] == L['DEMWRAP'] and _lits(rom)['RD2'] == L['DEMWRAP']
-          and _lits(rom)['I2D'] == L['T2D'])
+    check('hooks in place', installed(rom, A) and _lits(rom, A)['RD1'] == L['DEMWRAP'] and _lits(rom, A)['RD2'] == L['DEMWRAP']
+          and _lits(rom, A)['I2D'] == L['T2D'])
     if fails: return 'SOME FAILED', fails
     prev = struct.unpack_from('>4I', rom, PREV)
-    plain = bytearray(rom); remove(plain, A)
-    GEAR = 0xFFFF722C; TPD = 0xFFFF7234
+    plain = E.Rom(rom); remove(plain, A)
+    N = where(A); GEAR, TPD = N.GEAR, N.TPD
     def tset(en=1.0, pact=3.0, rmin=1200.0, dem=None):
         v = clean_vals({'EN': en, 'PACT': pact, 'RPMMIN': rmin, 'DEM': dem or DEFAULTS['DEM']})
         write_tables(rom, v); return v
     def tp_routine(img, gear, pedal, rpm):
         S(GEAR, f2b(gear)); S(A['pedal_out'], f2b(pedal)); S(A['rpm'], f2b(rpm)); S(TPD, f2b(-1.0))
-        c = XCPU(img, ram); c.r[15] = 0xFFFFE000; c.call(0x4057A); assert c.r[15] == 0xFFFFE000, 'stack'
+        c = XCPU(img, ram); c.r[15] = 0xFFFFE000; c.call(N.FN); assert c.r[15] == 0xFFFFE000, 'stack'
         return b2f(R(TPD, 4))
     act = lambda: R(RAM_ACT, 1)[0]; dem = lambda: b2f(R(RAM_DEM, 4))
     def interp(v, ped, rpm):
@@ -241,7 +246,7 @@ def selftest(rom, A):
         lo = g(ir, ia) + fa * (g(ir, ia + 1) - g(ir, ia)); hi = g(ir + 1, ia) + fa * (g(ir + 1, ia + 1) - g(ir + 1, ia))
         return lo + fr * (hi - lo)
     def tpmax(ped):
-        ax = struct.unpack_from('>18f', rom, 0xC7D34); dv = struct.unpack_from('>18f', rom, 0xC7D7C)
+        ax, dv = (struct.unpack_from('>18f', rom, u) for u in struct.unpack_from('>2I', rom, N.TPMAX_DESC + 4))
         if ped <= ax[0]: return dv[0]
         for i in range(17):
             if ax[i] <= ped <= ax[i + 1]: return dv[i] + (ped - ax[i]) / (ax[i + 1] - ax[i]) * (dv[i + 1] - dv[i])
@@ -282,30 +287,32 @@ def selftest(rom, A):
         c.r[4] = addr; c.T = 1; c.call(L['DEMWRAP']); ok = c.r[15] == 0xFFFFE000 and c.T == 1
         ok &= all(c.r[i] == (0x100 + i if i != 4 else addr) for i in range(1, 15)) and all(c.fr[i] == 1000.0 + i for i in range(1, 16))
         return c.fr[0], ok
-    tset(dem=dem_t); S(LIMIT, f2b(65537.0)); S(RAM_DEM, f2b(123.0)); S(RAM_ACT, b'\x01')
-    v0, ok = rd(LIMIT); check('limit read while active: min(factory 65537, demand 123)', abs(v0 - 123.0) < 1e-4 and ok, f'{v0} regs ok {ok}')
-    S(LIMIT, f2b(80.0)); v0, ok = rd(LIMIT); check('  a lower factory limit (DSC) wins', abs(v0 - 80.0) < 1e-4 and ok)
-    S(LIMIT, f2b(65537.0)); S(0xFFFF7018, f2b(55.5)); v0, ok = rd(0xFFFF7018)
+    tset(dem=dem_t); S(N.LIMIT, f2b(65537.0)); S(RAM_DEM, f2b(123.0)); S(RAM_ACT, b'\x01')
+    v0, ok = rd(N.LIMIT); check('limit read while active: min(factory 65537, demand 123)', abs(v0 - 123.0) < 1e-4 and ok, f'{v0} regs ok {ok}')
+    S(N.LIMIT, f2b(80.0)); v0, ok = rd(N.LIMIT); check('  a lower factory limit (DSC) wins', abs(v0 - 80.0) < 1e-4 and ok)
+    S(N.LIMIT, f2b(65537.0)); S(N.ACTUAL, f2b(55.5)); v0, ok = rd(N.ACTUAL)
     check('  other addresses pass through untouched', abs(v0 - 55.5) < 1e-4 and ok)
-    S(RAM_ACT, b'\x00'); v0, ok = rd(LIMIT); check('  not active: the factory limit', v0 == 65537.0 and ok)
-    S(RAM_DEM, f2b(float('nan'))); S(RAM_ACT, b'\x01'); v0, ok = rd(LIMIT); check('  NaN demand never lowers it', v0 == 65537.0 and ok)
+    S(RAM_ACT, b'\x00'); v0, ok = rd(N.LIMIT); check('  not active: the factory limit', v0 == 65537.0 and ok)
+    S(RAM_DEM, f2b(float('nan'))); S(RAM_ACT, b'\x01'); v0, ok = rd(N.LIMIT); check('  NaN demand never lowers it', v0 == 65537.0 and ok)
     # TC's torque-limit prototype chained underneath: both apply
     if prev[2] == TC.TQ_CODE + TC.TQ_WRAP_OFS:
         S(TC.RAM_TQARM, b'\x01'); S(TC.RAM_TQBASE, f2b(100.0)); S(TC.RAM_TQFAC, f2b(0.6)); S(RAM_DEM, f2b(123.0))
-        v0, ok = rd(LIMIT); check("TC's limit prototype underneath: the lower of the two (60)", abs(v0 - 60.0) < 1e-3 and ok, f'{v0}')
-        S(TC.RAM_TQFAC, f2b(1.5)); v0, ok = rd(LIMIT); check('  ... and the demand when it is lower (123)', abs(v0 - 123.0) < 1e-3 and ok, f'{v0}')
+        v0, ok = rd(N.LIMIT); check("TC's limit prototype underneath: the lower of the two (60)", abs(v0 - 60.0) < 1e-3 and ok, f'{v0}')
+        S(TC.RAM_TQFAC, f2b(1.5)); v0, ok = rd(N.LIMIT); check('  ... and the demand when it is lower (123)', abs(v0 - 123.0) < 1e-3 and ok, f'{v0}')
         S(TC.RAM_TQARM, b'\x00')
-    # factory torque code 0x3CCF4 reads the limit through site 0x3CF38: its result follows the demand
+    # the factory's torque code (LFJ1EE 0x3CCF4, the same instructions on every calibration) reads the limit through site RD1:
+    # its result follows the demand. What else it reads is in the constants after that site
     def tq_code(act_on):
-        S(RAM_ACT, bytes([act_on])); S(RAM_DEM, f2b(90.0)); S(LIMIT, f2b(150.0)); S(0xFFFF7020, f2b(10.0))
-        S(0xFFFF702C, f2b(1.0)); S(0xFFFF709C, f2b(0.0)); S(0xFFFF6B78, b'\x00'); S(0xFFFF7034, f2b(-1.0))
-        c = XCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(0x3CCF4); return b2f(R(0xFFFF7034, 4))
+        ratio, result, floor, mode, plus = (struct.unpack_from('>I', rom, N.SITES['RD1'] + o)[0] for o in (4, 0x10, 0x1C, 0x24, 0x2C))
+        S(RAM_ACT, bytes([act_on])); S(RAM_DEM, f2b(90.0)); S(N.LIMIT, f2b(150.0)); S(floor, f2b(10.0))
+        S(ratio, f2b(1.0)); S(plus, f2b(0.0)); S(mode, b'\x00'); S(result, f2b(-1.0))
+        c = XCPU(rom, ram); c.r[15] = 0xFFFFE000; c.call(N.SITES['RD1'] - 0x244); return b2f(R(result, 4))
     try:
         a0, a1 = tq_code(0), tq_code(1)
-        check('factory torque code (0x3CCF4) sees the demand: its output moves 150 -> 90', abs(a0 - 150.0) < 1e-3 and abs(a1 - 90.0) < 1e-3,
+        check('factory torque code sees the demand: its output moves 150 -> 90', abs(a0 - 150.0) < 1e-3 and abs(a1 - 90.0) < 1e-3,
               f'{a0:.2f} -> {a1:.2f}')
     except Exception as e:
-        check('factory torque code (0x3CCF4) runs in the emulator', False, f'{type(e).__name__}: {e}')
+        check('factory torque code runs in the emulator', False, f'{type(e).__name__}: {e}')
     # the NC Flash / editor definition shows each cell where the ECU reads it (rpm across, pedal down)
     try:
         import tempfile, defs as DF
@@ -324,7 +331,7 @@ def selftest(rom, A):
         check('table definition readable by the editor', False, f'{type(e).__name__}: {e}')
     # removal
     c = bytearray(rom); remove(c, A)
-    check('removal puts the four literals back', tuple(_lits(c)[k] for k in ('I3D', 'I2D', 'RD1', 'RD2')) == prev
+    check('removal puts the four literals back', tuple(_lits(c, A)[k] for k in ('I3D', 'I2D', 'RD1', 'RD2')) == prev
           and all(b == 0xFF for b in c[CODE:CODE_END]))
     return ('ALL PASS' if not fails else 'SOME FAILED'), fails
 
@@ -456,3 +463,6 @@ def attach(app):
 
 import descriptions as _descriptions                # what this patch does (patch tab, both apps)
 _descriptions.EXTRA['tqd'] = 'Prototype: the pedal asks the ECU for an amount of torque instead of a throttle opening. Off by default.'
+
+
+_core.PL.wrap(globals())

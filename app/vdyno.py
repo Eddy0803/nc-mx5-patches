@@ -11,15 +11,15 @@ rpm by rpm. A log with the ECU's own torque value ("ECU torque Nm") gets both ne
   acceleration  slope of speed over a short window (least squares), so it copes with uneven log timing
 
 A pull: pedal (or throttle) at or above Min Pedal, clutch up, one gear the whole way (rpm / speed matches the gearing
-within 6 %), rpm rising, at least Min Duration and Min RPM Span. Gearing comes from the ROM (the torque code's own gear
-ratio table, LFJ1EE 0xC1358) or the defaults below (LFJ1EE 5-speed).
+within 6 %), rpm rising, at least Min Duration and Min RPM Span. A log without the pedal: throttle 85 % is enough, it reads
+about 90 % wide open. Gearing comes from the ROM or the defaults below (LFJ1EE 5-speed).
 The rolling radius is measured from the log when front wheel speeds are there (rpm vs road speed in the pull's gear),
 else taken from the tyre size.
 
 Accuracy: the shape is good; the level depends on mass, drag and driveline efficiency, which are estimates. Do pulls
 both ways on the same flat road and average: wind and slope cancel.
 """
-import math, csv, struct
+import math, csv
 
 G = 9.81
 DEFAULT_GEARING = {'FD': 4.1, 'GR': [3.136, 1.888, 1.330, 1.000, 0.814]}
@@ -36,13 +36,12 @@ ECU_TQ = 'ECU torque Nm'
 
 
 def gearing_from_rom(rom):
-    """the torque code's gear ratio table (LFJ1EE 0xC1358: final drive, 1st..): None if it doesn't look like one"""
+    """the file's own final drive and gear ratios (5 or 6 speeds), or None"""
     try:
-        fd, *gr = struct.unpack_from('>6f', rom, 0xC1358)
+        gb = __import__('core').AD.gearbox(rom)
+        return {'FD': round(gb['final'], 4), 'GR': [round(g, 4) for g in gb['ratios']]} if gb['manual'] else None
     except Exception:
         return None
-    if not (2.0 < fd < 6.0 and all(0.5 < g < 5.0 for g in gr) and all(a > b for a, b in zip(gr, gr[1:]))): return None
-    return {'FD': round(fd, 4), 'GR': [round(g, 4) for g in gr]}
 
 
 def tyre_radius(size):
@@ -84,8 +83,8 @@ def find_pulls(rows, cfg, gear_k):
     for i, (t, row) in enumerate(rows):
         rpm, (v, _), ped = _num(row.get(RPM)), _speed(row), _pedal(row)
         cl = _num(row.get(CLUTCH))
-        g = None
-        if rpm and v and v > 3 and ped is not None and ped >= cfg['min_pedal'] and not (cl and cl > 0):
+        g, full = None, cfg['min_pedal'] if _num(row.get(PEDAL)) is not None else min(cfg['min_pedal'], 85.0)
+        if rpm and v and v > 3 and ped is not None and ped >= full and not (cl and cl > 0):
             k = rpm / v
             best = min(range(len(gear_k)), key=lambda j: abs(k / gear_k[j] - 1))
             if abs(k / gear_k[best] - 1) < 0.06: g = best + 1
@@ -161,10 +160,12 @@ def summary(res):
     """one line per pull and the overall match with the ECU's torque"""
     lines = []
     for k, p in enumerate(res['pulls'], 1):
-        b = p['bins']; pk = max(b, key=lambda x: x[1]) if b else None
+        b = p['bins']
+        if not b: lines.append(f'Pull {k}: gear {p["gear"]}, {p["t1"] - p["t0"]:.1f} s: too few samples a second for the smoothing window (log fewer channels, or make the window longer).'); continue
+        pk = max(b, key=lambda x: x[1])
         diffs = [(x[1] - x[2]) / x[2] * 100 for x in b if x[2]]
         lines.append(f'Pull {k}: gear {p["gear"]}, {p["t1"] - p["t0"]:.1f} s, {b[0][0]:.0f}-{b[-1][0]:.0f} rpm, radius '
-                     f'{p["radius"] * 1000:.0f} mm ({p["radius_src"]})' + (f', peak {pk[1]:.0f} Nm at {pk[0]:.0f}' if pk else '')
+                     f'{p["radius"] * 1000:.0f} mm ({p["radius_src"]}), peak {pk[1]:.0f} Nm at {pk[0]:.0f}'
                      + (f', measured vs ECU {sum(diffs) / len(diffs):+.1f}% on average' if diffs else ''))
     if not res['pulls']:
         lines.append('No pull found: a full-throttle run in one gear, clutch up, at least the minimum duration and rpm span.')
@@ -296,8 +297,10 @@ def open_window(app, rows):
         try:
             c = {k: (v.get().strip() if k == 'tyre' else float(v.get())) for k, v in vars_.items()}
             c['auto_radius'] = autor.get(); tyre_radius(c['tyre'])
+            low = next((NAMES[k] for k in ('mass', 'eff', 'window', 'bin') if not c[k] > 0), None)
+            if low: raise ValueError(f'{low} must be more than 0')
         except ValueError as e:
-            messagebox.showerror('NC Patcher', f'Virtual dyno: {e}' if 'tyre' in str(e) else 'Virtual dyno: the settings must be numbers', parent=w); return
+            messagebox.showerror('NC Patcher', f'Virtual dyno: {e}' if 'tyre' in str(e) or 'more than' in str(e) else 'Virtual dyno: the settings must be numbers', parent=w); return
         s2 = core.settings(); s2['vdyno'] = c; core.save_settings(s2)
         res = analyse(rows, c, gearing); state['res'] = res
         info.config(text='\n'.join(summary(res)))

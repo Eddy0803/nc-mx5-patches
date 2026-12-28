@@ -2,7 +2,7 @@
 
 The overrun crackle was replaced by drive control's **Ford burble** in 1.3 beta: see [extras.md](extras.md#drive-control). NC Patcher no longer offers it, and there is no patch file.
 
-- **A file that still has it:** open it in NC Patcher and save it. The crackle is taken out. On the 44 calibrations that take drive control, tick that for the burble.
+- **A file that still has it:** open it in NC Patcher and save it. The crackle is taken out. On the 76 calibrations that take drive control, tick that for the burble.
 - **Calibrations without drive control** have no burble. [calibrations.md](calibrations.md#manual-calibrations) shows which.
 - **Sport mode with the TCS button** went with it.
 - **The log values** `F1`, `F2`, `E3` and `E4` now show the burble.

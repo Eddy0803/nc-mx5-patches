@@ -1,6 +1,6 @@
 # Seeing and changing the patch settings in NC Flash / EcuFlash
 
-**You may not need this page:** NC Patcher's tab 3 (and the Android app's Tables tab) shows and edits every table, the patch tables included, with nothing to set up. This is for using NC Flash or EcuFlash as well.
+**You may not need this page:** NC Patcher's tab 3 (and the Android app's Tables tab) shows and edits the tables of the patches in your file with nothing to set up, and the factory tables too once it has your calibration's definition (the Android app brings the one for LFJ1EE; for another, tap **Load definition...** once). This is for using NC Flash or EcuFlash as well.
 
 ## Why the new tables don't show up on their own
 NC Flash and EcuFlash only show the tables listed in their **definition file** for your calibration, an XML file that says "table X is at address Y, stored as a float, shown in rpm". The patches put their settings into your ROM, but your definition file doesn't know about them yet. Until you add them, the settings are **in the ROM but invisible.**

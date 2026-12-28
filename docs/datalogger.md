@@ -144,7 +144,7 @@ If any channel in the formula has no value at that moment (or it divides by zero
 | Total fuel trim | `{STFT %} + {LTFT %}` | Overall fuel correction |
 | Speed mph | `{Speed km/h} / 1.609` | Speed in mph |
 | RPM per km/h | `{RPM} / max({Speed km/h}, 1)` | Steady in each gear: shows which gear you're in |
-| WOT | `1 if {Throttle %} > 90 else 0` | 1 at full throttle |
+| WOT | `1 if {Throttle %} > 85 else 0` | 1 at full throttle |
 | Airflow per rev | `{MAF g/s} / max({RPM}, 1) * 1000` | A load figure from the MAF |
 | Vacuum kPa | `{Baro kPa} - {MAP kPa}` | Manifold vacuum (0 at full throttle, about 65 kPa at idle) |
 | Left rear slip | `{Rear left km/h} - {Front left km/h}` | Needs the OBD live data patch |

@@ -18,7 +18,7 @@ Hard spark drops (when coil_sched / coil_lit are known):
     DWELL still calls CUTCHK so the latch stays current, but does not shorten shared dwell.
     The shared COP coil hook (build_rotidle, 0xFF400) skips each firing's coil while Enable > 0 and the latch is set.
     Calibrations without coil addresses keep the legacy shared-dwell shortening path.
-    (TC spark drops also use that coil hook via FFFFAC4E — not shared dwell / AC4B.)
+    (TC spark drops also use that coil hook, or TCSPARK without coil addresses: the share at FFFFAC4E, per spark.)
 
 Timing retard stays on the existing RETARD path (CUTCHK + retard table).
 
@@ -91,6 +91,7 @@ MIN_DWELL = 0.2
 # every calibration-specific address comes from an address set (scripts/addrs.py; LFJ1EE built in)
 TC_TBL_EN, TC_RAM_ACT = LY.TC_EN, LY.TC_RAM_ACT
 TC_SPARK = LY.TC_SPARK_CODE  # traction control's timing hook (build_tc.SPK): when the spark literal points there, TC calls RETARD
+TC_SPARK_AT = 0xFE120          # without coil addresses: TC's share of the sparks, once per spark
 TC_TEST_AT, TC_TEST_LEN = 0xFE030, 22   # TC's cut-flag test in CUTCHK (nops with COP), see assemble()
 RETARD_AT = LY.RETARD_AT     # fixed RETARD address (TC's timing hook calls it directly)
 ROTIDLE_CODE, ROTIDLE_NEXT = LY.COIL_CODE, LY.COIL_NEXT   # legacy v2 rotidle dwell chain (v3+ uses coil_lit instead)
@@ -105,7 +106,8 @@ def assemble(A=None, cop=None):
     a.L('DWELL')
     a.lit('movl', 0, 'P_FLAG'); W(0x6000); W(0xC820); a.br('bt', 'CHECK')     # factory short-dwell flag clear?
     a.lit('movl', 1, 'P_SLDW'); W(0xF318); W(0x000B); W(0x0018)               # factory path: fr3 = its dwell, T=1
-    a.L('CHECK'); W(0x4F22); a.br('bsr', 'CUTCHK'); W(0x0009); W(0x4F26)      # (lds.l keeps T)
+    a.labels['TCSPARK'] = TC_SPARK_AT
+    a.L('CHECK'); W(0x4F22); a.br('bsr', 'CUTCHK' if cop else 'TCSPARK'); W(0x0009); W(0x4F26)      # (lds.l keeps T)
     # COP: never shorten shared dwell (hard cuts skip coils via the hook + latch). Keep the cut-dwell
     # instructions as the bra delay-slot / dead fall-through so RETARD's address doesn't move (see below).
     if cop:
@@ -118,8 +120,8 @@ def assemble(A=None, cop=None):
     a.L('OFF'); W(0x000B); W(0x0008)
     # ---- CUTCHK: T = cutting.  clobbers r0, r1, fr0, fr3, fr5
     a.L('CUTCHK')
-    # TC's spark cuts. With COP they are per-cylinder coil skips (the coil hook reads TC's pending cuts), so this slot is
-    # 11 nops. Without coil addresses TC cuts through shared dwell while its cut flag (AC4B) is set. Either way the
+    # TC's spark cuts. With COP they are per-cylinder coil skips (the coil hook reads TC's share), so this slot is
+    # 11 nops. Without coil addresses TC cuts through shared dwell while TCSPARK's flag (AC59) is set. Either way the
     # slot is 11 words, so RETARD stays at 0xFE0AE, where older traction control builds call it.
     if cop:
         for _ in range(11): W(0x0009)
@@ -154,8 +156,18 @@ def assemble(A=None, cop=None):
             ('P_OFS', P(TBL['OFS'])), ('P_CLUTCH', P(A['clutch'])), ('P_VSS', P(A['speed'])), ('P_VSPLIT', P(TBL['VSPLIT'])),
             ('P_LAUNCH', P(TBL['LAUNCH'])), ('P_FS', P(TBL['FS'])), ('P_APP', P(A.get('igncut_pedal') or A['pedal_in'])), ('P_FSAPP', P(TBL['FSAPP'])),
             ('P_RPM', P(A['rpm'])), ('P_TERM', P(A['spark_term'])), ('P_RET', P(TBL['RET'])), ('P_OHLIM', P(OH_CODE))]
-           + ([] if cop else [('P_TCEN', P(TC_TBL_EN)), ('P_TCACT', P(TC_RAM_ACT))]))   # appended: the others keep their place
+           + ([] if cop else [('P_TCEN', P(TC_TBL_EN)), ('P_TCACT', P(LY.TC_SPARK_FLAG))]))   # appended: the others keep their place
     code = a.assemble()
+    if not cop:
+        # TCSPARK, once per spark, in front of CUTCHK: TC's share (AC4E, 0..128 of 256) added up in AC4F, AC59 = 1 when it overflows
+        b = SA.Asm(TC_SPARK_AT); W = b.w; b.labels['CUTCHK'] = a.labels['CUTCHK']
+        b.lit('movl', 1, 'P_SHARE'); W(0x2F26); W(0x6210); W(0x622C)            # r1 = &AC4E ; push r2 ; r2 = share
+        W(0x8411); W(0x600C); W(0x302C); W(0x8011)                              # AC4F += share
+        W(0x4019); W(0x801B)                                                    # AC59 = carry
+        W(0x62F6); b.br('bra', 'CUTCHK'); W(0x0009)
+        b.pool([('P_SHARE', P(LY.TC_PEND))]); more = b.assemble()
+        assert CODE + len(code) <= TC_SPARK_AT and TC_SPARK_AT + len(more) <= CODE_END
+        code += b'\xFF' * (TC_SPARK_AT - CODE - len(code)) + more
     assert a.labels['DWELL'] == CODE and CODE + len(code) <= CODE_END, hex(CODE + len(code))
     assert (a.labels['CUTCHK'], a.labels['TCEND']) == (TC_TEST_AT, TC_TEST_AT + TC_TEST_LEN), (hex(a.labels['CUTCHK']), hex(a.labels['TCEND']))
     assert a.labels['RETARD'] == RETARD_AT, hex(a.labels['RETARD'])      # fixed: older TC calls it here

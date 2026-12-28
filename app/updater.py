@@ -274,6 +274,18 @@ def install_exe(new_path, exe_path):
         raise UpdateError(f"can't put the new exe in place: {e}") from e
 
 
+def undo_install(exe_path):
+    """the new exe can't be started: the old one back in its place"""
+    old, new = _old(exe_path), exe_path + '.new'
+    try:
+        if os.path.exists(exe_path): os.replace(exe_path, new)
+        os.replace(old, exe_path)
+    except OSError as e:
+        raise UpdateError(f'the old version could not be put back. It is {os.path.basename(old)} in the folder of NC Patcher: '
+                          f'rename it to {os.path.basename(exe_path)}. ({e})') from e
+    _rm(new)
+
+
 def cleanup_old(exe_path):
     """the exe left behind by the last update (it was still running then)"""
     _rm(_old(exe_path))

@@ -219,22 +219,26 @@ class Obdx:
     # ---------------------------------------------------------------- J2534-like interface
     def open(self):
         with self.lock:
-            self.t.write(frame(0x25))                         # leave DVI mode if a previous session left it on
-            time.sleep(0.3); self._drain(0.2); self.p = Parser()
-            self._text('', timeout=0.5)                       # end whatever half line those bytes made in text mode
-            r = self._text('ATZ ', timeout=4.0)
-            lines = [l.strip() for l in r.replace('\r', '\n').split('\n') if l.strip() and l.strip() not in ('>', 'ATZ')]
-            self.ident = next((l for l in lines if 'OBD' in l.upper() or 'ELM' in l.upper() or 'DX' in l.upper()), ' '.join(lines)[:60])
-            self.log(f'adapter: {self.ident or "(no ATZ text)"}')
-            r = self._text('DXDP1 ', timeout=3.0)
-            if 'OK' not in r.upper():
-                self.log(f'DXDP1 -> {r.strip()!r}')
-            time.sleep(0.05); self._drain(0.15); self.p = Parser(); self.replies.clear()
-            try:
-                self.cmd(0x31, GET_PROTOCOL)                 # proves DVI mode answers
-            except ObdxError as e:
-                raise ObdxError(f'the adapter did not switch to its binary (DVI) mode ({e}). Is it an OBDX Pro?')
-            self.dvi = True
+            try: self._open()
+            except Exception: self.t.close(); raise           # don't keep the port: the next try could not open it
+
+    def _open(self):
+        self.t.write(frame(0x25))                         # leave DVI mode if a previous session left it on
+        time.sleep(0.3); self._drain(0.2); self.p = Parser()
+        self._text('', timeout=0.5)                       # end whatever half line those bytes made in text mode
+        r = self._text('ATZ ', timeout=4.0)
+        lines = [l.strip() for l in r.replace('\r', '\n').split('\n') if l.strip() and l.strip() not in ('>', 'ATZ')]
+        self.ident = next((l for l in lines if 'OBD' in l.upper() or 'ELM' in l.upper() or 'DX' in l.upper()), ' '.join(lines)[:60])
+        self.log(f'adapter: {self.ident or "(no ATZ text)"}')
+        r = self._text('DXDP1 ', timeout=3.0)
+        if 'OK' not in r.upper():
+            self.log(f'DXDP1 -> {r.strip()!r}')
+        time.sleep(0.05); self._drain(0.15); self.p = Parser(); self.replies.clear()
+        try:
+            self.cmd(0x31, GET_PROTOCOL)                 # proves DVI mode answers
+        except ObdxError as e:
+            raise ObdxError(f'the adapter did not switch to its binary (DVI) mode ({e}). Is it an OBDX Pro?')
+        self.dvi = True
 
     def version(self):
         return f'{self.ident or "OBDX Pro"} over {getattr(self.t, "name", "link")}' + \

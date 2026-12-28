@@ -55,27 +55,30 @@ class ComTransport:
         _k32.PurgeComm(self.h, 0x0F)
         self.lock = threading.Lock()
 
+    def _open(self):
+        if self.h is None: raise obdx.ObdxError(f'{self.where} is closed')
+
     def _set_timeout(self, ms):
         if ms == self._timeout: return
         t = COMMTIMEOUTS(MAXDWORD, MAXDWORD, max(1, ms), 0, 2000)   # return as soon as anything arrives, else after ms
         _k32.SetCommTimeouts(self.h, ctypes.byref(t)); self._timeout = ms
 
     def write(self, b):
-        b = bytes(b); n = wintypes.DWORD()
+        self._open(); b = bytes(b); n = wintypes.DWORD()
         with self.lock:
             if not _k32.WriteFile(self.h, b, len(b), ctypes.byref(n), None) or n.value != len(b):
                 raise obdx.ObdxError(f'writing to {self.where} failed (error {ctypes.get_last_error()})')
 
     def read(self, timeout):
-        self._set_timeout(int(timeout * 1000))
+        self._open(); self._set_timeout(int(timeout * 1000))
         buf = ctypes.create_string_buffer(4096); n = wintypes.DWORD()
         if not _k32.ReadFile(self.h, buf, 4096, ctypes.byref(n), None):
             raise obdx.ObdxError(f'reading {self.where} failed (error {ctypes.get_last_error()}): the Bluetooth link dropped?')
         return buf.raw[:n.value]
 
     def close(self):
-        try: _k32.CloseHandle(self.h)
-        except Exception: pass
+        h, self.h = self.h, None                       # Windows gives the number to the next file that is opened
+        if h is not None: _k32.CloseHandle(h)
 
 
 def bluetooth_ports():

@@ -18,17 +18,36 @@ Pre-ported and bundled with NC Patcher. Generated 2026-11-27 from a stock LFDNEB
 
 ## Ford-derived extras
 
-**Not available**: sched: the routine (LFJ1EE 0x9E4E) was not found. The shift controller, drive control (Ford burble, anti-jerk, fuel-cut return), launch pops, flames, heat guard and the per-firing dwell cut are not offered for this calibration. Neither is rev-match (downshift blip, upshift hold, anti-stall): it runs only with the shift controller.
+Available (shift controller, drive control, launch pops, flames, heat guard, per-firing dwell cut).
+
+| Name | LFJ1EE | LFDNEB |
+|---|---|---|
+| eng_load | `0xFFFF6F44` | `0xFFFF6F90` |
+| idle_target | `0xFFFF7130` | `0xFFFF7014` |
+| lambda_meas | `0xFFFF6E34` | `0xFFFF6E80` |
+| lambda_want | `0xFFFF7880` | `0xFFFF7980` |
+| fuel_gmul | `0xFFFF745C` | `0xFFFF74C8` |
+| dwell_ram | `0xFFFF4D98` | `0xFFFF41D0` |
+| fuel_lit | `0x17C04` | `0x1D2F8` |
+| fuel_fn | `0x42D26` | `0x44A4E` |
+| sched_lit | `0x19E44` | `0x20B58` |
+| sched | `0x9E4E` | `0x8B64` |
+| per-firing dwell cut flash | `0xFB400` | `0xE3C00` |
 
 ## Live tab features, engine care and live tuning
 
 - radiator fan override: available
 - engine care: available
-- 95 / 99 octane maps: **not available** (live switches are not available)
-- live switches: **not available** (rev-match and the shift controller are not available)
-- ghost cam: **not available** (the shift controller is not available)
+- 95 / 99 octane maps: available
+- live switches: available
+- ghost cam: available
 - live tuning: available
 - temperature gauge scale: available
+- pedal smoothing (in drive control): available
+- torque reserve and fast spark, ECU torque in the datalog, traction control through the ECU's torque limit: available
+- torque-demand pedal: available
+- fuel cutoff switch: available
+- injector learning: available
 
 ## Addresses
 | Name | LFJ1EE | LFDNEB | How found |

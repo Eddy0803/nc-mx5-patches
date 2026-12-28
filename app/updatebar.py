@@ -75,6 +75,7 @@ class UpdateBar:
                               'Update anyway?'):
             return
         exe = sys.executable; folder = os.path.dirname(exe); up = self.up
+        self.lose = bytes(app.rom or b'')                              # the file as it is now: what the user agreed to lose
         self.busy = True; self.btn_go.state(['disabled']); self.btn_later.state(['disabled'])
         prog = lambda f: app.ui(self.msg.config, {'text': f'Downloading NC Patcher {up.version}... {f:.0%}'})
 
@@ -95,10 +96,16 @@ class UpdateBar:
                 messagebox.showerror('NC Patcher', f'The update did not work:\n{err}')
             self.offer(f'NC Patcher {up.version} is ready - the last try failed')
             return
-        if self.with_car():                                            # connected while it downloaded: never cut that off
+        app = self.app; edited = app.editor.edited and bytes(app.rom) != self.lose
+        if self.with_car() or app.saving or edited:                    # connected, saving or editing since: never cut that off
             self.later(); self.msg.config(text=f'NC Patcher {up.version} starts the next time you open NC Patcher')
             messagebox.showinfo('NC Patcher', f'NC Patcher {up.version} is in place. It starts the next time you open '
                                               'NC Patcher; this window keeps working until then.')
             return
-        subprocess.Popen([exe], close_fds=True, env=updater.restart_env())
-        self.app.quit_app()
+        try:
+            subprocess.Popen([exe], close_fds=True, env=updater.restart_env())
+        except OSError as e:                                           # e.g. a virus scanner holds the new one
+            updater.undo_install(exe)
+            messagebox.showerror('NC Patcher', f'Windows did not start the new version, so this one is back in its place:\n\n{e}')
+            self.offer(f'NC Patcher {up.version} is ready - the last try failed'); return
+        app.quit_app(ask=False)

@@ -43,7 +43,7 @@ NAMES = {'FULL': 'Heat-making allowed in a row (s)', 'EARN': 'Normal running to 
          'RESUME': 'Allowed again after earning back (s)', 'WOV': 'Ford burble counts as (x)'}
 PARTS = ('launch pops', 'Ford burble', 'flat-shift brap', None, 'flames')         # INST / running bits 0-4 (bit 3 unused)
 FL_VER, FL_VERSION, FL_S, FL_MAGIC = 0xE501C, 0x464C4D31, 0xFFFF3D00, 0x5F   # flames' version word and RAM (flames.py checks)
-DRV_VER, DRV_VERSION, DRV_BMODE = 0xE4000, 0x44525631, 0xE4088    # drive control's Ford burble: it uses the overrun crackle's state block
+DRV_VER, DRV_VERSION = 0xE4000, 0x44525631    # drive control's Ford burble: it uses the overrun crackle's state block
 S = 0xFFFF3CD0                              # +0 u8 0x48  +1 u8 locked  +2 u8 running bits  +3 u8 0xB7  +4 u32 tick  +8 f32 seconds left
 S_END = S + 0x10
 PIDS = (0x76, 0x77)
@@ -196,6 +196,11 @@ h_some:
     tst r0,r0
     bt h_out
 {k('T_RESUME', 'fr0')}
+{k('T_FULL', 'fr1')}
+    fcmp/gt fr1,fr0
+    bf h_least
+    fmov fr1,fr0                ; never more than the whole allowance
+h_least:
     fcmp/gt fr6,fr0             ; RESUME > left: still locked
     bt h_stop
     mov #0,r0
@@ -335,7 +340,7 @@ def read_tables(rom):
 def parts_in(rom, A):
     """which of them are in this file (bits as in PARTS)"""
     on = lambda a: f32(rom, a) > 0                                          # an erased table is not a number: False
-    drv = len(rom) > DRV_BMODE + 4 and u32(rom, DRV_VER) >> 8 == DRV_VERSION >> 8 and on(DRV_BMODE)     # 'DRV' + any version digit
+    drv = u32(rom, DRV_VER) >> 8 == DRV_VERSION >> 8                        # 'DRV' + any version digit; off in the file, it can still be switched on live
     return (1 if LP.installed(rom, A) else 0) | (2 if rom[OV.CODE] != 0xFF or drv else 0) | \
            (4 if FX.installed(rom, A) and on(FX.TBL['BEN']) else 0) | \
            (16 if len(rom) > FL_VER + 4 and u32(rom, FL_VER) == FL_VERSION else 0)
@@ -355,7 +360,6 @@ def install(rom, A, vals=None):
     keep.update(vals or {})
     assert SH.revmatch_in(rom, A), 'the heat guard needs the rev-match patch'
     inst = parts_in(rom, A)
-    if not inst: return ['heat guard: not needed, nothing in this file makes extra heat']
     assert all(b == 0xFF for b in rom[AREA:AREA_END]), f'flash 0x{AREA:05X}-0x{AREA_END - 1:05X} is not empty'
     sites = OB.find_sites(rom); obd = bool(sites) and u32(rom, sites[0]) == OB.CODE
     cs = _exit_lit(A); code, L = assemble(A)
@@ -366,7 +370,7 @@ def install(rom, A, vals=None):
     rom[cs:cs + 4] = struct.pack('>I', L['HEAT'])
     if obd: rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = struct.pack('>2I', L['SUP'], L['DATA'])
     v = read_tables(rom)
-    return [f'heat guard: {v["FULL"]:g} s in a row for {", ".join(p for i, p in enumerate(PARTS) if p and inst >> i & 1)}; '
+    return [f'heat guard: {v["FULL"]:g} s in a row for {", ".join(p for i, p in enumerate(PARTS) if p and inst >> i & 1) or "whatever makes extra heat"}; '
             f'1 s back per {v["EARN"]:g} s of normal running']
 
 
@@ -412,9 +416,8 @@ class Emu(SH.Emu):
         return r
 
     def ask(self, pid):
-        c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET; c.r[4], c.r[5] = pid, self.BUF; pc = self.H['DATA']
-        prev = u32(self.rom, PREV_DATA)
-        while pc not in (self.RET, prev): pc = c.step(pc)
+        c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET; c.r[4], c.r[5] = pid, self.BUF
+        prev = u32(self.rom, PREV_DATA); pc = c.run(self.H['DATA'], (self.RET, prev))
         assert pc == prev or c.r[15] == self.SP
         return None if pc == prev else self.get(self.BUF, c.r[0])
 
@@ -428,7 +431,7 @@ def selftest(rom, A, full=False):
     try:
         code, L = assemble(A); cs = u32(rom, AT_CS)
         check('hook in place', cs == _exit_lit(A) and u32(rom, cs) == L['HEAT'] and bytes(rom[CODE:CODE + len(code)]) == code)
-        check('knows what is in the file', u32(rom, INST) == parts_in(rom, A) != 0)
+        check('knows what is in the file', u32(rom, INST) == parts_in(rom, A))
         e = Emu(rom, A)
         check('memory lost: full, the pedal passes through', e.secs(0.1) == 12.5 and near(e.left, 10.0) and not e.locked)
         for i, (n, w) in enumerate(zip(PARTS, ('WPOP', 'WOV', 'WBRAP'))):
@@ -446,6 +449,8 @@ def selftest(rom, A, full=False):
                 e.secs(15.5)
                 check('  allowed again after 15 s', not e.locked)
             e.put(LP.S + 12, 0, 0, 0, 0); e.part(i, True); e.secs(0.1); check('  and really left alone then', not e.stopped(i) and not e.locked)
+        e = Emu(rom, A); e.f(TBL['FULL'], 3.0); e.f(TBL['RESUME'], 5.0); e.secs(0.1); e.f(S + 8, 0.01); e.secs(0.1, 0); lk = e.locked; e.part(0, False)
+        e.f(S + 8, 2.95); e.secs(0.5); check('allowed again when full, also with a wait longer than the allowance', lk and not e.locked, f'{e.left:.2f}')
         e = Emu(rom, A); e.secs(0.1); e.f(S + 8, 5.0); e.secs(10.0); check('1 s back per 5 s', near(e.left, 7.0), f'{e.left:.2f}')
         e.secs(60.0 if full else 20.0); check('never over full', near(e.left, 10.0, 0.01))
         e.f(S + 8, 5.0); e.secs(5.0, rpm=0.0); check('engine off: nothing comes back', near(e.left, 5.0, 0.01))
@@ -567,7 +572,7 @@ def attach_core():
             res = _probe(pt); _HAVE['on'] = False
             if res[0] is not None:
                 try:
-                    r = pt.request(bytes([0x01, 0x76]))
+                    r = LG.ask(pt, bytes([0x01, 0x76]))
                     _HAVE['on'] = bool(r) and r[0] == 0x41 and 0x76 in LG._parse_patch(r)
                 except Exception:
                     pass
@@ -642,7 +647,7 @@ def attach(app):
         _set_defaults(stt)
         v = (stt or {}).get('heatguard')
         for k, var in app.heg_vars.items(): var.set(f'{round((v or DEFAULTS)[k], 3):g}')
-        app.heg_on.set(True)                                    # protection: on unless it is unticked for this save
+        app.heg_on.set(stt is None or bool(v or stt.get('revmatch')))       # protection: on with rev-match unless it is unticked for this save
 
     def save_patched():
         want = False
@@ -662,3 +667,6 @@ def attach(app):
         app.btn_save.config(command=app.save_patched)
     except Exception:
         pass
+
+
+_core.PL.wrap(globals())

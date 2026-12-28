@@ -771,6 +771,13 @@ def installed(rom, A=None):
     return supported(A) and u32(rom, where(A).TABLES['vct'].site) == assemble(A)[1]['WRAP']
 
 
+def outdated(rom, A):
+    """live tuning is in the file, put in by an earlier version that took other tables for some calibrations"""
+    if not installed(rom, A): return False
+    N = where(A)
+    return any(u32(rom, N.DLIST + 12 * i) != N.TABLES[k].desc for i, k in enumerate(ORDER))
+
+
 def _other_patches(rom, A):
     """why this isn't a clean file for live tuning, or None"""
     LY = _load('scripts/layout.py', 'layout')
@@ -875,18 +882,13 @@ def remove(rom, A=None):
 
 
 
-def _cpu():
-    """the SH-2E emulator with what the factory 3D lookup (0x20DC) and our code use: the 95 / 99 maps' one"""
-    import multimap
-    return multimap._cpu0()
-
-
 # ---------------------------------------------------------------- emulator (tests, selftest, EmuEcu)
 class Emu:
     """runs the installed code (and the factory 3D lookup) in the SH-2E emulator"""
     def __init__(self, rom, A):
-        self.X = _cpu()
-        self.rom, self.A, self.N = bytearray(rom), A, where(A)
+        import livesw
+        self.X = livesw._cpu()
+        self.rom, self.A, self.N = self.X.Rom(rom), A, where(A)
         self.ram = bytearray(0x10000)
         self.L = assemble(A)[1]
         self.auto_task = True                            # one task call after each request
@@ -895,13 +897,7 @@ class Emu:
         c = self.X(self.rom, self.ram); c.r[15] = 0xFFFFE000
         for k, v in (r or {}).items(): c.r[k] = v & 0xFFFFFFFF
         for k, v in (f or {}).items(): c.fr[k] = v
-        c.PR = 0xDEAD0; pc = a; c.stopped = False
-        for _ in range(steps):
-            if pc == 0xDEAD0: break
-            if pc == stop_at: c.stopped = True; break
-            pc = c.step(pc)
-        else:
-            raise RuntimeError(f'emulator: no return from 0x{a:X}')
+        c.PR = 0xDEAD0; c.stopped = c.run(a, (0xDEAD0, stop_at), steps) != 0xDEAD0
         return c
 
     def ram_write(self, a, b): self.ram[a - 0xFFFF0000:a - 0xFFFF0000 + len(b)] = b
@@ -980,6 +976,7 @@ class LiveTuneClient:
         self.framing = 'multi'                 # up to 6 PIDs per request; 'pairs' = [START / CONT, n] per request
         self.epoch = None; self._sync = None
         self.wrote = set()                     # tables changed in the ECU by us since the last revert / send_all
+        self.cells = {}                        # (table, index) -> the value we wrote there: the others are as flashed
         self.last = ''
 
     def restarted(self, st):
@@ -993,7 +990,8 @@ class LiveTuneClient:
     def _ask(self, pids):
         """one request; the caller holds the link lock"""
         payload = bytes([0x01] + list(pids))
-        r = self.req(payload)
+        try: r = self.req(payload)
+        except Exception as e: raise TuneError(f'the connection to the car failed ({e})') from e
         self.last = f'{payload.hex(" ").upper()} -> {bytes(r).hex(" ").upper() if r else "no answer"}'
         return bytes(r or b'')
 
@@ -1056,7 +1054,7 @@ class LiveTuneClient:
         t = ORDER.index(k); w = wire(k, value)
         v = self._result(self._run([1, t, index >> 4 & 15, index & 15, w >> 12, w >> 8 & 15, w >> 4 & 15, w & 15]))
         if self._sync is None: self._sync = self.epoch
-        self.wrote.add(k)
+        self.wrote.add(k); self.cells[k, index] = unwire(k, v)
         return unwire(k, v)
 
     def read(self, k, index):
@@ -1066,6 +1064,7 @@ class LiveTuneClient:
     def revert(self, k='all'):
         self._result(self._run([3, 3 if k == 'all' else ORDER.index(k)]))
         self.wrote = set() if k == 'all' else self.wrote - {k}
+        self.cells = {c: v for c, v in self.cells.items() if k != 'all' and c[0] != k}
 
     def live(self):
         pids = [PID_LIVE0 + i for i in range(3)]
@@ -1215,16 +1214,21 @@ def attach(app):
     st = attach_core()
     core = __import__('core')
 
+    known = {'rom': None, 'has': False, 'A': None}                  # asked at every redraw, and slow to find out
+
     def file_has(rom):
-        try:
-            cal, A = core.guess_cal(rom)
-            return bool(A) and supported(A) and installed(rom, core.with_switches(A)[0])
-        except Exception:
-            return False
+        if rom is not known['rom'] or rom is None:                 # an opened file is a new object, and an edit can't change the answer
+            known.update(rom=rom, has=False, A=None)
+            try:
+                A = core.guess_cal(rom)[1]
+                known.update(A=A, has=bool(A) and supported(A) and installed(rom, core.with_switches(A)[0]))
+            except Exception:
+                pass
+        return known['has']
 
     def here():
         """the loaded file's address set"""
-        return core.guess_cal(app.rom)[1]
+        file_has(app.rom); return known['A']
 
     # ---- Patch tab
     app.ltune_on = tk.BooleanVar()
@@ -1249,6 +1253,13 @@ def attach(app):
             if key != 'ltune' and chk is not None and str(chk.cget('variable')):
                 app.setvar(str(chk.cget('variable')), 0)
     app.ltune_on.trace_add('write', standalone)
+
+    def other_ticked():
+        """and ticking another patch unticks it"""
+        def follow(var): return lambda *_: var.get() and app.ltune_on.get() and app.ltune_on.set(False)
+        for key, sec in getattr(app, 'sections', {}).items():
+            if key != 'ltune' and sec.var is not None: sec.var.trace_add('write', follow(sec.var))
+    app.after(0, other_ticked)                                     # every section is there by then
 
     _set_defaults, _save = app.set_defaults, app.save_patched
 
@@ -1290,6 +1301,28 @@ def attach(app):
     note = ttk.Label(ed.extra_bar, text='On knock the ECU uses the high-det tables: live changes to spark and WOT fuel do not '
                                         'apply there. Values reset to the flashed tables at every key-off.', style='Hint.TLabel')
     state = {'cell': None, 'poll': None}
+    flashed = {}                                                    # this file's id -> its three tables, for every version of it seen since it was opened
+
+    def tables(rom):
+        return {k: [to_real(k, f32(rom, t.data + 4 * i)) for i in range(t.rows * t.cols)] for k, t in where(here()).TABLES.items()}
+
+    def remember():
+        """a file was opened: the car may run it as it is now"""
+        if app.rom_path != state.get('path'): flashed.clear()       # the same file again (saved over): the car may still run the version before
+        state.update(path=app.rom_path, unsure=False, asked=False)
+        if file_has(app.rom):
+            i = app.rom[where(here()).FILEID]; flashed[i] = tables(app.rom); state['unsure'] = i != file_id(app.rom, here())
+
+    def after_edit(rom, A):
+        """an edited file is saved: it gets an id of its own (the car still runs the one before, until this one is flashed)"""
+        if rom is not app.rom or not file_has(rom): return
+        if rom[where(A).FILEID] != file_id(rom, A):
+            try: install(rom, A)
+            except ValueError: return                               # an old file with other patches in it: left as it is
+        i, now = rom[where(A).FILEID], tables(rom)
+        if flashed.get(i, now) != now: state['unsure'] = True       # one byte: another version can have the same
+        flashed[i] = now
+    core.AFTER_EDIT.append(after_edit)
 
     def client():
         """one client per connection: it remembers what we wrote, so it can tell when the car started again"""
@@ -1302,39 +1335,56 @@ def attach(app):
     def say(msg):
         lt_status.config(text=msg)
 
-    def ready():
-        """-> the client if live tuning may write now, else None (and the reason shown)"""
+    def ready(sending=False):
+        """-> the client if live tuning may write now, else None (and the reason shown). sending: all of it is sent next anyway"""
+        if app.running(): messagebox.showerror('NC Patcher', f'Live tuning: not now, {app.running()} is running on the ECU.'); return None
+        if outdated(app.rom, here()):
+            messagebox.showerror('NC Patcher', 'Live tuning: an earlier version put it into this file, and there it works on another spark table. '
+                                 'Save the file again in tab 2 and flash it first.'); return None
         cl = client()
         if cl is None: messagebox.showerror('NC Patcher', 'Live tuning: connect to the car in tab 1 first.'); return None
         try:
             s = cl.status()
         except TuneError as e:
             messagebox.showerror('NC Patcher', f'Live tuning: {e}'); return None
-        N = where(here())
-        if s['file_id'] != app.rom[N.FILEID]:
+        if s['file_id'] not in flashed or (state['unsure'] and not messagebox.askyesno(
+                'NC Patcher', 'Live tuning: tables of this file were changed after live tuning was put in, so NC Patcher can\'t tell '
+                              'whether the car runs exactly this file. Did you flash exactly this file?')):
             messagebox.showerror('NC Patcher', 'Live tuning: the car runs a different file. Flash this one first.'); return None
-        base_rom = ed.base or app.rom
-        mine = {k for k, t in N.TABLES.items()                      # tables this file changes vs. what was flashed
-                if bytes(app.rom[t.data:t.data + 4 * t.rows * t.cols]) != bytes(base_rom[t.data:t.data + 4 * t.rows * t.cols])}
-        if (cl.restarted(s) or (mine - s['dirty'])) and not state.get('asked'):
+        state['unsure'] = False; state['base'] = flashed[s['file_id']]
+        if cl.restarted(s): cl.cells = {}                           # back on the flashed tables
+        same = not cl.restarted(s) and not s['dirty'] - {k for k, _ in cl.cells} and not differs(cl, tables(app.rom))
+        if not same and not state['asked'] and not sending:
             state['asked'] = True
-            if messagebox.askyesno('NC Patcher', 'Live tuning: the car does not have all the changes in this file (it was '
-                                   'switched off and on, so it is back on the flashed tables, or they were made with Live off). '
+            if messagebox.askyesno('NC Patcher', 'Live tuning: the car does not hold the same values as this file (it was '
+                                   'switched off and on, so it is back on the flashed tables, or changes were made with Live off). '
                                    'Send the changes in this file to the car now?'):
                 send_all(cl)
-            cl.wrote = set(); cl._sync = s['epoch']
-        elif not (cl.restarted(s) or (mine - s['dirty'])):
-            state['asked'] = False
+            cl.wrote = {k for k, _ in cl.cells}; cl._sync = s['epoch']
+        elif same: state['asked'] = False
         say(f'connected: epoch {s["epoch"]}, ' + ('changed: ' + ', '.join(sorted(s['dirty'])) if s['dirty'] else 'car = flash'))
         return cl
 
+    def sent(k, v): return round(v * (10000 if FMT[k] == 'lambda' else 100))       # a value as the car gets it
+
+    def differs(cl, want):
+        """the car holds another value than want in some cell"""
+        return any(sent(k, v) != sent(k, cl.cells.get((k, i), state['base'][k][i])) for k in ORDER for i, v in enumerate(want[k]))
+
     def before_write(table, new):
-        if table.name not in names or not app.ltune_live.get(): return new
+        if table.name not in names or not app.ltune_live.get() or not file_has(app.rom): return new
         cl = ready()
         if cl is None: return {}
         k = _key(table.name)
         xs, ys = table.grid(app.rom)[0], table.grid(app.rom)[1]
         ok = {}
+        want = tables(app.rom)
+        for (r, c), v in new.items(): want[k][table.cell_index(r, c, len(xs), len(ys))] = v
+        if len(new) > 1 and [sent(k, v) for v in want[k]] == [sent(k, v) for v in state['base'][k]]:       # all as flashed: one command
+            try:
+                cl.revert(k); say(f'{table.name}: car back to flash'); return new
+            except TuneError as e:
+                messagebox.showerror('NC Patcher', f'Live tuning: {e}'); return {}
         for (r, c), v in sorted(new.items()):
             idx = table.cell_index(r, c, len(xs), len(ys))
             try:
@@ -1351,16 +1401,16 @@ def attach(app):
         if ok: say(f'sent {len(ok)} cell(s) to the car')
         return ok
 
-    def live_cell():
-        """the (row, col) of the shown table the ECU looked up last, or None"""
-        t = ed.table
-        if t is None or t.name not in names: return None
+    def looked_up():
+        """what the ECU looked up last (PIDs), or None. From the poll it runs on a worker: the link may be slow or taken"""
         cl = client()
-        if cl is None: return None
-        try:
-            rpm, col = cl.live()[_key(t.name)]
-        except TuneError:
-            return None
+        try: return cl.live() if cl else None
+        except TuneError: return None
+
+    def cell_of(t, seen):
+        """the (row, col) of the table t for it, or None"""
+        if t is None or t.name not in names or not seen: return None
+        rpm, col = seen[_key(t.name)]
         xs, ys = t.grid(app.rom)[0], t.grid(app.rom)[1]
         near = lambda axis, v: min(range(len(axis)), key=lambda i: abs(axis[i] - v))
         return near(ys, rpm), near(xs, col)
@@ -1380,25 +1430,29 @@ def attach(app):
 
     def poll():
         state['poll'] = None
-        if app.ltune_live.get() and getattr(app, 'pt', None) is not None and ed.table is not None and ed.table.name in names:
-            cell = live_cell()
-            if cell != state['cell']: state['cell'] = cell; after_draw()
-        state['poll'] = app.after(250, poll)
+        t = ed.table
+        if not (app.ltune_live.get() and getattr(app, 'pt', None) is not None and t is not None and t.name in names
+                and file_has(app.rom) and not app.running()):
+            state['poll'] = app.after(250, poll); return
+        def got(seen, err):
+            try:
+                cell = cell_of(t, seen) if t is ed.table and file_has(app.rom) else None
+                if cell != state['cell']: state['cell'] = cell; after_draw()
+            finally:
+                state['poll'] = app.after(250, poll)
+        app.work(looked_up, done=got)
 
     def send_all(cl=None):
-        cl = cl or ready()
+        cl = cl or ready(sending=True)
         if cl is None: return
-        grid = {k: [to_real(k, f32(app.rom, t.data + 4 * i)) for i in range(t.rows * t.cols)] for k, t in where(here()).TABLES.items()}
-        base_rom = ed.base or app.rom
-        base = {k: [to_real(k, f32(base_rom, t.data + 4 * i)) for i in range(t.rows * t.cols)] for k, t in where(here()).TABLES.items()}
         try:
-            n = cl.send_all(grid, base)
+            n = cl.send_all(tables(app.rom), state['base'])
             say(f'sent {n} changed cell(s) to the car')
         except TuneError as e:
             messagebox.showerror('NC Patcher', f'Live tuning: {e}')
 
     def revert():
-        cl = ready()
+        cl = ready(sending=True)
         if cl is None: return
         try:
             cl.revert('all'); say('car back to the flashed tables')
@@ -1408,10 +1462,16 @@ def attach(app):
     ed.extra_groups = lambda: [(GROUP, names)] if app.rom is not None and file_has(app.rom) else []
     ed.before_write = before_write
     ed.after_draw = after_draw
-    ed.ltune_live_cell = lambda: (state.__setitem__('cell', live_cell()) or state['cell'])
+    _loaded = ed.rom_loaded
+    def rom_loaded(): _loaded(); remember()
+    ed.rom_loaded = rom_loaded; remember()
+    ed.ltune_live_cell = lambda: (state.__setitem__('cell', cell_of(ed.table, looked_up())) or state['cell'])
     ed.ltune_send_all, ed.ltune_revert = (lambda: send_all()), revert
     state['poll'] = app.after(500, poll)
 
 
 import descriptions as _descriptions                # what this patch does (patch tab, both apps)
 _descriptions.EXTRA['ltune'] = 'Change cam timing, high-load spark and full-throttle fuel from the app while the engine runs, then save what you found into the file.'
+
+
+_core.PL.wrap(globals())

@@ -1,6 +1,6 @@
 # Using the patches with romdrop
 
-**Short answer:** on **LFJ1EE**, NC Patcher's patches and romdrop's patch can be used together, as long as you use **NC Patcher 0.9.24 or later** and **don't run romdrop's launch control or flat shift at the same time as the ignition-cut patch's.** This covers the ignition cut, rev-match, traction control, OBD live data and most of the [extras](extras.md). **Four don't go into a romdrop file:** the 95 / 99 octane maps, ghost cam, the temperature gauge scale and live tuning.
+**Short answer:** NC Patcher's patches and romdrop's patch can be used together, as long as you use **NC Patcher 0.9.24 or later** and **don't run romdrop's launch control or flat shift at the same time as the ignition-cut patch's.** This covers the ignition cut, rev-match, traction control, OBD live data and most of the [extras](extras.md). **Four don't go into a romdrop file:** the 95 / 99 octane maps, ghost cam, the temperature gauge scale and live tuning. On 24 of the newer calibrations there are more, [listed below](#which-extras-go-in).
 
 romdrop is a separate project with its own licence. Nothing from it is included in this repository or in NC Patcher.
 
@@ -9,13 +9,21 @@ romdrop is a separate project with its own licence. Nothing from it is included 
 |---|---|
 | Per-firing dwell cut, shift controller, launch pops, brap and smart flat shift, heat guard, exhaust flames, drive control, torque reserve and fast spark | yes |
 | Engine care, radiator fan override, fuel cutoff switch, injector learning, ECU torque in the datalog, TC launch profile, torque-demand pedal | yes |
-| Live switches | yes: NC Patcher puts their code at `0xF3000`–`0xF377F` there, because romdrop's own code is in their usual place. That area is empty in every stock ROM and every romdrop patch checked (100 and 103 calibrations). |
+| Live switches | yes: NC Patcher puts their code at `0xF3000`–`0xF377F` there, because romdrop's own code is in their usual place. |
 | 95 / 99 octane maps | no: they use flash that romdrop's code is in, and romdrop has its own fuel and spark blends |
 | Ghost cam | no: romdrop already changes the cam timing lookup it needs |
 | Temperature gauge scale | no: romdrop has a gauge table of its own, which uses the same call |
 | Live tuning | no: a tuning file must have no other patch in it |
 
-Each one that goes in was built into an LFJ1EE romdrop ROM. None of romdrop's bytes were changed, and the self-tests pass. The live switches were also built into romdrop ROMs of three other calibrations (LFG3EE, LF9WEB, LFH9EE).
+**On these 24 newer calibrations romdrop's code sits where more of the extras go.** NC Patcher leaves those out and says so:
+
+| Calibrations | Also left out |
+|---|---|
+| L862ED, LFFCED, LFFDED, LFGKEC, LFGMEC, LFGNEC | engine care |
+| LFLGEC, LFLVEB, LFLWEB | engine care, radiator fan override |
+| LFGJED, LFGKED, LFGMEE, LFGNEE, LFLEEC, LFLMEA, LFLMEC, LFLMED, LFLNEC, LFLPE0, LFLPEA, LFLPEB, LFLPEC, LFLPED, LFLREA | engine care, radiator fan override, shift controller (with rev-match), drive control, launch pops, exhaust flames, torque reserve and fast spark, live switches |
+
+Every extra was built into a romdrop ROM of each of the 70 calibrations that have both a stock ROM and a romdrop patch. None of romdrop's bytes were changed, and the extras that can't go in are refused with the reason.
 
 ## What was checked
 This part is about the ignition cut, rev-match, traction control and OBD live data. romdrop's own LFJ1EE patch was applied to a stock LFJ1EE ROM (as romdrop does), and the result was compared with what every patch here uses:
@@ -48,5 +56,5 @@ This part is about the ignition cut, rev-match, traction control and OBD live da
 5. **Test each feature on its own** first, as described in each patch's doc.
 
 ## Limits of this check
-- It covers **LFJ1EE** with the romdrop patch that was available at the time. Another calibration, or another romdrop version, needs checking again.
+- The table of checks above is for **LFJ1EE**. The extras were built into romdrop ROMs of 70 calibrations. Both used the romdrop patches that were available at the time: another romdrop version needs checking again.
 - It's a code, flash and RAM comparison plus emulator tests. Test each feature carefully on your own car.

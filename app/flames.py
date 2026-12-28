@@ -27,7 +27,7 @@ the shift controller's request (0 = none), +0x24 u32 TCNT0 at the last "Show hel
 written (the shift controller takes it for 0.1 s only), +0x2C u8 the button (1 held), +0x2D u8 1 = this press's show is
 over (until the button is let go), +0x2E u8 0x5A-0x5E = the PID after 1-5 7As is a command, +0x30 u8 the style
 switched live (0x6A clean blue, 0x6B long orange), +0x31 u8 lift-off switched live (0x6C on, 0x6D off): any other value,
-or the memory lost (cleared to 0), = the file's table. +0x34 u32 TCNT0 at the last 7A (it arms for 50 ms only).
+or the memory lost (cleared to 0), = the file's table, +0x32 u16 the mark of the file they were switched in. +0x34 u32 TCNT0 at the last 7A (it arms for 50 ms only).
 PIDs (private mode $01, in front of the OBD live data patch's pointers, the launch pops' way; decode() reads 7A + 7B +
 7D):
   7A  2 bytes: the state (0 off, 1 lift-off, 2 show burst, 3 show rest), then the lock bits (bit 0 own budget used up,
@@ -63,7 +63,7 @@ parts, and while it is used up flames stop as at the end of their own budget (th
 
 Where it hooks in (all put back on removal, from the slots):
   - the DFCO task literal 0x1384C (factory DFCO routine 0x45940) -> FUEL: the old routine first, then while lift-off
-    flames run the DFCO multiplier FFFF7560 = 1 / lambda. Lift-off works as the overrun crackle's: pedal past Arm arms it
+    flames or a long orange show burst run the DFCO multiplier FFFF7560 = 1 / lambda. Lift-off works as the overrun crackle's: pedal past Arm arms it
     and sets Duration; at Closed throttle, in the rpm window, coolant warm, it runs until the time is used up, then
     waits for the next press past Arm. Clutch pressed: only below 3 km/h (a standing free-rev). Time from TCNT0.
   - the spark-sum load of the factory term FFFF9F74 at 0x4DAF4 becomes a call through literal 0x4DCC8 to SPK (as the
@@ -75,15 +75,13 @@ Where it hooks in (all put back on removal, from the slots):
     Long orange needs the per-firing dwell cut (cutchain) in the file: install refuses it otherwise. A charge time put
     back after our skips is never more than 10 ms (garbage in the memory).
   - the DFCO hook (FUEL) runs the heat budget first (BUDG), then the show (SHOW), then lift-off.
-  - the fuel loop's literal 0x17C04, behind what was there (launch pops' extra fuel, or the factory 0x42D26): FUEL2.
-    In a show burst in long orange it multiplies the global fuel multiplier FFFF745C by 1 / lambda.
   - the OBD live data patch's SUP / DATA pointers: SUP / DATA (PIDs 7A-7C), in front of what answers now.
 Standing flames need the shift controller (and rev-match): without it they go in with show mode off (a note says so).
 In NC Patcher's save (attach_core) flames replace the overrun crackle: one or the other in a file.
 Every table the code reads is clamped to its range (inside CAPS) in the code, and one that is not a number reads as
 its default; STYLE / OSKIP / LEN are rounded. DECAT must be exactly 1, or nothing runs.
 """
-import os, struct
+import os, struct, zlib
 
 import core as _core
 import sh2text
@@ -95,7 +93,7 @@ FX, AD, LY, OB, IG, OV = LP.FX, LP.AD, LP.LY, LP.OB, LP.IG, HG.OV
 SH = HG.SH
 
 AREA, AREA_END = 0xE5000, 0xE5C00
-SLOTS = ('PREV_DFCO', 'PREV_SPARK', 'PREV_CHAIN', 'HOOK', 'PREV_SUP', 'PREV_DATA', 'PREV_FUEL')    # +0x00..+0x18
+SLOTS = ('PREV_DFCO', 'PREV_SPARK', 'PREV_CHAIN', 'HOOK', 'PREV_SUP', 'PREV_DATA', 'PREV_FUEL')    # +0x00..+0x18 (PREV_FUEL: files of older versions)
 PREV_DFCO, PREV_SPARK, PREV_CHAIN, HOOK, PREV_SUP, PREV_DATA, PREV_FUEL = (AREA + 4 * i for i in range(len(SLOTS)))
 VER = AREA + 0x1C
 VERSION = 0x464C4D31                        # 'FLM1'
@@ -103,6 +101,7 @@ KEYS = ('DECAT', 'STYLE', 'LEN', 'LDUR', 'LRMIN', 'LRMAX', 'ARM', 'CLOSED', 'TMI
         'SHEN', 'SRPM', 'SBURST', 'SREST', 'STIME')
 TBL = {k: AREA + 0x20 + 4 * i for i, k in enumerate(KEYS)}
 CODE = AREA + 0x80                          # (tables end at +0x6C)
+FILE_ID = AREA + 0x7C                       # u32 the file's mark, from its tables: the live switches of another file are dropped
 STYLES = ('blue', 'orange')                 # STYLE table: 0 = clean blue, 1 = long orange
 DEFAULTS = {'DECAT': 0.0, 'STYLE': 0.0, 'LEN': 1.0, 'LDUR': 2.0, 'LRMIN': 2500.0, 'LRMAX': 6500.0, 'ARM': 20.0,
             'CLOSED': 2.0, 'TMIN': 70.0, 'BLAM': 1.00, 'BRET': 35.0, 'OLAM': 0.80, 'ORET': 25.0, 'OSKIP': 1.0,
@@ -276,6 +275,14 @@ FUEL:
     mov #{MAGIC},r0
     mov.b r0,@r7
 f_warm:
+    li r1,FILE_ID               ; the live switches (+0x30) carry their file's mark (+0x32): another file, none switched
+    mov.l @r1,r1
+    mov.l @(48,r7),r0
+    extu.w r0,r2
+    cmp/eq r1,r2
+    bt f_same
+    mov.l r1,@(48,r7)
+f_same:
     mov.l @(20,r7),r0
     mov.l r3,@(20,r7)
     sub r0,r3                   ; ticks since the last call
@@ -650,6 +657,14 @@ w_set:
     bra w_sty
     nop
 w_or:
+    mov.b @(1,r7),r0
+    cmp/eq #2,r0
+    bf w_nf
+{t('OLAM', 'fr6')}    fldi1 fr1
+    fdiv fr6,fr1
+    li r1,MULT                  ; a burst: 1 / lambda in place of the factory's 1.0, as in lift-off. It also takes the
+    fmov.s fr1,@r1              ; closed loop off, which would add fuel for the skipped firings on top
+w_nf:
 {t('OSKIP')}    li r1,C_HALF
     fmov.s @r1,fr1
     fadd fr1,fr0
@@ -766,75 +781,6 @@ b_out:
     mov r4,r0
     rts
     mov.b r0,@(3,r7)
-    .pool
-
-; =============== FUEL2: the fuel loop's call (literal 0x17C04), behind what was there (launch pops' extra fuel, or the
-; factory 0x42D26 that sets the global fuel multiplier FFFF745C before the pulse widths use it): in a show burst in long
-; orange, FFFF745C x 1 / lambda (0.70 at least). Clean blue changes nothing. Uses r0, r1, fr0, fr1 only
-FUEL2:
-    sts.l pr,@-r15
-    li r1,PREV_FUEL
-    mov.l @r1,r0
-    jsr @r0
-    nop
-    lds.l @r15+,pr
-    li r1,S
-    mov.b @r1,r0
-    cmp/eq #{MAGIC},r0
-    bf o_out
-    mov.b @(1,r1),r0
-    cmp/eq #2,r0                ; show burst only
-    bf o_out
-    li r1,T_DECAT
-    fmov.s @r1,fr0
-    fldi1 fr1
-    fcmp/eq fr0,fr1
-    bf o_out
-    li r1,RPM
-    fmov.s @r1,fr0
-    li r1,C_RUN
-    fmov.s @r1,fr1
-    fcmp/gt fr1,fr0             ; keep-alive memory: never while cranking
-    bf o_out
-    sts.l pr,@-r15
-    bsr STYX                    ; long orange (switched live, else the table; not a number: blue)
-    nop
-    lds.l @r15+,pr
-    bf o_out
-    li r1,T_OLAM
-    fmov.s @r1,fr0
-    li r1,K_OLAM
-    fcmp/eq fr0,fr0
-    bt o_1
-    fmov.s @r1,fr0              ; not a number: the default
-o_1:
-    add #4,r1
-    fmov.s @r1,fr1
-    fcmp/gt fr0,fr1
-    bf o_2
-    fmov fr1,fr0
-o_2:
-    add #4,r1
-    fmov.s @r1,fr1
-    fcmp/gt fr1,fr0
-    bf o_3
-    fmov fr1,fr0
-o_3:
-    li r1,C_LAMMIN
-    fmov.s @r1,fr1
-    fcmp/gt fr0,fr1
-    bf o_4
-    fmov fr1,fr0                ; never below 0.70
-o_4:
-    fldi1 fr1
-    fdiv fr0,fr1
-    li r1,GMUL
-    fmov.s @r1,fr0
-    fmul fr1,fr0
-    fmov.s fr0,@r1
-o_out:
-    rts
-    nop
     .pool
 
 ; =============== SUP (r4 = mode, r5 = pid) -> r0 = 0 for ours (7A-7D)
@@ -1261,7 +1207,7 @@ def assemble(A=None):
     A = A or AD.LFJ1EE
     sym = dict(S=S, TCNT0=TCNT0, CLUTCH=A['clutch'], SPEED=A['speed'], PEDAL=A.get('igncut_pedal') or A['pedal_in'],
                RPM=A['rpm'], ECT=A['ect'], MULT=A['dfco_mult'], T_DW=IG.TBL['DW'], DWELL_RAM=LP.dwell_ram(A),
-               PASS_LIT=LP.PASS_LIT, LATCH=IG.RAM_LATCH, GMUL=LP.gmul(A), SH_VER=SH.VER, SH_VERSION=SH.VERSION, SH_ST=SH.S + 1,
+               PASS_LIT=LP.PASS_LIT, LATCH=IG.RAM_LATCH, FILE_ID=FILE_ID, SH_VER=SH.VER, SH_VERSION=SH.VERSION, SH_ST=SH.S + 1,
                T_BRK=SH.RV.TBL['BRK'], T_PMAX=SH.RV.TBL['PMAX'], HG_VER=HG.VER, HG_VERSION=HG.VERSION, HG_S=HG.S,
                CC_LIT=CC.sched(A)[0], CC_ADAPT=CC.labels(A)['ADAPT'],
                **{'T_' + k: a for k, a in TBL.items()}, **{k: a for k, a in zip(SLOTS, range(AREA, VER, 4))})
@@ -1374,9 +1320,6 @@ def install(rom, A, vals=None, chain=None, shift=None):
     if max(0.0, min(1.0, float(keep['SHEN']))) > 0.5 and not (shift if shift is not None else shift_wanted(rom, A)):
         keep['SHEN'] = 0.0                                      # lift-off still goes in; the Show button does nothing
         pre.append('Standing flames left off: they need rev-match and the shift controller')
-    lpf = LP.assemble(A)[1]['FUEL'] if LP.installed(r, A) else None
-    FUEL_LIT, FUEL_FN = LP.fuel(A)
-    fuel = u32(r, FUEL_LIT) in (FUEL_FN, lpf)                   # the factory call, or launch pops' extra fuel on it
     obd = _obd(r)
     rom[:] = r
     code, L = assemble(A)
@@ -1386,6 +1329,7 @@ def install(rom, A, vals=None, chain=None, shift=None):
     rom[VER:VER + 4] = struct.pack('>I', VERSION)
     for k, a in TBL.items():
         lo, hi = LIMITS[k]; rom[a:a + 4] = struct.pack('>f', max(lo, min(hi, float(keep[k]))))
+    rom[FILE_ID:FILE_ID + 4] = struct.pack('>I', zlib.crc32(bytes(rom[AREA + 0x20:FILE_ID])) & 0xFFFF)
     rom[CODE:CODE + len(code)] = code
     rom[dl:dl + 4] = struct.pack('>I', L['FUEL'])
     rom[site:site + 8] = hook                                   # load of the term -> call through its literal
@@ -1394,9 +1338,6 @@ def install(rom, A, vals=None, chain=None, shift=None):
         rom[PREV_CHAIN:PREV_CHAIN + 4] = rom[at:at + 4]         # it only skips while long orange runs)
         rom[HOOK:HOOK + 4] = struct.pack('>I', at)
         rom[at:at + 4] = struct.pack('>I', L['SKIP'])
-    if fuel:                                                    # behind it (long orange's show fuel; blue: nothing)
-        rom[PREV_FUEL:PREV_FUEL + 4] = rom[FUEL_LIT:FUEL_LIT + 4]
-        rom[FUEL_LIT:FUEL_LIT + 4] = struct.pack('>I', L['FUEL2'])
     if obd:                                                     # the PIDs, in front of what answers now
         rom[PREV_SUP:PREV_SUP + 8] = rom[OB.ORIG_SUP:OB.ORIG_SUP + 8]
         rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = struct.pack('>2I', L['SUP'], L['DATA'])
@@ -1406,7 +1347,6 @@ def install(rom, A, vals=None, chain=None, shift=None):
     show = f'show {v["SRPM"]:g} rpm' if v['SHEN'] else 'no show'
     notes = [f'flames: {style}, {lift}, {show}'] + pre
     if v['SHEN'] and not obd: notes.append('flames: the Show button needs OBD live data in the file')
-    if not fuel: notes.append(f'flames: long orange show fuel not added (0x{FUEL_LIT:X} holds 0x{u32(rom, FUEL_LIT):X})')
     return notes
 
 
@@ -1568,7 +1508,7 @@ class Emu:
 
     def __init__(self, rom, A, fmult=0.0, fterm=10.0):
         import livesw
-        self.X, self.rom, self.A, self.ram = livesw._cpu(), bytearray(rom), A, bytearray(0x10000)
+        self.X = livesw._cpu(); self.rom, self.A, self.ram = self.X.Rom(rom), A, bytearray(0x10000)
         self.L, self.t, self.fmult, self.fterm = assemble(A)[1], 0, fmult, fterm
         stub = next(a for a in range(0x1000, len(self.rom) - 4, 2) if u32(self.rom, a) == 0x000B0009)
         self.rom[PREV_DFCO:PREV_DFCO + 4] = struct.pack('>I', stub)
@@ -1585,11 +1525,6 @@ class Emu:
         # the PIDs: where they go on to (stand-ins in a file without OBD live data)
         for slot, v in ((PREV_SUP, 0xDEB00), (PREV_DATA, 0xDEB80)):
             if u32(self.rom, slot) == 0xFFFFFFFF: self.rom[slot:slot + 4] = struct.pack('>I', v)
-        # the fuel loop: the factory routine can't run here; launch pops' extra fuel (if flames are behind it) can
-        lpf = LP.assemble(A)[1]['FUEL'] if LP.installed(self.rom, A) else None
-        self.lp_fuel = lpf is not None and u32(self.rom, PREV_FUEL) == lpf
-        at = LP.PREV_FUEL if self.lp_fuel else PREV_FUEL
-        self.rom[at:at + 4] = struct.pack('>I', stub)
 
     def f(self, a, v):
         d = struct.pack('>f', v)
@@ -1603,7 +1538,7 @@ class Emu:
 
     def inputs(self, rpm=None, pedal=None, clutch=None, speed=None, brake=None, coolant=None):
         A = self.A
-        for a, v in ((A['rpm'], rpm), (A.get('igncut_pedal') or A['pedal_in'], pedal), (A['speed'], speed), (A['ect'], coolant)):
+        for a, v in ((A['rpm'], rpm), *((A[k], pedal) for k in ('igncut_pedal', 'pedal_in', 'pedal_in2') if A.get(k)), (A['speed'], speed), (A['ect'], coolant)):
             if v is not None: self.f(a, v)
         for a, v in ((A['clutch'], clutch), (A['brake'], brake)):
             if v is not None: self.ram[a - 0xFFFF0000] = v
@@ -1620,13 +1555,10 @@ class Emu:
         return 'cut' if c.pc == self.RET else 'spark' if c.pc == self.pass_ else 'next'
 
     def _run(self, pc, stop, **regs):
-        c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET; n = 0
+        c = self.X(self.rom, self.ram); c.r[15] = self.SP; c.PR = self.RET
         for k, v in regs.items(): c.r[int(k[1:])] = v
-        while pc not in stop:
-            pc = c.step(pc); n += 1
-            assert n < 3000, 'no end'
+        c.pc = c.run(pc, stop)
         assert c.r[15] == self.SP, 'stack'
-        c.pc = pc
         return c
 
     def clock(self, dt=None):
@@ -1674,13 +1606,6 @@ class Emu:
             assert mine == (c.pc == self.RET) and not c.tr & set(range(4, 15)) and c.tf <= {0, 1}, ('PID registers', c.tr, c.tf)
             if mine: o = Emu.BUF - 0xFFFF0000; out += bytes([pid]) + bytes(self.ram[o:o + c.r[0]])
         return out
-
-    def fuel(self, g=1.0):
-        """one pass of the fuel loop's hooked call (literal 0x17C04), the factory leaving g in FFFF745C -> FFFF745C"""
-        self.f(LP.gmul(self.A), g)
-        c = self._run(u32(self.rom, LP.fuel(self.A)[0]), (self.RET,))
-        assert c.tr <= {0, 1, 15} and c.tf <= {0, 1}, ('fuel loop registers', c.tr, c.tf)
-        return self.rf(LP.gmul(self.A))
 
     BUF = 0xFFFFE100
 
@@ -1872,6 +1797,9 @@ def _selftest_live(rom, A, check):
     check('  the next lift-off: long orange (1 / 0.80, 25 deg, skip 1)', orange(lift(e)), f'{e.mult} {e.ret} {e.skip}')
     cmd(e, 'blue'); e.secs(0.01)
     check('  clean blue while flaming: the next call (1 / 1.00, 35 deg, no skips)', blue(e), f'{e.mult} {e.ret} {e.skip}')
+    e = fresh(); cmd(e, 'orange'); cmd(e, 'lift off'); e.rom[FILE_ID:FILE_ID + 4] = struct.pack('>I', u32(rom, FILE_ID) ^ 1); lift(e); d = live(e)
+    check('  a file with other flames settings flashed: its own settings, no live switches', blue(e) and d['live_style'] is None and d['live_lift'] is None, str(d))
+    cmd(e, 'orange'); check('    and they switch again', orange(lift(e)))
     e = fresh(STYLE=1.0); cmd(e, 'blue')
     check('file long orange, clean blue live: blue', blue(lift(e)) and not live(e)['orange'])
     cmd(e, 'file'); e.secs(0.01)
@@ -2173,24 +2101,17 @@ def _selftest_show(rom, A, check):
     e.ram[FL_STAMP - 0xFFFF0000:FL_STAMP - 0xFFFF0000 + 4] = struct.pack('>I', (e.t - 440000) & 0xFFFFFFFF)
     p = e.tick(DT, fuel=False, rpm=1500.0)
     check('  a request older than 0.1 s: over, the real pedal', e.sh.state == 0 and p == 1.0, f'{e.sh.state} {p}')
-    # ---- orange fuel: the global multiplier, only in a burst
-    lp = 1.0
-    e = going(STYLE=1.0)
-    if e.lp_fuel: e.ram[LP.S + 5 - 0xFFFF0000] = 0              # launch pops not holding: their extra fuel stays out
-    check('orange burst: FFFF745C x 1 / 0.80', e.state == 2 and near(e.fuel(1.0), 1 / 0.80), f'{e.state} {e.fuel(1.0)}')
+    # ---- orange fuel: the DFCO multiplier, as lift-off (it takes the factory's closed loop off), only in a burst
+    e = going(STYLE=1.0); check('orange burst: fuel x 1 / 0.80', e.state == 2 and near(e.mult, 1 / 0.80), f'{e.state} {e.mult}')
     check('  and the burst skips (fire 1, skip 1), 25 deg retard', e.skip == 1 and near(e.spark(), 25.0, 1e-3))
-    e.put(1, 3); check('  rest: unchanged', near(e.fuel(1.0), 1.0))
-    e.put(1, 1); check('  lift-off (state 1): unchanged (the DFCO multiplier does it)', near(e.fuel(1.0), 1.0))
-    e.put(1, 2); e.table('OLAM', 0.5); check('  Long orange lambda 0.5: x 1 / 0.70', near(e.fuel(1.0), 1 / 0.70, 1e-3))
-    e.table('OLAM', float('nan')); check('  not a number: the default 0.80', near(e.fuel(1.0), 1 / 0.80))
-    e.table('DECAT', 0.0); check('  decat 0: unchanged', near(e.fuel(1.0), 1.0)); e.table('DECAT', 1.0)
-    e.inputs(rpm=250.0); check('  cranking: unchanged', near(e.fuel(1.0), 1.0)); e.inputs(rpm=1500.0)
-    e.ram[S - 0xFFFF0000] = 0; check('  memory lost: unchanged', near(e.fuel(1.0), 1.0))
-    e = going(); check('blue burst: FFFF745C unchanged', e.state == 2 and near(e.fuel(1.0), 1.0))
-    if e.lp_fuel:
-        e = going(STYLE=1.0); e.ram[LP.S + 5 - 0xFFFF0000] = 1; e.inputs(rpm=3000.0)
-        x = 1 + f32(e.rom, LP.TBL['FUEL']) / 100
-        check('behind launch pops\' extra fuel: both', near(e.fuel(1.0), x / 0.80, 1e-3), f'{e.fuel(1.0)} {x}')
+    check('  the global fuel multiplier is left alone', u32(rom, LP.fuel(A)[0]) in (LP.fuel(A)[1], LP.assemble(A)[1]['FUEL']))
+    e.table('OLAM', 0.5); e.tick(DT, rpm=1500.0); check('  Long orange lambda 0.5: x 1 / 0.70', e.state == 2 and near(e.mult, 1 / 0.70, 1e-3))
+    e.table('OLAM', float('nan')); e.tick(DT, rpm=1500.0); check('  not a number: the default 0.80', e.state == 2 and near(e.mult, 1 / 0.80))
+    while e.state == 2: e.tick(DT, rpm=1500.0)
+    check('  rest: the factory multiplier', e.state == 3 and e.mult == 1.0)
+    e = going(STYLE=1.0); e.table('DECAT', 0.0); e.tick(DT, rpm=1500.0); check('  decat 0: the factory multiplier', e.mult == 1.0)
+    e = going(STYLE=1.0); e.ram[S - 0xFFFF0000] = 0; e.sh.ram[S + 1 - 0xFFFF0000] = 2; e.tick(DT, rpm=250.0); check('  memory lost, cranking: the factory multiplier', e.mult == 1.0)
+    e = going(); check('blue burst: the factory multiplier', e.state == 2 and e.mult == 1.0)
     # ---- PIDs
     e = going(); s = e.request(bytes([1, 0x7A, 0x7B]))
     check('PIDs: 7A state + lock bits (flags above), 7B seconds left + budget left', len(s) == 7 and s[:2] == b'\x41\x7A'
@@ -2220,13 +2141,13 @@ def _selftest_show(rom, A, check):
     except ValueError as ex: check('  hold() without flames: an error', 'not in the file' in str(ex), str(ex))
     # ---- the live style switch in a show
     e = going(); _chain_on(e); e.request(bytes([1, 0x7A, 0x7A, 0x7D])); e.run(0.02, rpm=1500.0)
-    check('live long orange in a show burst: FFFF745C x 1 / 0.80, skips, 25 deg', e.state == 2 and near(e.fuel(1.0), 1 / 0.80)
-          and e.skip == 1 and near(e.spark(), 25.0, 1e-3), f'{e.state} {e.fuel(1.0)} {e.skip}')
+    check('live long orange in a show burst: fuel x 1 / 0.80, skips, 25 deg', e.state == 2 and near(e.mult, 1 / 0.80)
+          and e.skip == 1 and near(e.spark(), 25.0, 1e-3), f'{e.state} {e.mult} {e.skip}')
     _chain_on(e, False); e.run(0.02, rpm=1500.0)
-    check('  the per-firing dwell cut not in the file: clean blue', e.state == 2 and near(e.fuel(1.0), 1.0) and e.skip == 0
-          and near(e.spark(), 35.0, 1e-3), f'{e.fuel(1.0)} {e.skip}')
+    check('  the per-firing dwell cut not in the file: clean blue', e.state == 2 and near(e.mult, 1.0) and e.skip == 0
+          and near(e.spark(), 35.0, 1e-3), f'{e.mult} {e.skip}')
     e = going(STYLE=1.0); _chain_on(e); e.request(bytes([1, 0x7A, 0x7D])); e.run(0.02, rpm=1500.0)
-    check('  file long orange, live clean blue: FFFF745C unchanged, no skips', near(e.fuel(1.0), 1.0) and e.skip == 0)
+    check('  file long orange, live clean blue: no extra fuel, no skips', near(e.mult, 1.0) and e.skip == 0)
 
 
 def _selftest_budget(rom, A, check):
@@ -2428,11 +2349,6 @@ def selftest(rom, A):
             hooked |= set(range(OB.ORIG_SUP, OB.ORIG_SUP + 8))
         else:
             check('no OBD live data: the PID slots stay empty', u32(c, PREV_SUP) == u32(c, PREV_DATA) == 0xFFFFFFFF)
-        lpf = LP.assemble(A)[1]['FUEL'] if LP.installed(plain, A) else None
-        fl_, ff_ = LP.fuel(A)
-        check('fuel loop hooked behind what was there (launch pops\' extra fuel or the factory)', u32(c, fl_) == L['FUEL2']
-              and u32(c, PREV_FUEL) == u32(plain, fl_) in (ff_, lpf), f'{u32(c, PREV_FUEL):X}')
-        hooked |= set(range(fl_, fl_ + 4))
         check('only its own area and the hooks changed', all(c[i] == plain[i] for i in range(len(c))
                                                               if not AREA <= i < AREA_END and i not in hooked))
         check('not taken for the overrun crackle', not overrun_in(c, A))
@@ -2694,8 +2610,8 @@ class FlameCard:
         self.sw_text = ttk.Label(sub, text='', style='Live.TLabel'); self.sw_text.pack(anchor='w')
         ttk.Label(sub, text='Standing flames: car stopped, in NEUTRAL, clutch down and brake on, foot off the pedal, then hold '
                             'the button (at most the show time a press). It ends if the revs drop (a clutch that bites). The '
-                            'style and lift-off switched here are kept until a battery disconnect or a flash; "Use the file" '
-                            'goes back to the settings saved in the file.',
+                            'style and lift-off switched here are kept until a battery disconnect or a file with other flames '
+                            'settings is flashed; "Use the file" goes back to the settings saved in the file.',
                   style='Live.TLabel', wraplength=live.T.px(700)).pack(anchor='w')
         self.q = queue.Queue(); threading.Thread(target=self._sender, daemon=True).start()
         live.add_part(self, sub)
@@ -2938,3 +2854,6 @@ def attach(app):
         app.btn_save.config(command=app.save_patched)
     except Exception:
         pass
+
+
+_core.PL.wrap(globals())

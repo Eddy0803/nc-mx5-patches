@@ -147,42 +147,11 @@ def chain(rom, A):
 
 
 # ---------------------------------------------------------------- self-test (emulator)
-def _cpu():
-    import livesw
-    E = _load('tests/sh2emu.py', 'sh2emu')
-
-    class X(livesw._cpu()):
-        def step(self, pc, slot=False):
-            op = struct.unpack_from('>H', self.rom, pc)[0] if pc < len(self.rom) else 0; n = (op >> 8) & 15; m = (op >> 4) & 15
-            if op == 0x0008: self.T = 0; return pc + 2
-            if op == 0x0018: self.T = 1; return pc + 2
-            if op & 0xF0FF == 0x0029: self.setr(n, self.T); return pc + 2
-            if op & 0xF0FF == 0x4001: self.T = self.r[n] & 1; self.setr(n, self.r[n] >> 1); return pc + 2
-            if op & 0xF0FF == 0x4022: self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', self.PR)); return pc + 2
-            if op & 0xF0FF == 0x4026: self.PR = struct.unpack('>I', self.mem(self.r[n], 4))[0]; self.setr(n, self.r[n] + 4); return pc + 2
-            if op & 0xF0FF == 0x400B: t = self.r[n]; self.PR = pc + 4; self.step(pc + 2, True); return t
-            if op >> 12 == 0xB:
-                d = op & 0xFFF; d = d - 4096 if d & 0x800 else d; self.PR = pc + 4; self.step(pc + 2, True); return pc + 4 + d * 2
-            if op >> 8 == 0xC8: self.T = int((self.r[0] & (op & 0xFF)) == 0); return pc + 2
-            if op & 0xF00F == 0xF00B: self.setr(n, self.r[n] - 4); self.wmem(self.r[n], E.f2b(self.fr[m])); return pc + 2
-            if op & 0xF00F == 0x2006: self.setr(n, self.r[n] - 4); self.wmem(self.r[n], struct.pack('>I', self.r[m])); return pc + 2
-            if op & 0xF00F == 0x6006:
-                self.setr(n, struct.unpack('>I', self.mem(self.r[m], 4))[0]); self.setr(m, self.r[m] + 4); return pc + 2
-            if op & 0xF00F == 0x000D:
-                a = (self.r[0] + self.r[m]) & 0xFFFFFFFF; v = struct.unpack('>h', self.mem(a, 2))[0]; self.setr(n, v); return pc + 2
-            if op & 0xF00F == 0x200B: self.setr(n, self.r[n] | self.r[m]); return pc + 2
-            if op & 0xF00F == 0x2009: self.setr(n, self.r[n] & self.r[m]); return pc + 2
-            if op & 0xF00F == 0x6007: self.setr(n, ~self.r[m]); return pc + 2
-            if op & 0xF0FF == 0x4000: self.T = self.r[n] >> 31; self.setr(n, self.r[n] << 1); return pc + 2
-            return super().step(pc, slot)
-    return X
-
-
 def selftest(rom, A):
     """-> 'ALL PASS' or 'FAIL ...' (the str form the app's emulate() reports)"""
-    import lcpop
-    X = _cpu(); ram = bytearray(0x10000); fails = []
-    rom = bytearray(rom)                                        # the same test whatever the settings: 100 rpm hysteresis, and
+    import lcpop, livesw
+    X = livesw._cpu(); ram = bytearray(0x10000); fails = []
+    rom = X.Rom(rom)                                        # the same test whatever the settings: 100 rpm hysteresis, and
     rom[IG.OH_TBL['HYST']:IG.OH_TBL['HYST'] + 4] = struct.pack('>f', 100.0)      # without the launch pops (they have their own)
     if lcpop.installed(rom, A): rom[lcpop.TBL['HZ']:lcpop.TBL['HZ'] + 4] = struct.pack('>f', 0.0)
     S = lambda a, d: ram.__setitem__(slice(a - 0xFFFF0000, a - 0xFFFF0000 + len(d)), d)
@@ -192,9 +161,8 @@ def selftest(rom, A):
     def check(name, ok):
         if not ok: fails.append(name)
     def run(pc, cyl=0, stop=(0xDEAD0,)):
-        c = X(rom, ram); c.r[15] = 0xFFFFE000; c.r[4] = cyl; c.fr[4] = 12.5; c.PR = 0xDEAD0; c.r[14] = 0x1234; k = 0
-        while pc not in stop and k < 6000: pc = c.step(pc); k += 1
-        return c, pc
+        c = X(rom, ram); c.r[15] = 0xFFFFE000; c.r[4] = cyl; c.fr[4] = 12.5; c.PR = 0xDEAD0; c.r[14] = 0x1234
+        return c, c.run(pc, stop, 6000)
     def fire(cyl):
         c, pc = run(L['ADAPT'], cyl, (SCHED, FACT, 0xDEAD0))
         return pc == SCHED and c.r[4] == cyl and c.PR == 0xDEAD0 and c.r[15] == 0xFFFFE000 and c.r[14] == 0x1234
@@ -274,3 +242,6 @@ def attach_core():
 
 def attach(app):
     app.cutchain_st = attach_core()
+
+
+_core.PL.wrap(globals())

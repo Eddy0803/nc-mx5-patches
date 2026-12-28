@@ -24,11 +24,9 @@ dwell at 0x50CFA is NOT per-cylinder.
 The same coil hook also services (priority order, v7):
   1. ignition-cut hard spark drops: while igncut Enable > 0 and the hysteresis latch
      (FFFFAC58) is set, every firing's coil charge is skipped (full hard cut via COP,
-     not shared dwell). One TC pending is drained per such firing so queued TC cuts
-     do not burst after the limiter releases.
-  2. traction-control spark cuts: TC queues a pending cut (FFFFAC4E); each consumed
-     pending skips that cylinder. Same-cylinder as the last cut is deferred so cuts
-     keep walking the firing order when firings interleave with other skips.
+     not shared dwell).
+  2. traction-control spark cuts: TC's share (FFFFAC4E, 0..128 of 256) is added up at
+     every firing; the one where that overflows is skipped (never two in a row).
   3. rotational-idle pattern: engaged + RPM above Target (with anti-chatter hysteresis
      below Target once cutting) skips on the Period/NCut counter.
 
@@ -58,7 +56,7 @@ COIL, COIL_END = LY.COIL
 TASK, TASK_END = LY.ROTIDLE_AIR
 TBL_START, TBL_END = LY.ROTIDLE_TBL
 COIL_NEXT = LY.COIL_NEXT
-VER_ADDR, VERSION = 0xFF5AC, 7          # v7: priority + TARGET hyst + same-cyl TC defer; v6: igncut latch
+VER_ADDR, VERSION = 0xFF5AC, 8          # v8: TC's share per spark; v7: priority + TARGET hyst + same-cyl TC defer; v6: igncut latch
 TASK_NEXT, TASK_NEXT2 = 0xFF5B4, 0xFF5B8
 CODE, NEXT = COIL, COIL_NEXT
 # traction control (build_tc) may sit in front of our air task in the same slot
@@ -110,13 +108,13 @@ LIMITS = {
 # ACE8 counter, ACE9 cutting (rotidle pattern only), ACEA engaged, ACEB lockout,
 # ACEC unused, ACEE u16 engage task-calls, ACF0 last cut cyl+1 (0 = none yet)
 RAM_STATE = LY.RAM_ROTIDLE[0]
-# TC pending cylinder cuts (written by build_tc, consumed here)
+# TC's share of the sparks to drop (written by build_tc); the byte after it adds it up
 RAM_TC_PEND = LY.TC_PEND
 # ignition-cut hysteresis latch + Enable (build_igncut): hard COP skips while both active
 RAM_IG_LATCH = LY.IGNCUT_LATCH
 IG_EN = LY.IGNCUT_EN
 ENGAGED = LOCKOUT = 0x5A
-COIL_VERS = (3, 4, 5, 6, 7)
+COIL_VERS = (3, 4, 5, 6, 7, 8)
 
 
 def odd_period(v):
@@ -143,7 +141,7 @@ def dual(A):
 
 
 def assemble_coil(A=None):
-    """RICOIL: r4 = cyl 0..3. Priority: igncut latch → TC pending → rotidle pattern."""
+    """RICOIL: r4 = cyl 0..3. Priority: igncut latch → TC share → rotidle pattern."""
     A = A or AD.LFJ1EE
     a = Asm(COIL); W = a.w
     fact, _ = coil_addrs(A)
@@ -154,20 +152,13 @@ def assemble_coil(A=None):
     # ---- 1) igncut hard COP cut (Enable > 0 and hysteresis latch set)
     a.lit('movl', 1, 'P_IGEN'); W(0xF018); W(0xF58D); W(0xF055); a.br('bf', 'TCPEND')
     a.lit('movl', 1, 'P_IGLATCH'); W(0x6010); W(0x2008); a.br('bt', 'TCPEND')
-    # drain one TC pending so limiter release does not burst leftover TC cuts
-    a.lit('movl', 1, 'P_TCPEND'); W(0x6010); W(0x2008); a.br('bt', 'SKIP_HI')
-    W(0x70FF); W(0x2100)
     a.br('bra', 'SKIP_HI'); W(0x0009)
 
-    # ---- 2) TC pending COP cuts (defer same cylinder as last cut → walk FO)
+    # ---- 2) TC's share of the sparks (0..128 of 256): added up once per spark, dropped when that overflows a byte
     a.L('TCPEND')
-    a.lit('movl', 1, 'P_TCPEND'); W(0x6010); W(0x2008); a.br('bt', 'RI')
-    W(0x6303)                                                              # r3 = pending
-    a.lit('movl', 2, 'P_STATE')
-    W(0x8428); W(0x2008); a.br('bt', 'TCGO')                               # last==0 → none yet
-    W(0x70FF); W(0x65F2); W(0x3050); a.br('bt', 'RI')                    # last-1 == cyl → defer
-    a.L('TCGO')
-    a.lit('movl', 1, 'P_TCPEND'); W(0x6033); W(0x70FF); W(0x2100)          # pending--
+    a.lit('movl', 1, 'P_TCPEND'); W(0x6310); W(0x633C)                     # r3 = share
+    W(0x8411); W(0x600C); W(0x303C); W(0x8011)                             # AC4F += share
+    W(0x610C); W(0x3010); a.br('bt', 'RI')                                 # no overflow: this one fires
     a.br('bra', 'SKIP_HI'); W(0x0009)
 
     # ---- 3) rotational idle pattern (TARGET anti-chatter hysteresis via ACE9 regime)
@@ -219,6 +210,7 @@ def assemble_coil(A=None):
     a.lit('movl', 2, 'P_STATE')
     W(0x64F6); W(0x6043); W(0x7001); W(0x8028)
     W(0x4F26); W(0x000B); W(0x0009)
+    for _ in range(13): W(0x0009)                                          # the pool stays where it was (cutchain.FACT_LITS)
 
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
     a.pool([

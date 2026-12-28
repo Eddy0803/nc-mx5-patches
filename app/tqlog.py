@@ -1,4 +1,4 @@
-"""ECU torque in the datalog (LFJ1EE). Needs the public OBD live data patch.
+"""ECU torque in the datalog. Needs the public OBD live data patch. The two addresses below are LFJ1EE's.
 
 The NC only allows RAM reads with the engine off, and no Mazda mode $22 value carries the torque the ECU calculates, so
 this answers three more mode $01 PIDs:
@@ -24,6 +24,7 @@ _load = _core._load          # scripts/, tools/ and tests/ modules by file: one 
 
 
 SA = _load('scripts/sh_asm.py', 'sh_asm')
+AD = _load('scripts/addrs.py', 'addrs')
 OB = _load('scripts/build_obdpid.py', 'build_obdpid')
 LY = _load('scripts/layout.py', 'layout')
 
@@ -31,7 +32,6 @@ AREA, AREA_END = 0xFD020, 0xFD0F0
 PREV = AREA                               # 2 x u32: what ORIG_SUP / ORIG_DATA held
 CODE = AREA + 8
 PIDS = (0xE9, 0xEA, 0xEB)
-ACTUAL, LIMIT = 0xFFFF7018, 0xFFFF7024
 TQD_ACT, TQD_DEM = 0xFFFFAC9E, 0xFFFFACE4  # the torque-demand pedal (tqdemand.py): active flag, demand
 assert not any(a < AREA_END and AREA < e for a, e in LY.FLASH.values()), 'ECU torque PIDs flash overlaps a public patch'
 assert OB.ORIG_SUP == 0xFEC00 and OB.ORIG_DATA == 0xFEC04
@@ -39,7 +39,7 @@ assert not any(lo <= p <= hi for p in PIDS for lo, hi in OB.RANGES), 'the public
 
 
 def supported(A):
-    return bool(A) and A.get('cal') == 'LFJ1EE'
+    return AD.extra(A, 'torque') is not None
 
 
 def obd_installed(rom):
@@ -47,8 +47,8 @@ def obd_installed(rom):
     return bool(s) and struct.unpack_from('>I', rom, s[0])[0] == OB.CODE
 
 
-def assemble():
-    a = SA.Asm(CODE); W = a.w
+def assemble(A=None):
+    a = SA.Asm(CODE); W = a.w; x = AD.extra(A or AD.LFJ1EE, 'torque')
     # SUP2(r4 = mode, r5 = pid): 0 = supported, for E9-EB; else what the pointer held
     a.L('SUP2')
     W(0x6053); W(0x600E); W(0x7017); W(0xE103); W(0x3012); a.br('bt', 'SO')   # r0 = pid + 23 (E9 -> 0); >= 3 -> pass
@@ -74,7 +74,7 @@ def assemble():
     a.L('WR'); W(0x8051); W(0x4019); W(0x8050); W(0x000B); W(0xE002)        # big-endian u16 ; 2 bytes
     a.L('DO'); a.lit('movl', 1, 'P_PDATA'); W(0x6112); W(0x412B); W(0x0009) # jmp @[PREV_DATA]
     P = lambda v: struct.pack('>I', v); F = lambda v: struct.pack('>f', v)
-    a.pool([('P_PSUP', P(PREV)), ('P_PDATA', P(PREV + 4)), ('P_ACT', P(ACTUAL)), ('P_LIM', P(LIMIT)),
+    a.pool([('P_PSUP', P(PREV)), ('P_PDATA', P(PREV + 4)), ('P_ACT', P(x['actual'])), ('P_LIM', P(x['limit'])),
             ('P_TQDA', P(TQD_ACT)), ('P_TQDD', P(TQD_DEM)), ('C_100', F(100.0)), ('C_10', F(10.0)), ('C_MAX', F(65534.0))])
     code = a.assemble()
     assert CODE + len(code) <= AREA_END, f'ECU torque PIDs code too long (ends 0x{CODE + len(code):05X})'
@@ -94,11 +94,11 @@ def remove(rom, A=None):
 
 
 def install(rom, A):
-    assert supported(A), 'ECU torque PIDs: LFJ1EE only'
+    assert supported(A), 'ECU torque PIDs: not ported to this calibration'
     remove(rom)
     assert obd_installed(rom), 'ECU torque PIDs need the OBD live data patch'
     assert all(b == 0xFF for b in rom[AREA:AREA_END]), f'flash 0x{AREA:05X}-0x{AREA_END - 1:05X} is not empty'
-    code, L = assemble()
+    code, L = assemble(A)
     rom[PREV:PREV + 8] = rom[OB.ORIG_SUP:OB.ORIG_SUP + 8]
     rom[CODE:CODE + len(code)] = code
     rom[OB.ORIG_SUP:OB.ORIG_SUP + 8] = struct.pack('>2I', L['SUP2'], L['DATA2'])
@@ -114,22 +114,13 @@ def decode(b):
 # ---------------------------------------------------------------- emulator test (run before every save)
 def selftest(rom, A):
     E = _load('tests/sh2emu.py', 'sh2emu')
-    CPU, f2b = E.CPU, E.f2b
-
-    class XCPU(CPU):
-        FPUL = 0
-        def step(self, pc, slot=False):
-            op = struct.unpack_from('>H', self.rom, pc)[0]; n, m = (op >> 8) & 15, (op >> 4) & 15
-            if op & 0xF00F == 0xF004: self.T = int(self.fr[n] == self.fr[m]); return pc + 2
-            if op & 0xF00F == 0x600E: self.setr(n, self.sx8(self.r[m] & 0xFF)); return pc + 2
-            return super().step(pc, slot)
-
+    XCPU, f2b = E.CPU, E.f2b
     rom = bytearray(rom); ram = bytearray(0x10000)
     S = lambda a, d: ram.__setitem__(slice(a - 0xFFFF0000, a - 0xFFFF0000 + len(d)), d)
     fails = []
     def check(name, cond, info=''):
         if not cond: fails.append(f'FAIL  {name} {info}')
-    code, L = assemble()
+    code, L = assemble(A); ACTUAL, LIMIT = (AD.extra(A, 'torque')[k] for k in ('actual', 'limit'))
     check('hooks in place', installed(rom) and struct.unpack_from('>I', rom, OB.ORIG_DATA)[0] == L['DATA2'])
     if fails: return 'SOME FAILED', fails
     psup, pdata = struct.unpack_from('>2I', rom, PREV)
@@ -187,7 +178,8 @@ def attach_core():
     def patch(rom, A, *a, **kw):
         had = installed(rom); remove(rom)
         notes = _patch(rom, A, *a, **kw)
-        if st['want'] and supported(A) and obd_installed(rom): notes += install(rom, A)
+        want = st['want'] if st['want'] is not None else had               # None: keep what the file has
+        if want and supported(A) and obd_installed(rom): notes += install(rom, A)
         elif had: notes.append('ECU torque in the datalog removed')
         return notes
 
@@ -214,7 +206,7 @@ def attach_core():
             res = _probe(pt); _HAVE['tq'] = False
             if res[0] is not None:
                 try:
-                    r = pt.request(bytes([0x01, 0xE9]))
+                    r = LG.ask(pt, bytes([0x01, 0xE9]))
                     _HAVE['tq'] = bool(r) and r[0] == 0x41 and 0xE9 in LG._parse_patch(r)
                 except Exception:
                     pass
@@ -259,3 +251,6 @@ def attach(app):
 
 import descriptions as _descriptions                # what this patch does (patch tab, both apps)
 _descriptions.EXTRA['tqlog'] = "Adds the ECU's own torque values (E9-EB) to the datalog."
+
+
+_core.PL.wrap(globals())

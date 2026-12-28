@@ -71,10 +71,11 @@ LFJ1EE['extras'] = {
         [0x94130, 0xD0494, 14, 15, 0xD0420, 0xD0458], [0x94144, 0xD0850, 14, 15, 0xD07DC, 0xD0814],
         [0x94158, 0xD0BF4, 8, 15, 0xD0B98, 0xD0BB8], [0x9416C, 0xD0E44, 13, 15, 0xD0DD4, 0xD0E08],
         [0x93F08, 0xCD13C, 13, 8, 0xCD0E8, 0xCD11C], [0x93F1C, 0xCD330, 13, 8, 0xCD2DC, 0xCD310],
-        [0x93F30, 0xCD53C, 14, 13, 0xCD4D0, 0xCD508], [0x93F44, 0xCD880, 14, 13, 0xCD814, 0xCD84C]]},
+        [0x93F30, 0xCD53C, 14, 13, 0xCD4D0, 0xCD508], [0x93F44, 0xCD880, 14, 13, 0xCD814, 0xCD84C]],
+             'spark': [0, 1, 2, 3, 4, 5, 6, 7]},                          # which name each of the first eight goes by (multimap.SPARK)
     'switches': {'area': 0xFB480},
     # the VCT target lookup's literal and routine, the target-idle task (table entry, routine), A/C request and cycling switch
-    'ghost': {'vct_lit': 0x59E60, 'vct_fn': 0x20DC, 'vct_desc': 0x92DC0, 'vct_data': 0xBADC4, 'vct_cells': 195,
+    'ghost': {'area': 0xE2C00, 'vct_lit': 0x59E60, 'vct_fn': 0x20DC, 'vct_desc': 0x92DC0, 'vct_data': 0xBADC4, 'vct_cells': 195,
               'idle_lit': 0x147E4, 'idle_fn': 0x3EDCE, 'acreq': 0xFFFF6784, 'accyc': 0xFFFF70F7},
     # per table: values, descriptor, the literal holding it, rows, columns, the lookup literal
     'tune': {'lookup': 0x20DC, 'vct': [0xBADC4, 0x92DC0, 0x59E58, 13, 15, 0x59E60],
@@ -82,6 +83,25 @@ LFJ1EE['extras'] = {
              'area': 0xFB400, 'ram': 0xFFFF1800},
     # the float read the dash temperature (CAN 0x420) goes through: the literal that calls it, and the routine
     'gauge': {'lit': 0x357C0, 'fn': 0x1B984, 'area': 0xE1000},
+    # what the engine makes and may make (Nm), the helper both are read with, and the literals of it in the torque code and the throttle module
+    'torque': {'actual': 0xFFFF7018, 'limit': 0xFFFF7024, 'helper': 0x1B984, 'sites': [0x3CF38, 0x97370]},
+    # the pedal map routine (a map for each gear: pedal, rpm -> throttle): its literals of the two lookups, gear, result, most throttle for a pedal
+    'demand': {'fn': 0x4057A, 'lit3': 0x406BC, 'lit2': 0x406FC, 'look3': 0x20DC, 'look2': 0x2068, 'gear': 0xFFFF722C, 'out': 0xFFFF7234,
+               'most': 0x93920},
+    # the routine that decides on cutting every injector: its three calls, its set-up; its answers, ignition switch, the reason "ignition
+    # off", the injectors that are off, immobiliser content
+    'cutoff': {'fn': 0x44AAA, 'lits': [0x13858, 0x17C30, 0x17FF0], 'init_fn': 0x44A9C, 'init_lit': 0x18460, 'all': 0xFFFF74C1,
+               'any': 0xFFFF74C0, 'ign': 0xFFFF70EA, 'off': 0xFFFF72C9, 'bitmap': 0xFFFF770E, 'immo': 0xFFFFA028, 'area': 0xE3400},
+    # the injector dead time routine and its call while the engine runs; closed loop, trims, cylinder 1's pulse, pressure, battery, shortest
+    # pulse (RAM, or its place in the file); IPW Base, Battery Offset (axes, cells), IPW Cranking
+    'inject': {'lit': 0x137F0, 'fn': 0x446EA, 'closed': 0xFFFF75E8, 'stft': 0xFFFF75E0, 'ltft': 0xFFFF75F0, 'pw': 0xFFFF73A4,
+               'press': 0xFFFF748C, 'volts': 0xFFFF6C5C, 'least': 0xFFFF7470, 'ipw': 0xCB62C, 'batt_pax': 0xCB6B8, 'batt_vax': 0xCB6F8,
+               'batt': 0xCB71C, 'crank': 0xCAC2C, 'area': 0xFB000},
+    # the torque chain: the literal that calls its last shaping routine; its RAM (torque asked for, rpm, throttle asked for and added),
+    # throttle -> torque map, the gear, drivetrain open, idle switch, A/C, and the factory's lookups (one axis, two)
+    'smooth': {'lit': 0x95AA0, 'fn': 0x97148, 'want': 0xFFFF3858, 'rpm': 0xFFFF37DC, 'thr': 0xFFFF37E0, 'add': 0xFFFF37E4, 'map': 0x9383C,
+               'gear': 0xFFFF7250, 'dec': 0xFFFF6FCC, 'ivs': 0xFFFF722A, 'ac': 0xFFFF6774, 'look2': 0x2068, 'look3': 0x20DC, 'area': 0xEC000,
+               'ram': 0xFFFF3EA0},
 }
 OPTIONAL = ('igncut_pedal', 'pedal_copy', 'crosscheck_lit', 'pedal_override',   # may be absent / None in a port
             'ect', 'dfco_routine', 'dfco_lit', 'dfco_mult', 'spark2_site', 'spark2_term', 'wheel_speeds',
@@ -137,26 +157,17 @@ def known():
     extra = os.environ.get('NC_ADDRESSES')          # an addresses.json outside patches/ (tools/port.py, the app):
     if extra and os.path.exists(extra):             # it comes first, so it can also override a built-in set
         out.insert(0, from_json(open(extra, encoding='utf-8').read()))
+    ship = _shipped(); same = lambda A, B: (A.get('cal', '').upper(), A.get('id_offset')) == (B['cal'].upper(), B.get('id_offset'))
     folder = os.environ.get('NC_PORTS_DIR')          # a folder of <cal>/addresses.json (used by the app)
     if folder and os.path.isdir(folder):
         for c in sorted(os.listdir(folder)):
             q = os.path.join(folder, c, 'addresses.json')
             if os.path.exists(q):
-                A = from_json(open(q, encoding='utf-8').read())
-                b = os.path.join(PATCHES, c.lower(), 'addresses.json')     # a port made before some keys existed: the
-                if os.path.exists(b):                                      # bundled port of the same calibration fills them
-                    B = from_json(open(b, encoding='utf-8').read())
-                    if B.get('cal', '').upper() == A.get('cal', '').upper() and B.get('id_offset') == A.get('id_offset'):
-                        for k in ('coil_sched', 'coil_lit', 'coil_table') + FORD_KEYS + ('cutchain_org',):
-                            if A.get(k) is None and B.get(k) is not None: A[k] = B[k]
-                        A['extras'] = {**(B.get('extras') or {}), **(A.get('extras') or {})}
+                with open(q, encoding='utf-8') as f: A = from_json(f.read())
+                for B in ship:                       # a port from before the calibration came with NC Patcher: ours is
+                    if same(A, B): A = {**A, **B}    # newer, and has more in it
                 out.append(A)
-    if os.path.isdir(PATCHES):
-        for c in sorted(os.listdir(PATCHES)):
-            p = os.path.join(PATCHES, c, 'addresses.json')
-            if os.path.exists(p) and c.upper() != 'LFJ1EE':
-                out.append(from_json(open(p, encoding='utf-8').read()))
-    return out
+    return out + [dict(B) for B in ship[1:]]
 
 
 def ford_ok(A):
@@ -174,24 +185,36 @@ def by_extra(name, fn):
     seen = {}
 
     def get(A):
-        k = (A['cal'], repr(extra(A, name)))
+        k = (A['cal'], A.get('in_view'), repr(extra(A, name)))
         if k not in seen: seen[k] = fn(A)
         return seen[k]
     return get
 
 
+placing = None                  # scripts/placing.py, once app/core.py has loaded it
+
+
+def _seen(rom, A):
+    return placing.address_view(A) if placing and placing.is_view(rom, A) else A
+
+
 _BUNDLED = []
 
 
-def bundled(rom):
-    """the built-in address set of the calibration in this file (LFJ1EE's if it has none): for callers that only have the file"""
+def _shipped():
+    """the address sets that come with NC Patcher, LFJ1EE first (read once: don't change them)"""
     if not _BUNDLED:
         _BUNDLED.append(LFJ1EE)
         for c in sorted(os.listdir(PATCHES)) if os.path.isdir(PATCHES) else []:
             p = os.path.join(PATCHES, c, 'addresses.json')
             if os.path.exists(p) and c.upper() != 'LFJ1EE':
                 with open(p, encoding='utf-8') as f: _BUNDLED.append(from_json(f.read()))
-    return next((A for A in _BUNDLED if is_cal(rom, A)), LFJ1EE)
+    return _BUNDLED
+
+
+def bundled(rom):
+    """the built-in address set of the calibration in this file (LFJ1EE's if it has none): for callers that only have the file"""
+    return _seen(rom, next((A for A in _shipped() if is_cal(rom, A)), LFJ1EE))
 
 
 def is_cal(rom, A):
@@ -207,7 +230,7 @@ def dwell(A):
 def for_rom(rom):
     for A in known():
         if is_cal(rom, A):
-            return A
+            return _seen(rom, A)
     raise AssertionError('calibration not supported yet - port it with tools/port.py (see docs/porting.md)')
 
 
